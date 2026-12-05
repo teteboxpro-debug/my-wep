@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-main: #ffffff;
+    --bg-sidebar: #ffffff;
+    --bg-card: #09090b;
+    --btn-blue: #1d4ed8;
+    --btn-blue-hover: #1e40af;
+    --gold-on-white: #96721e;
+    --gold-on-white-strong: #7a5b11;
+    --gold-on-white-muted: #a68942;
+    --gold-on-black: #d4af37;
+    --gold-on-black-bright: #ecd06f;
+    --border-hairline: #e8dfc8;
+    --border-card: #292317;
+  }
+
+  html {
+    background-color: var(--bg-main);
+    color: var(--gold-on-white);
+    font-family: 'Manrope', 'Cairo', sans-serif;
+  }
+
+  html[lang='ar'] {
+    font-family: 'Cairo', 'Manrope', sans-serif;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-main);
+    color: var(--gold-on-white);
+    min-height: 100vh;
+  }
+}
+
+.font-display {
+  font-family: 'Cinzel', 'Cairo', serif;
+}
+
+html[lang='ar'] .font-display {
+  font-family: 'Cairo', 'Cinzel', sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes telegram-star-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 3px rgba(245, 197, 66, 0.55));
+    transform: scale(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 8px rgba(255, 215, 79, 0.92));
+    transform: scale(1.07);
+  }
+}
+
+.telegram-star-icon {
+  animation: telegram-star-glow 2.6s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

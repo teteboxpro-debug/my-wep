@@ -1,0 +1,168 @@
+export type Language = 'en' | 'ar' | 'ru';
+
+export type ContactType = 'telegram' | 'whatsapp';
+
+export type AccountStage = 'new' | 'paid' | 'active' | 'rejected';
+
+export interface User {
+  id: number;
+  user_code: string;
+  username: string;
+  contact_type: ContactType;
+  contact_value: string;
+  access_code: string | null;
+  access_code_used: number;
+  status: 'active' | 'blocked' | 'pending';
+  account_stage: AccountStage;
+  failed_attempts: number;
+  login_failed_attempts: number;
+  activated_at: string | null;
+  last_login: string | null;
+  created_at: string;
+  session_expires_at?: string;
+}
+
+export interface AdminUser {
+  id: number;
+  username: string;
+}
+
+export interface PublicSettings {
+  telegram_link: string;
+  whatsapp_link: string;
+  support_link: string;
+  payment_url: string;
+  instagram_link: string;
+  twitter_link: string;
+  youtube_link: string;
+  store_contact_info: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  sample_password_display: string;
+  sort_order: number;
+  file_count: number;
+  created_at?: string;
+}
+
+export interface StoreFile {
+  id: number;
+  category_id: number;
+  name: string;
+  price: string;
+  buy_link: string;
+  has_sample_image: number;
+  created_at: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasPrev: boolean;
+}
+
+export interface AdminNotification {
+  id: number;
+  type: 'access_request' | 'blocked_user' | 'password_recovery';
+  message: string;
+  is_read: number;
+  created_at: string;
+}
+
+export interface AdminManagedUser {
+  id: number;
+  user_code: string;
+  username: string;
+  contact_type: ContactType;
+  contact_value: string;
+  password_status: string;
+  access_code: string | null;
+  access_code_used: number;
+  status: 'active' | 'blocked' | 'pending';
+  account_stage: AccountStage;
+  failed_attempts: number;
+  login_failed_attempts: number;
+  activated_at: string | null;
+  last_login: string | null;
+  created_at: string;
+}
+
+export interface LoginAttemptRow {
+  id: number;
+  user_id: number;
+  user_code: string | null;
+  username: string;
+  contact_value: string | null;
+  login_method: string;
+  failed_attempts_count: number;
+  recorded_status: string;
+  current_status: string | null;
+  account_stage: AccountStage | null;
+  current_failed_attempts: number | null;
+  ip_address: string | null;
+  created_at: string;
+}
+
+export interface AccessRequestRow {
+  id: number;
+  username: string;
+  contact_type: ContactType;
+  contact_value: string;
+  payment_status: 'pending' | 'paid' | 'failed';
+  request_status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+}
+
+export interface RecoveryRequestRow {
+  id: number;
+  contact_type: ContactType;
+  contact_value: string;
+  request_status: 'pending' | 'resolved';
+  created_at: string;
+  user_id: number | null;
+  username: string | null;
+}
+
+export interface AdminFileRow {
+  id: number;
+  category_id: number;
+  category_name: string;
+  name: string;
+  price: string;
+  download_link: string;
+  buy_link: string;
+  has_sample_image: number;
+  has_download_code: number;
+  created_at: string;
+}
+
+export interface PaymentTransactionRow {
+  id: number;
+  access_request_id: number | null;
+  invoice_payload: string;
+  telegram_payment_charge_id: string | null;
+  amount_stars: number;
+  currency: string;
+  status: 'created' | 'paid' | 'failed';
+  created_at: string;
+  paid_at: string | null;
+  username: string | null;
+  contact_value: string | null;
+}
+
+export interface AdminStats {
+  totalUsers: number;
+  activeUsers: number;
+  blockedUsers: number;
+  pendingAccessRequests: number;
+  paidAccessRequests: number;
+  pendingRecovery: number;
+  unreadNotifications: number;
+  totalCategories: number;
+  totalFiles: number;
+}

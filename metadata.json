@@ -1,0 +1,8 @@
+{
+  "name": "ETEBOX VIP FOR MOVIES",
+  "description": "Private VIP digital movie files store with access-code authentication, multilingual RTL/LTR storefront, 25-second secure sample viewer, 5-stage protected downloads, Telegram Stars payments, and full administrator dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

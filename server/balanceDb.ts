@@ -1,0 +1,1374 @@
+import crypto from 'crypto';
+import type Database from 'better-sqlite3';
+import { getDb } from './db.ts';
+import { validateSafeUrl } from './security.ts';
+
+export interface TopupPackageRow {
+  id: number;
+  package_code: string;
+  name: string;
+  stars_amount: number;
+  credited_balance: number;
+  is_active: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  usage_count?: number;
+  completed_count?: number;
+}
+
+export interface TopupOrderRow {
+  id: number;
+  order_uid: string;
+  user_id: number;
+  user_code_snapshot: string;
+  username_snapshot: string;
+  package_id: number | null;
+  package_code_snapshot: string;
+  package_name_snapshot: string;
+  stars_amount_snapshot: number;
+  credited_balance_snapshot: number;
+  payment_url: string | null;
+  payment_link_sent_at: string | null;
+  payment_status: 'UNPAID' | 'PAID' | 'CANCELLED';
+  status: 'PENDING' | 'PAYMENT_LINK_SENT' | 'PAID' | 'CODE_SENT' | 'COMPLETED' | 'CANCELLED';
+  recharge_code_status: 'NOT_ISSUED' | 'ISSUED' | 'USED';
+  paid_confirmed_at: string | null;
+  credited_at: string | null;
+  created_at: string;
+  updated_at: string;
+  recharge_code?: string | null;
+  recharge_code_state?: string | null;
+  recharge_code_sent_at?: string | null;
+  recharge_code_used_at?: string | null;
+}
+
+export interface ProductPurchaseRow {
+  id: number;
+  order_uid: string;
+  user_id: number;
+  file_id: number;
+  file_name_snapshot: string;
+  amount_deducted: number;
+  payment_method: 'BALANCE' | 'TELEGRAM_STARS';
+  product_code: string;
+  status: 'COMPLETED' | 'REFUNDED';
+  client_request_id: string | null;
+  created_at: string;
+  download_link?: string;
+}
+
+export interface BalanceTransactionRow {
+  id: number;
+  tx_uid: string;
+  user_id: number;
+  user_code_snapshot: string;
+  username_snapshot: string;
+  tx_type: 'TOP-UP CREDIT' | 'PRODUCT PURCHASE' | 'ADMIN ADJUSTMENT';
+  amount_added: number;
+  amount_deducted: number;
+  balance_after: number;
+  related_order_id: string | null;
+  note: string | null;
+  status: 'COMPLETED' | 'FAILED' | 'REVERSED';
+  created_at: string;
+}
+
+export class BalanceDomainError extends Error {
+  statusCode: number;
+  code: string;
+  meta?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    statusCode = 400,
+    code = 'BALANCE_ERROR',
+    meta?: Record<string, unknown>
+  ) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.meta = meta;
+  }
+}
+
+const initializedDbs = new WeakSet<Database.Database>();
+
+function roundMoney(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+export function parseProductPrice(rawPrice: string): number {
+  const cleaned = String(rawPrice || '')
+    .replace(/[^0-9.]/g, '')
+    .trim();
+  if (!cleaned) return 0;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return roundMoney(num);
+}
+
+function randomAlphaNum(len: number): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function generateUid(prefix: string): string {
+  const d = new Date();
+  const stamp = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+  return `${prefix}-${stamp}-${randomAlphaNum(6)}`;
+}
+
+export function generateUniqueRechargeCode(db: Database.Database): string {
+  // Format like 8484AIIF (4 digits + 4 uppercase letters)
+  const digits = '0123456789';
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const b1 = crypto.randomBytes(4);
+    const b2 = crypto.randomBytes(4);
+    let code = '';
+    for (let i = 0; i < 4; i++) code += digits[b1[i] % digits.length];
+    for (let i = 0; i < 4; i++) code += letters[b2[i] % letters.length];
+
+    const existsInTopup = db
+      .prepare('SELECT id FROM topup_recharge_codes WHERE UPPER(code) = UPPER(?)')
+      .get(code);
+    const existsInProduct = db
+      .prepare('SELECT id FROM product_purchases WHERE UPPER(product_code) = UPPER(?)')
+      .get(code);
+    const existsInPkg = db
+      .prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = UPPER(?)')
+      .get(code);
+    if (!existsInTopup && !existsInProduct && !existsInPkg) {
+      return code;
+    }
+  }
+  return `${crypto.randomInt(1000, 9999)}${randomAlphaNum(6)}`;
+}
+
+export function generateUniqueProductCode(db: Database.Database): string {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const code = `PRD-${randomAlphaNum(4)}-${randomAlphaNum(4)}`;
+    const existsInProduct = db
+      .prepare('SELECT id FROM product_purchases WHERE UPPER(product_code) = UPPER(?)')
+      .get(code);
+    const existsInTopup = db
+      .prepare('SELECT id FROM topup_recharge_codes WHERE UPPER(code) = UPPER(?)')
+      .get(code);
+    if (!existsInProduct && !existsInTopup) {
+      return code;
+    }
+  }
+  return `PRD-${randomAlphaNum(6)}-${randomAlphaNum(4)}`;
+}
+
+/**
+ * Safe, additive database setup for Balance Top-Up & Product Purchase system.
+ * Creates ONLY new tables without modifying, dropping, or resetting any existing tables.
+ */
+export function ensureBalanceTables(db: Database.Database): void {
+  if (initializedDbs.has(db)) {
+    return;
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_balances (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      balance REAL NOT NULL DEFAULT 0 CHECK(balance >= 0),
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS topup_packages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      package_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      stars_amount INTEGER NOT NULL CHECK(stars_amount > 0),
+      credited_balance REAL NOT NULL CHECK(credited_balance > 0),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS topup_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_uid TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_code_snapshot TEXT NOT NULL,
+      username_snapshot TEXT NOT NULL,
+      package_id INTEGER REFERENCES topup_packages(id) ON DELETE SET NULL,
+      package_code_snapshot TEXT NOT NULL,
+      package_name_snapshot TEXT NOT NULL,
+      stars_amount_snapshot INTEGER NOT NULL CHECK(stars_amount_snapshot > 0),
+      credited_balance_snapshot REAL NOT NULL CHECK(credited_balance_snapshot > 0),
+      payment_url TEXT,
+      payment_link_sent_at TEXT,
+      payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('UNPAID', 'PAID', 'CANCELLED')),
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PAYMENT_LINK_SENT', 'PAID', 'CODE_SENT', 'COMPLETED', 'CANCELLED')),
+      recharge_code_status TEXT NOT NULL DEFAULT 'NOT_ISSUED' CHECK(recharge_code_status IN ('NOT_ISSUED', 'ISSUED', 'USED')),
+      paid_confirmed_at TEXT,
+      credited_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_topup_orders_user ON topup_orders(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_topup_orders_status ON topup_orders(status, payment_status);
+    CREATE INDEX IF NOT EXISTS idx_topup_orders_package ON topup_orders(package_id);
+
+    CREATE TABLE IF NOT EXISTS topup_recharge_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      order_id INTEGER NOT NULL UNIQUE REFERENCES topup_orders(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      credited_balance REAL NOT NULL CHECK(credited_balance > 0),
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'USED', 'REVOKED')),
+      sent_to_customer INTEGER NOT NULL DEFAULT 1,
+      sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_topup_codes_upper ON topup_recharge_codes(UPPER(code));
+    CREATE INDEX IF NOT EXISTS idx_topup_codes_user ON topup_recharge_codes(user_id);
+
+    CREATE TABLE IF NOT EXISTS product_purchases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_uid TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      file_name_snapshot TEXT NOT NULL,
+      amount_deducted REAL NOT NULL CHECK(amount_deducted >= 0),
+      payment_method TEXT NOT NULL DEFAULT 'BALANCE' CHECK(payment_method IN ('BALANCE', 'TELEGRAM_STARS')),
+      product_code TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK(status IN ('COMPLETED', 'REFUNDED')),
+      client_request_id TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(user_id, client_request_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_product_purchases_user ON product_purchases(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_product_purchases_lookup ON product_purchases(user_id, file_id, UPPER(product_code));
+
+    CREATE TABLE IF NOT EXISTS balance_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tx_uid TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_code_snapshot TEXT NOT NULL,
+      username_snapshot TEXT NOT NULL,
+      tx_type TEXT NOT NULL CHECK(tx_type IN ('TOP-UP CREDIT', 'PRODUCT PURCHASE', 'ADMIN ADJUSTMENT')),
+      amount_added REAL NOT NULL DEFAULT 0 CHECK(amount_added >= 0),
+      amount_deducted REAL NOT NULL DEFAULT 0 CHECK(amount_deducted >= 0),
+      balance_after REAL NOT NULL CHECK(balance_after >= 0),
+      related_order_id TEXT,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK(status IN ('COMPLETED', 'FAILED', 'REVERSED')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_balance_tx_user ON balance_transactions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_balance_tx_created ON balance_transactions(created_at DESC);
+  `);
+
+  // Seed initial 4 packages ONLY if topup_packages table is empty
+  const pkgCount = (
+    db.prepare('SELECT COUNT(*) as cnt FROM topup_packages').get() as { cnt: number }
+  ).cnt;
+
+  if (pkgCount === 0) {
+    const insertPkg = db.prepare(
+      `INSERT INTO topup_packages (package_code, name, stars_amount, credited_balance, is_active, sort_order)
+       VALUES (?, ?, ?, ?, 1, ?)`
+    );
+    const seedTx = db.transaction(() => {
+      insertPkg.run('PKG-100', 'PACKAGE 1', 100, 110, 1);
+      insertPkg.run('PKG-250', 'PACKAGE 2', 250, 270, 2);
+      insertPkg.run('PKG-500', 'PACKAGE 3', 500, 550, 3);
+      insertPkg.run('PKG-1000', 'PACKAGE 4', 1000, 1100, 4);
+    });
+    seedTx();
+  }
+
+  initializedDbs.add(db);
+}
+
+export function getBalanceDb(): Database.Database {
+  const db = getDb();
+  ensureBalanceTables(db);
+  return db;
+}
+
+export function getUserBalance(userId: number): number {
+  const db = getBalanceDb();
+  const row = db
+    .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+    .get(userId) as { balance: number } | undefined;
+  return row ? roundMoney(row.balance) : 0;
+}
+
+// ============================================================
+// PACKAGES
+// ============================================================
+
+export function listActiveTopupPackages(): TopupPackageRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(
+      `SELECT id, package_code, name, stars_amount, credited_balance, is_active, sort_order, created_at, updated_at
+       FROM topup_packages
+       WHERE is_active = 1
+       ORDER BY sort_order ASC, stars_amount ASC, id ASC`
+    )
+    .all() as TopupPackageRow[];
+}
+
+export function listAllTopupPackagesWithStats(): TopupPackageRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(
+      `SELECT p.id, p.package_code, p.name, p.stars_amount, p.credited_balance,
+              p.is_active, p.sort_order, p.created_at, p.updated_at,
+              COUNT(o.id) AS usage_count,
+              SUM(CASE WHEN o.status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_count
+       FROM topup_packages p
+       LEFT JOIN topup_orders o ON o.package_id = p.id
+       GROUP BY p.id
+       ORDER BY p.sort_order ASC, p.id ASC`
+    )
+    .all() as TopupPackageRow[];
+}
+
+export function createTopupPackage(input: {
+  package_code: string;
+  name: string;
+  stars_amount: number;
+  credited_balance: number;
+  is_active: number;
+  sort_order?: number;
+}): TopupPackageRow {
+  const db = getBalanceDb();
+  const existing = db
+    .prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = UPPER(?)')
+    .get(input.package_code);
+  if (existing) {
+    throw new BalanceDomainError(
+      `Package code "${input.package_code}" already exists.`,
+      409,
+      'DUPLICATE_PACKAGE_CODE'
+    );
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO topup_packages (package_code, name, stars_amount, credited_balance, is_active, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.package_code,
+      input.name,
+      input.stars_amount,
+      roundMoney(input.credited_balance),
+      input.is_active ? 1 : 0,
+      input.sort_order ?? 0
+    );
+
+  return db
+    .prepare(
+      `SELECT id, package_code, name, stars_amount, credited_balance, is_active, sort_order, created_at, updated_at,
+              0 AS usage_count, 0 AS completed_count
+       FROM topup_packages WHERE id = ?`
+    )
+    .get(Number(info.lastInsertRowid)) as TopupPackageRow;
+}
+
+export function updateTopupPackage(
+  id: number,
+  input: {
+    package_code: string;
+    name: string;
+    stars_amount: number;
+    credited_balance: number;
+    is_active: number;
+    sort_order?: number;
+  }
+): TopupPackageRow {
+  const db = getBalanceDb();
+  const existing = db.prepare('SELECT id FROM topup_packages WHERE id = ?').get(id);
+  if (!existing) {
+    throw new BalanceDomainError('Package not found.', 404, 'PACKAGE_NOT_FOUND');
+  }
+
+  const conflict = db
+    .prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = UPPER(?) AND id != ?')
+    .get(input.package_code, id);
+  if (conflict) {
+    throw new BalanceDomainError(
+      `Package code "${input.package_code}" is already assigned to another package.`,
+      409,
+      'DUPLICATE_PACKAGE_CODE'
+    );
+  }
+
+  db.prepare(
+    `UPDATE topup_packages
+     SET package_code = ?,
+         name = ?,
+         stars_amount = ?,
+         credited_balance = ?,
+         is_active = ?,
+         sort_order = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`
+  ).run(
+    input.package_code,
+    input.name,
+    input.stars_amount,
+    roundMoney(input.credited_balance),
+    input.is_active ? 1 : 0,
+    input.sort_order ?? 0,
+    id
+  );
+
+  return listAllTopupPackagesWithStats().find((p) => p.id === id)!;
+}
+
+export function toggleTopupPackage(id: number): TopupPackageRow {
+  const db = getBalanceDb();
+  const existing = db
+    .prepare('SELECT id, is_active FROM topup_packages WHERE id = ?')
+    .get(id) as { id: number; is_active: number } | undefined;
+  if (!existing) {
+    throw new BalanceDomainError('Package not found.', 404, 'PACKAGE_NOT_FOUND');
+  }
+  db.prepare(
+    `UPDATE topup_packages
+     SET is_active = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`
+  ).run(existing.is_active === 1 ? 0 : 1, id);
+
+  return listAllTopupPackagesWithStats().find((p) => p.id === id)!;
+}
+
+export function deleteUnusedTopupPackage(id: number): void {
+  const db = getBalanceDb();
+  const existing = db.prepare('SELECT id FROM topup_packages WHERE id = ?').get(id);
+  if (!existing) {
+    throw new BalanceDomainError('Package not found.', 404, 'PACKAGE_NOT_FOUND');
+  }
+
+  const used = db
+    .prepare('SELECT COUNT(*) as cnt FROM topup_orders WHERE package_id = ?')
+    .get(id) as { cnt: number };
+  if (used.cnt > 0) {
+    throw new BalanceDomainError(
+      'Cannot delete a package that has existing order history. Deactivate it instead so historical orders remain intact.',
+      409,
+      'PACKAGE_IN_USE'
+    );
+  }
+
+  db.prepare('DELETE FROM topup_packages WHERE id = ?').run(id);
+}
+
+// ============================================================
+// TOP-UP ORDERS (CUSTOMER REQUESTS + MANUAL ADMIN WORKFLOW)
+// ============================================================
+
+const TOPUP_ORDER_SELECT = `
+  SELECT o.id, o.order_uid, o.user_id, o.user_code_snapshot, o.username_snapshot,
+         o.package_id, o.package_code_snapshot, o.package_name_snapshot,
+         o.stars_amount_snapshot, o.credited_balance_snapshot,
+         o.payment_url, o.payment_link_sent_at, o.payment_status, o.status,
+         o.recharge_code_status, o.paid_confirmed_at, o.credited_at,
+         o.created_at, o.updated_at,
+         c.code AS recharge_code,
+         c.status AS recharge_code_state,
+         c.sent_at AS recharge_code_sent_at,
+         c.used_at AS recharge_code_used_at
+  FROM topup_orders o
+  LEFT JOIN topup_recharge_codes c ON c.order_id = o.id
+`;
+
+export function createCustomerTopupOrder(input: {
+  userId: number;
+  userCode: string;
+  username: string;
+  packageId: number;
+}): TopupOrderRow {
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const pkg = db
+      .prepare(
+        `SELECT id, package_code, name, stars_amount, credited_balance, is_active
+         FROM topup_packages
+         WHERE id = ?`
+      )
+      .get(input.packageId) as TopupPackageRow | undefined;
+
+    if (!pkg || pkg.is_active !== 1) {
+      throw new BalanceDomainError(
+        'Selected top-up package is not available.',
+        404,
+        'PACKAGE_UNAVAILABLE'
+      );
+    }
+
+    const orderUid = generateUid('TOP');
+    const info = db
+      .prepare(
+        `INSERT INTO topup_orders (
+          order_uid, user_id, user_code_snapshot, username_snapshot,
+          package_id, package_code_snapshot, package_name_snapshot,
+          stars_amount_snapshot, credited_balance_snapshot,
+          payment_status, status, recharge_code_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID', 'PENDING', 'NOT_ISSUED')`
+      )
+      .run(
+        orderUid,
+        input.userId,
+        input.userCode,
+        input.username,
+        pkg.id,
+        pkg.package_code,
+        pkg.name,
+        pkg.stars_amount,
+        roundMoney(pkg.credited_balance)
+      );
+
+    return db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(Number(info.lastInsertRowid)) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+export function listCustomerTopupOrders(userId: number): TopupOrderRow[] {
+  const db = getBalanceDb();
+  const rows = db
+    .prepare(`${TOPUP_ORDER_SELECT} WHERE o.user_id = ? ORDER BY o.id DESC`)
+    .all(userId) as TopupOrderRow[];
+
+  // Never expose a recharge code to the customer unless payment is confirmed PAID
+  return rows.map((row) => ({
+    ...row,
+    recharge_code: row.payment_status === 'PAID' ? row.recharge_code : null,
+  }));
+}
+
+export function listAllTopupOrdersForAdmin(): TopupOrderRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(`${TOPUP_ORDER_SELECT} ORDER BY o.id DESC`)
+    .all() as TopupOrderRow[];
+}
+
+export function getPackageUsageOrders(packageId: number): TopupOrderRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(`${TOPUP_ORDER_SELECT} WHERE o.package_id = ? ORDER BY o.id DESC LIMIT 100`)
+    .all(packageId) as TopupOrderRow[];
+}
+
+/**
+ * Step 4: Admin manually pastes and sends a Telegram payment URL for one specific order.
+ * Does NOT mark the order as PAID and rejects reusing another order's payment link.
+ */
+export function adminSetOrderPaymentLink(orderId: number, rawUrl: string): TopupOrderRow {
+  const safeUrl = validateSafeUrl(rawUrl, false);
+  if (!safeUrl) {
+    throw new BalanceDomainError(
+      'Please enter a valid http:// or https:// Telegram payment URL.',
+      400,
+      'INVALID_URL'
+    );
+  }
+
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const order = db
+      .prepare('SELECT id, status, payment_status, user_id FROM topup_orders WHERE id = ?')
+      .get(orderId) as
+      | { id: number; status: string; payment_status: string; user_id: number }
+      | undefined;
+
+    if (!order) {
+      throw new BalanceDomainError('Top-up order not found.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      throw new BalanceDomainError(
+        'Cannot update payment link for a completed or cancelled order.',
+        409,
+        'ORDER_CLOSED'
+      );
+    }
+
+    // Do not reuse one customer's payment link for another order/customer
+    const reused = db
+      .prepare('SELECT id, order_uid FROM topup_orders WHERE payment_url = ? AND id != ?')
+      .get(safeUrl, orderId) as { id: number; order_uid: string } | undefined;
+    if (reused) {
+      throw new BalanceDomainError(
+        `This payment URL is already assigned to order ${reused.order_uid}. Each order must have its own unique payment link.`,
+        409,
+        'DUPLICATE_PAYMENT_URL'
+      );
+    }
+
+    const nextStatus = order.payment_status === 'PAID' ? order.status : 'PAYMENT_LINK_SENT';
+
+    db.prepare(
+      `UPDATE topup_orders
+       SET payment_url = ?,
+           payment_link_sent_at = CURRENT_TIMESTAMP,
+           status = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(safeUrl, nextStatus, orderId);
+
+    return db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(orderId) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Step 5: Admin explicitly verifies and confirms payment, changing status to PAID.
+ */
+export function adminConfirmOrderPayment(orderId: number): TopupOrderRow {
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const order = db
+      .prepare('SELECT id, status, payment_status FROM topup_orders WHERE id = ?')
+      .get(orderId) as { id: number; status: string; payment_status: string } | undefined;
+
+    if (!order) {
+      throw new BalanceDomainError('Top-up order not found.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'CANCELLED') {
+      throw new BalanceDomainError(
+        'Cannot confirm payment on a cancelled order.',
+        409,
+        'ORDER_CANCELLED'
+      );
+    }
+    if (order.payment_status === 'PAID') {
+      return db
+        .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+        .get(orderId) as TopupOrderRow;
+    }
+
+    db.prepare(
+      `UPDATE topup_orders
+       SET payment_status = 'PAID',
+           status = 'PAID',
+           paid_confirmed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(orderId);
+
+    return db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(orderId) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+export function adminCancelTopupOrder(orderId: number): TopupOrderRow {
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const order = db
+      .prepare('SELECT id, status, credited_at FROM topup_orders WHERE id = ?')
+      .get(orderId) as { id: number; status: string; credited_at: string | null } | undefined;
+
+    if (!order) {
+      throw new BalanceDomainError('Top-up order not found.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'COMPLETED' || order.credited_at) {
+      throw new BalanceDomainError(
+        'Cannot cancel an order whose balance has already been credited.',
+        409,
+        'ORDER_ALREADY_COMPLETED'
+      );
+    }
+
+    db.prepare(
+      `UPDATE topup_recharge_codes
+       SET status = 'REVOKED'
+       WHERE order_id = ? AND status = 'ACTIVE'`
+    ).run(orderId);
+
+    db.prepare(
+      `UPDATE topup_orders
+       SET status = 'CANCELLED',
+           payment_status = CASE WHEN payment_status = 'PAID' THEN 'PAID' ELSE 'CANCELLED' END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(orderId);
+
+    return db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(orderId) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Step 6: After payment is confirmed PAID, admin generates or enters a unique recharge code
+ * and sends it to the customer through the website notification.
+ */
+export function adminIssueRechargeCode(
+  orderId: number,
+  customCode?: string
+): TopupOrderRow {
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const order = db
+      .prepare(
+        `SELECT id, order_uid, user_id, credited_balance_snapshot, payment_status, status, credited_at
+         FROM topup_orders
+         WHERE id = ?`
+      )
+      .get(orderId) as
+      | {
+          id: number;
+          order_uid: string;
+          user_id: number;
+          credited_balance_snapshot: number;
+          payment_status: string;
+          status: string;
+          credited_at: string | null;
+        }
+      | undefined;
+
+    if (!order) {
+      throw new BalanceDomainError('Top-up order not found.', 404, 'ORDER_NOT_FOUND');
+    }
+
+    // Strict rule: Never issue a usable recharge code before payment confirmation
+    if (order.payment_status !== 'PAID') {
+      throw new BalanceDomainError(
+        'Payment must be confirmed (PAID) before issuing a recharge code.',
+        409,
+        'PAYMENT_NOT_CONFIRMED'
+      );
+    }
+
+    if (order.status === 'COMPLETED' || order.credited_at) {
+      throw new BalanceDomainError(
+        'This order has already been completed and credited.',
+        409,
+        'ORDER_COMPLETED'
+      );
+    }
+
+    const existingCode = db
+      .prepare('SELECT id, code, status FROM topup_recharge_codes WHERE order_id = ?')
+      .get(orderId) as { id: number; code: string; status: string } | undefined;
+
+    if (existingCode) {
+      throw new BalanceDomainError(
+        `A recharge code (${existingCode.code}) has already been issued for this order.`,
+        409,
+        'CODE_ALREADY_ISSUED'
+      );
+    }
+
+    let finalCode = '';
+    if (customCode && customCode.trim()) {
+      const cleaned = customCode.trim().toUpperCase();
+      if (!/^[A-Z0-9-]{4,32}$/.test(cleaned)) {
+        throw new BalanceDomainError(
+          'Recharge code must be 4-32 uppercase letters, numbers, or hyphens.',
+          400,
+          'INVALID_CODE_FORMAT'
+        );
+      }
+
+      // Guarantee uniqueness across top-up codes, product codes, and package codes
+      const dupTopup = db
+        .prepare('SELECT id FROM topup_recharge_codes WHERE UPPER(code) = UPPER(?)')
+        .get(cleaned);
+      const dupProduct = db
+        .prepare('SELECT id FROM product_purchases WHERE UPPER(product_code) = UPPER(?)')
+        .get(cleaned);
+      const dupPkg = db
+        .prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = UPPER(?)')
+        .get(cleaned);
+
+      if (dupTopup || dupProduct || dupPkg) {
+        throw new BalanceDomainError(
+          `Code "${cleaned}" is already in use. Every recharge code must be unique.`,
+          409,
+          'DUPLICATE_CODE'
+        );
+      }
+      finalCode = cleaned;
+    } else {
+      finalCode = generateUniqueRechargeCode(db);
+    }
+
+    db.prepare(
+      `INSERT INTO topup_recharge_codes (code, order_id, user_id, credited_balance, status, sent_to_customer)
+       VALUES (?, ?, ?, ?, 'ACTIVE', 1)`
+    ).run(finalCode, order.id, order.user_id, roundMoney(order.credited_balance_snapshot));
+
+    db.prepare(
+      `UPDATE topup_orders
+       SET status = 'CODE_SENT',
+           recharge_code_status = 'ISSUED',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(order.id);
+
+    return db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(order.id) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+// ============================================================
+// STEP 7 — REDEEM RECHARGE CODE (TYPE 2 ONLY, ATOMIC)
+// ============================================================
+
+export function redeemCustomerRechargeCode(input: {
+  userId: number;
+  userCode: string;
+  username: string;
+  rawCode: string;
+}): {
+  creditedAmount: number;
+  newBalance: number;
+  orderUid: string;
+  txUid: string;
+} {
+  const code = (input.rawCode || '').trim().toUpperCase();
+  if (!code || code.length > 64) {
+    throw new BalanceDomainError('Please enter a valid recharge code.', 400, 'EMPTY_CODE');
+  }
+
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    // Explicit Type 1 vs Type 2 separation: never allow a PRODUCT CODE or PACKAGE CODE to add balance
+    const isProductCode = db
+      .prepare('SELECT id FROM product_purchases WHERE UPPER(product_code) = UPPER(?)')
+      .get(code);
+    if (isProductCode) {
+      throw new BalanceDomainError(
+        'This is a product access code, not a balance recharge code. Product codes cannot credit balance.',
+        400,
+        'WRONG_CODE_TYPE'
+      );
+    }
+
+    const isPackageCode = db
+      .prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = UPPER(?)')
+      .get(code);
+    if (isPackageCode) {
+      throw new BalanceDomainError(
+        'Invalid recharge code. Package identification codes cannot credit account balance.',
+        400,
+        'INVALID_RECHARGE_CODE'
+      );
+    }
+
+    const codeRow = db
+      .prepare(
+        `SELECT c.id AS code_id, c.code, c.order_id, c.user_id AS code_user_id,
+                c.credited_balance, c.status AS code_status, c.used_at,
+                o.order_uid, o.user_id AS order_user_id, o.payment_status,
+                o.status AS order_status, o.credited_balance_snapshot, o.credited_at,
+                o.package_name_snapshot
+         FROM topup_recharge_codes c
+         JOIN topup_orders o ON o.id = c.order_id
+         WHERE UPPER(c.code) = UPPER(?)`
+      )
+      .get(code) as
+      | {
+          code_id: number;
+          code: string;
+          order_id: number;
+          code_user_id: number;
+          credited_balance: number;
+          code_status: string;
+          used_at: string | null;
+          order_uid: string;
+          order_user_id: number;
+          payment_status: string;
+          order_status: string;
+          credited_balance_snapshot: number;
+          credited_at: string | null;
+          package_name_snapshot: string;
+        }
+      | undefined;
+
+    if (!codeRow) {
+      throw new BalanceDomainError(
+        'Invalid recharge code. Please check the code and try again.',
+        404,
+        'CODE_NOT_FOUND'
+      );
+    }
+
+    // Check 4: Code must belong to the authenticated customer
+    if (codeRow.code_user_id !== input.userId || codeRow.order_user_id !== input.userId) {
+      throw new BalanceDomainError(
+        'This recharge code belongs to another account and cannot be redeemed here.',
+        403,
+        'CODE_WRONG_CUSTOMER'
+      );
+    }
+
+    // Check 3: Payment must be confirmed
+    if (codeRow.payment_status !== 'PAID') {
+      throw new BalanceDomainError(
+        'Payment for this recharge order has not been confirmed yet.',
+        403,
+        'ORDER_UNPAID'
+      );
+    }
+
+    // Check 5 & 6: Code unused & order not already credited
+    if (codeRow.code_status === 'USED' || codeRow.used_at) {
+      throw new BalanceDomainError(
+        'This recharge code has already been used.',
+        409,
+        'CODE_ALREADY_USED'
+      );
+    }
+    if (codeRow.code_status !== 'ACTIVE') {
+      throw new BalanceDomainError(
+        'This recharge code is no longer active.',
+        409,
+        'CODE_INACTIVE'
+      );
+    }
+    if (codeRow.order_status === 'COMPLETED' || codeRow.credited_at) {
+      throw new BalanceDomainError(
+        'This top-up order has already been credited.',
+        409,
+        'ORDER_ALREADY_CREDITED'
+      );
+    }
+
+    const creditAmount = roundMoney(codeRow.credited_balance_snapshot);
+
+    // Atomic conditional updates to prevent any double-credit
+    const codeUpdate = db
+      .prepare(
+        `UPDATE topup_recharge_codes
+         SET status = 'USED', used_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status = 'ACTIVE' AND used_at IS NULL`
+      )
+      .run(codeRow.code_id);
+
+    if (codeUpdate.changes !== 1) {
+      throw new BalanceDomainError('This recharge code has already been used.', 409, 'CODE_ALREADY_USED');
+    }
+
+    const orderUpdate = db
+      .prepare(
+        `UPDATE topup_orders
+         SET status = 'COMPLETED',
+             recharge_code_status = 'USED',
+             credited_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND credited_at IS NULL AND payment_status = 'PAID'`
+      )
+      .run(codeRow.order_id);
+
+    if (orderUpdate.changes !== 1) {
+      throw new BalanceDomainError('This top-up order has already been credited.', 409, 'ORDER_ALREADY_CREDITED');
+    }
+
+    // Credit balance atomically
+    db.prepare(
+      `INSERT INTO user_balances (user_id, balance, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET
+         balance = ROUND(balance + excluded.balance, 2),
+         updated_at = CURRENT_TIMESTAMP`
+    ).run(input.userId, creditAmount);
+
+    const balRow = db
+      .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+      .get(input.userId) as { balance: number };
+    const newBalance = roundMoney(balRow.balance);
+
+    const txUid = generateUid('TXN');
+    db.prepare(
+      `INSERT INTO balance_transactions (
+        tx_uid, user_id, user_code_snapshot, username_snapshot,
+        tx_type, amount_added, amount_deducted, balance_after,
+        related_order_id, note, status
+      ) VALUES (?, ?, ?, ?, 'TOP-UP CREDIT', ?, 0, ?, ?, ?, 'COMPLETED')`
+    ).run(
+      txUid,
+      input.userId,
+      input.userCode,
+      input.username,
+      creditAmount,
+      newBalance,
+      codeRow.order_uid,
+      `Redeemed code ${codeRow.code} (${codeRow.package_name_snapshot})`
+    );
+
+    return {
+      creditedAmount: creditAmount,
+      newBalance,
+      orderUid: codeRow.order_uid,
+      txUid,
+    };
+  });
+
+  return tx.immediate();
+}
+
+// ============================================================
+// STEP 8 — PRODUCT PURCHASE WITH WEBSITE BALANCE (TYPE 1 CODE)
+// ============================================================
+
+export function purchaseProductWithBalance(input: {
+  userId: number;
+  userCode: string;
+  username: string;
+  fileId: number;
+  clientRequestId?: string;
+}): {
+  purchase: ProductPurchaseRow;
+  productName: string;
+  amountDeducted: number;
+  remainingBalance: number;
+  productCode: string;
+  downloadUrl: string;
+  duplicatePrevented: boolean;
+} {
+  const db = getBalanceDb();
+  const normalizedReqId =
+    typeof input.clientRequestId === 'string' && input.clientRequestId.trim()
+      ? input.clientRequestId.trim().slice(0, 80)
+      : null;
+
+  const tx = db.transaction(() => {
+    // 1. Idempotency protection: prevent duplicate charge if same request is retried
+    if (normalizedReqId) {
+      const existingPurchase = db
+        .prepare(
+          `SELECT p.*, f.download_link
+           FROM product_purchases p
+           JOIN files f ON f.id = p.file_id
+           WHERE p.user_id = ? AND p.client_request_id = ?`
+        )
+        .get(input.userId, normalizedReqId) as
+        | (ProductPurchaseRow & { download_link: string })
+        | undefined;
+
+      if (existingPurchase) {
+        const currentBal = getUserBalance(input.userId);
+        return {
+          purchase: existingPurchase,
+          productName: existingPurchase.file_name_snapshot,
+          amountDeducted: roundMoney(existingPurchase.amount_deducted),
+          remainingBalance: currentBal,
+          productCode: existingPurchase.product_code,
+          downloadUrl: existingPurchase.download_link,
+          duplicatePrevented: true,
+        };
+      }
+    }
+
+    // 2. Load product strictly from DB (never trust frontend price!)
+    const file = db
+      .prepare('SELECT id, name, price, download_link FROM files WHERE id = ?')
+      .get(input.fileId) as
+      | { id: number; name: string; price: string; download_link: string }
+      | undefined;
+
+    if (!file) {
+      throw new BalanceDomainError('Product not found.', 404, 'FILE_NOT_FOUND');
+    }
+
+    const priceAmount = parseProductPrice(file.price);
+    if (priceAmount <= 0) {
+      throw new BalanceDomainError(
+        'This product does not have a valid balance price configured.',
+        400,
+        'INVALID_PRODUCT_PRICE'
+      );
+    }
+
+    const safeDownloadUrl = validateSafeUrl(file.download_link, false);
+    if (!safeDownloadUrl) {
+      throw new BalanceDomainError(
+        'This product does not currently have a valid download link.',
+        400,
+        'INVALID_DOWNLOAD_URL'
+      );
+    }
+
+    // 3. Ensure user balance row exists and verify balance on server
+    db.prepare(
+      `INSERT OR IGNORE INTO user_balances (user_id, balance, updated_at)
+       VALUES (?, 0, CURRENT_TIMESTAMP)`
+    ).run(input.userId);
+
+    const balRow = db
+      .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+      .get(input.userId) as { balance: number };
+    const currentBalance = roundMoney(balRow.balance);
+
+    if (currentBalance < priceAmount) {
+      throw new BalanceDomainError('INSUFFICIENT BALANCE', 402, 'INSUFFICIENT_BALANCE', {
+        currentBalance,
+        requiredPrice: priceAmount,
+      });
+    }
+
+    // 4. Atomic conditional balance deduction (cannot go negative)
+    const deductResult = db
+      .prepare(
+        `UPDATE user_balances
+         SET balance = ROUND(balance - ?, 2),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ? AND balance >= ?`
+      )
+      .run(priceAmount, input.userId, priceAmount);
+
+    if (deductResult.changes !== 1) {
+      throw new BalanceDomainError('INSUFFICIENT BALANCE', 402, 'INSUFFICIENT_BALANCE', {
+        currentBalance,
+        requiredPrice: priceAmount,
+      });
+    }
+
+    const afterRow = db
+      .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+      .get(input.userId) as { balance: number };
+    const remainingBalance = roundMoney(afterRow.balance);
+
+    // 5. Generate unique TYPE 1 PRODUCT CODE & create purchase record
+    const orderUid = generateUid('PUR');
+    const productCode = generateUniqueProductCode(db);
+
+    const purchaseInfo = db
+      .prepare(
+        `INSERT INTO product_purchases (
+          order_uid, user_id, file_id, file_name_snapshot,
+          amount_deducted, payment_method, product_code, status, client_request_id
+        ) VALUES (?, ?, ?, ?, ?, 'BALANCE', ?, 'COMPLETED', ?)`
+      )
+      .run(
+        orderUid,
+        input.userId,
+        file.id,
+        file.name,
+        priceAmount,
+        productCode,
+        normalizedReqId
+      );
+
+    // 6. Record immutable audit transaction
+    const txUid = generateUid('TXN');
+    db.prepare(
+      `INSERT INTO balance_transactions (
+        tx_uid, user_id, user_code_snapshot, username_snapshot,
+        tx_type, amount_added, amount_deducted, balance_after,
+        related_order_id, note, status
+      ) VALUES (?, ?, ?, ?, 'PRODUCT PURCHASE', 0, ?, ?, ?, ?, 'COMPLETED')`
+    ).run(
+      txUid,
+      input.userId,
+      input.userCode,
+      input.username,
+      priceAmount,
+      remainingBalance,
+      orderUid,
+      `Purchased "${file.name}" (Code: ${productCode})`
+    );
+
+    const purchase = db
+      .prepare('SELECT * FROM product_purchases WHERE id = ?')
+      .get(Number(purchaseInfo.lastInsertRowid)) as ProductPurchaseRow;
+
+    return {
+      purchase: { ...purchase, download_link: safeDownloadUrl },
+      productName: file.name,
+      amountDeducted: priceAmount,
+      remainingBalance,
+      productCode,
+      downloadUrl: safeDownloadUrl,
+      duplicatePrevented: false,
+    };
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Used ONLY by existing download verification (/api/files/:id/verify-download)
+ * to verify TYPE 1 PRODUCT CODE bound strictly to (user_id, file_id).
+ * Never matches TYPE 2 TOP-UP CODES.
+ */
+export function verifyUserProductPurchaseCode(
+  userId: number,
+  fileId: number,
+  rawCode: string
+): boolean {
+  const code = (rawCode || '').trim().toUpperCase();
+  if (!code) return false;
+  const db = getBalanceDb();
+  const row = db
+    .prepare(
+      `SELECT id
+       FROM product_purchases
+       WHERE user_id = ? AND file_id = ? AND UPPER(product_code) = UPPER(?) AND status = 'COMPLETED'`
+    )
+    .get(userId, fileId, code);
+  return Boolean(row);
+}
+
+// ============================================================
+// HISTORY & AUDITED ADMIN ADJUSTMENTS
+// ============================================================
+
+export function listCustomerPurchases(userId: number): ProductPurchaseRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(
+      `SELECT p.id, p.order_uid, p.user_id, p.file_id, p.file_name_snapshot,
+              p.amount_deducted, p.payment_method, p.product_code, p.status,
+              p.client_request_id, p.created_at,
+              f.download_link
+       FROM product_purchases p
+       LEFT JOIN files f ON f.id = p.file_id
+       WHERE p.user_id = ?
+       ORDER BY p.id DESC`
+    )
+    .all(userId) as ProductPurchaseRow[];
+}
+
+export function listCustomerTransactions(userId: number): BalanceTransactionRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(
+      `SELECT id, tx_uid, user_id, user_code_snapshot, username_snapshot,
+              tx_type, amount_added, amount_deducted, balance_after,
+              related_order_id, note, status, created_at
+       FROM balance_transactions
+       WHERE user_id = ?
+       ORDER BY id DESC`
+    )
+    .all(userId) as BalanceTransactionRow[];
+}
+
+export function listAllTransactionsForAdmin(): BalanceTransactionRow[] {
+  const db = getBalanceDb();
+  return db
+    .prepare(
+      `SELECT id, tx_uid, user_id, user_code_snapshot, username_snapshot,
+              tx_type, amount_added, amount_deducted, balance_after,
+              related_order_id, note, status, created_at
+       FROM balance_transactions
+       ORDER BY id DESC
+       LIMIT 500`
+    )
+    .all() as BalanceTransactionRow[];
+}
+
+export function adminAdjustUserBalance(input: {
+  userId: number;
+  direction: 'add' | 'deduct';
+  amount: number;
+  note: string;
+}): {
+  newBalance: number;
+  transaction: BalanceTransactionRow;
+} {
+  const cleanAmount = roundMoney(input.amount);
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+    throw new BalanceDomainError('Adjustment amount must be greater than zero.', 400, 'INVALID_AMOUNT');
+  }
+
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const user = db
+      .prepare('SELECT id, user_code, username FROM users WHERE id = ?')
+      .get(input.userId) as { id: number; user_code: string; username: string } | undefined;
+
+    if (!user) {
+      throw new BalanceDomainError('Customer account not found.', 404, 'USER_NOT_FOUND');
+    }
+
+    db.prepare(
+      `INSERT OR IGNORE INTO user_balances (user_id, balance, updated_at)
+       VALUES (?, 0, CURRENT_TIMESTAMP)`
+    ).run(user.id);
+
+    if (input.direction === 'add') {
+      db.prepare(
+        `UPDATE user_balances
+         SET balance = ROUND(balance + ?, 2), updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ?`
+      ).run(cleanAmount, user.id);
+    } else {
+      const upd = db
+        .prepare(
+          `UPDATE user_balances
+           SET balance = ROUND(balance - ?, 2), updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND balance >= ?`
+        )
+        .run(cleanAmount, user.id, cleanAmount);
+      if (upd.changes !== 1) {
+        throw new BalanceDomainError(
+          'Cannot deduct more than the customer current balance.',
+          400,
+          'NEGATIVE_BALANCE_PREVENTED'
+        );
+      }
+    }
+
+    const balRow = db
+      .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+      .get(user.id) as { balance: number };
+    const newBalance = roundMoney(balRow.balance);
+
+    const txUid = generateUid('TXN');
+    const adjRef = generateUid('ADJ');
+    const info = db
+      .prepare(
+        `INSERT INTO balance_transactions (
+          tx_uid, user_id, user_code_snapshot, username_snapshot,
+          tx_type, amount_added, amount_deducted, balance_after,
+          related_order_id, note, status
+        ) VALUES (?, ?, ?, ?, 'ADMIN ADJUSTMENT', ?, ?, ?, ?, ?, 'COMPLETED')`
+      )
+      .run(
+        txUid,
+        user.id,
+        user.user_code || String(user.id),
+        user.username,
+        input.direction === 'add' ? cleanAmount : 0,
+        input.direction === 'deduct' ? cleanAmount : 0,
+        newBalance,
+        adjRef,
+        (input.note || '').trim().slice(0, 240) || 'Manual admin balance adjustment'
+      );
+
+    const transaction = db
+      .prepare('SELECT * FROM balance_transactions WHERE id = ?')
+      .get(Number(info.lastInsertRowid)) as BalanceTransactionRow;
+
+    return { newBalance, transaction };
+  });
+
+  return tx.immediate();
+}
