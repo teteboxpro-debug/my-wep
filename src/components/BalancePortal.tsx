@@ -11,7 +11,7 @@ import {
   RefreshCw,
   ShoppingBag,
   Sparkles,
-  Wallet,
+  Star,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 
@@ -79,7 +79,11 @@ interface BalancePortalProps {
 }
 
 function formatPoints(val: number): string {
-  return Number.isInteger(val) ? String(val) : val.toFixed(2);
+  const safeVal = Number.isFinite(val) ? val : 0;
+  return new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: Number.isInteger(safeVal) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(safeVal);
 }
 
 function getSafeHttpUrl(raw?: string | null): string {
@@ -243,14 +247,19 @@ export function BalancePortal({
         message: string;
         creditedAmount: number;
         newBalance: number;
+        orderUid?: string;
+        packageName?: string;
       }>('/api/balance/redeem', {
         method: 'POST',
         body: { code: cleaned },
       });
+      const orderNote = res.orderUid
+        ? ` Order ${res.orderUid}${res.packageName ? ` (${res.packageName})` : ''}:`
+        : '';
       setRedeemSuccess(
-        `${res.message} (+${formatPoints(res.creditedAmount)} points — New Balance: ${formatPoints(
+        `${res.message}${orderNote} +${formatPoints(res.creditedAmount)} STARS — New STAR BALANCE: ${formatPoints(
           res.newBalance
-        )} points)`
+        )} STARS`
       );
       setRedeemCodeInput('');
       setBalance(res.newBalance);
@@ -269,35 +278,33 @@ export function BalancePortal({
     }
   }
 
-  // Active customer notifications (Payment Links sent & Unredeemed Confirmed Codes)
+  // Active customer notifications (Payment Links sent & ready to pay)
   const paymentReadyOrders = orders.filter(
     (o) =>
       o.payment_status === 'UNPAID' &&
       o.status !== 'CANCELLED' &&
       Boolean(getSafeHttpUrl(o.payment_url))
   );
-  const codeReadyOrders = orders.filter(
-    (o) =>
-      o.payment_status === 'PAID' &&
-      o.recharge_code_status === 'ISSUED' &&
-      Boolean(o.recharge_code)
-  );
 
   return (
     <div className="space-y-6">
-      {/* CURRENT BALANCE Header Card */}
-      <section className="bg-black border border-[#D4AF37]/60 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl bg-[#1A1508] border border-[#D4AF37] flex items-center justify-center shrink-0">
-            <Wallet className="w-6 h-6 text-[#ECD06F]" />
+      {/* STAR BALANCE Header Card */}
+      <section className="relative overflow-hidden bg-gradient-to-br from-[#0A162E] via-[#102A4C] to-[#0E4A60] border border-[#244E6D] rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-[#ECD06F]/15 blur-2xl"
+        />
+        <div className="relative flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+            <Star className="w-6 h-6 text-[#FFD75E] fill-[#FFD75E] star-balance-pulse" />
           </div>
           <div>
-            <p className="text-xs font-bold tracking-widest uppercase text-[#BFA043]">
-              CURRENT BALANCE
+            <p className="text-xs font-bold tracking-[0.18em] uppercase text-slate-200">
+              STAR BALANCE
             </p>
-            <p className="mt-0.5 font-mono-tabular text-2xl sm:text-3xl font-bold text-[#ECD06F]">
+            <p className="mt-0.5 font-mono-tabular tabular-nums text-2xl sm:text-3xl font-bold text-white">
               {loading ? '...' : formatPoints(balance)}{' '}
-              <span className="text-sm font-semibold text-[#D4AF37]">pts</span>
+              <span className="text-sm font-bold tracking-[0.16em] text-[#ECD06F]">STARS</span>
             </p>
           </div>
         </div>
@@ -306,14 +313,14 @@ export function BalancePortal({
           type="button"
           onClick={() => void loadSummary(true)}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto"
+          className="relative inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           <span>Refresh Balance</span>
         </button>
       </section>
 
-      {/* PART 5 — Payment Link Notifications */}
+      {/* Persistent Payment Link Notification */}
       {paymentReadyOrders.length > 0 && (
         <div className="space-y-3">
           {paymentReadyOrders.map((order) => {
@@ -326,18 +333,17 @@ export function BalancePortal({
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-bold text-[#7A5B11]">
                     <Sparkles className="w-4 h-4 text-[#C69316] shrink-0" />
-                    <span>To recharge your balance, click PAY.</span>
+                    <span>To recharge your balance, click PAY NOW.</span>
                   </div>
                   <p className="text-xs text-[#8C6D1F]">
                     Order <span className="font-mono-tabular font-bold">{order.order_uid}</span>{' '}
-                    &middot; <span className="font-bold">{order.package_name_snapshot}</span>{' '}
                     &middot; Payment:{' '}
                     <span className="font-mono-tabular font-bold">
                       {order.stars_amount_snapshot} Telegram Stars
                     </span>{' '}
-                    &middot; Receives:{' '}
+                    &middot; Credited:{' '}
                     <span className="font-mono-tabular font-bold">
-                      {formatPoints(order.credited_balance_snapshot)} pts
+                      +{formatPoints(order.credited_balance_snapshot)} Stars
                     </span>
                   </p>
                 </div>
@@ -355,75 +361,6 @@ export function BalancePortal({
               </div>
             );
           })}
-        </div>
-      )}
-
-      {/* PART 6 — Confirmed Payment & Recharge Code Notifications */}
-      {codeReadyOrders.length > 0 && (
-        <div className="space-y-3">
-          {codeReadyOrders.map((order) => (
-            <div
-              key={`code-notif-${order.id}`}
-              className="rounded-xl border-2 border-emerald-400 bg-emerald-50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Your payment has been confirmed. Enter your recharge code to receive your
-                    balance.
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2.5 text-xs text-emerald-800">
-                  <span>
-                    Order <span className="font-mono-tabular font-bold">{order.order_uid}</span> (
-                    {order.package_name_snapshot} &rarr;{' '}
-                    <span className="font-bold">
-                      +{formatPoints(order.credited_balance_snapshot)} pts
-                    </span>
-                    )
-                  </span>
-                  <code className="px-2.5 py-1 rounded bg-white border border-emerald-300 font-mono-tabular text-sm font-bold text-emerald-950 tracking-wider">
-                    {order.recharge_code}
-                  </code>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    order.recharge_code &&
-                    void copyToClipboard(order.recharge_code, `order-code-${order.id}`)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
-                >
-                  {copiedKey === `order-code-${order.id}` ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>COPIED</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>COPY CODE</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (order.recharge_code) setRedeemCodeInput(order.recharge_code);
-                    setSubTab('redeem');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold uppercase cursor-pointer"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>REDEEM</span>
-                </button>
-              </div>
-            </div>
-          ))}
         </div>
       )}
 
@@ -588,26 +525,25 @@ export function BalancePortal({
             </div>
           </section>
 
-          {/* Customer Top-Up Orders Table */}
+          {/* Customer Top-Up Requests Notification — Strictly 4 Columns */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 sm:p-6 space-y-4">
-            <h3 className="text-base font-bold text-[#7A5B11]">Your Top-Up Requests</h3>
+            <h3 className="font-display text-base sm:text-lg font-bold tracking-wide text-[#7A5B11]">
+              YOUR TOP-UP REQUESTS
+            </h3>
             <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Order ID</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Package</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Payment</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Credited</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Status</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Date</th>
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap text-right">Action</th>
+                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Order ID</th>
+                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Payment</th>
+                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Credited</th>
+                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE7D4]">
                   {orders.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 px-4 text-center text-[#9A7B2C] text-xs">
+                      <td colSpan={4} className="py-6 px-4 text-center text-[#9A7B2C] text-xs">
                         You have not submitted any balance top-up requests yet.
                       </td>
                     </tr>
@@ -616,72 +552,43 @@ export function BalancePortal({
                       const safePayUrl = getSafeHttpUrl(ord.payment_url);
                       return (
                         <tr key={ord.id} className="hover:bg-[#FCFBF7]/70">
-                          <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
+                          <td className="py-3 px-3.5 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
                             {ord.order_uid}
                           </td>
-                          <td className="py-2.5 px-3 font-semibold text-[#7A5B11] whitespace-nowrap">
-                            {ord.package_name_snapshot}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                          <td className="py-3 px-3.5 font-mono-tabular whitespace-nowrap text-[#5F4509]">
                             {ord.stars_amount_snapshot} Stars
                           </td>
-                          <td className="py-2.5 px-3 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
-                            +{formatPoints(ord.credited_balance_snapshot)} pts
+                          <td className="py-3 px-3.5 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
+                            +{formatPoints(ord.credited_balance_snapshot)} Stars
                           </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex px-2 py-0.5 rounded text-[11px] font-bold ${
-                                ord.status === 'COMPLETED'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : ord.status === 'CODE_SENT' || ord.status === 'PAID'
-                                  ? 'bg-blue-100 text-blue-800'
-                                  : ord.status === 'CANCELLED'
-                                  ? 'bg-red-100 text-red-700'
-                                  : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {ord.status}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono-tabular text-xs text-[#9A7B2C] whitespace-nowrap">
-                            {new Date(ord.created_at).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap text-right">
-                            {ord.payment_status === 'UNPAID' &&
-                            ord.status !== 'CANCELLED' &&
-                            safePayUrl ? (
+                          <td className="py-3 px-3.5 whitespace-nowrap text-right">
+                            {ord.status === 'COMPLETED' ? (
+                              <span className="text-xs font-bold text-emerald-700">Completed</span>
+                            ) : ord.payment_status === 'PAID' ? (
+                              <button
+                                type="button"
+                                onClick={() => setSubTab('redeem')}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" />
+                                <span>REDEEM CODE</span>
+                              </button>
+                            ) : ord.payment_status === 'UNPAID' &&
+                              ord.status !== 'CANCELLED' &&
+                              safePayUrl ? (
                               <a
                                 href={safePayUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
+                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
                               >
                                 <span>PAY NOW</span>
                                 <ExternalLink className="w-3 h-3" />
                               </a>
-                            ) : ord.payment_status === 'PAID' &&
-                              ord.recharge_code &&
-                              ord.recharge_code_status === 'ISSUED' ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRedeemCodeInput(ord.recharge_code || '');
-                                  setSubTab('redeem');
-                                }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-                              >
-                                <span>USE CODE</span>
-                              </button>
+                            ) : ord.status === 'CANCELLED' ? (
+                              <span className="text-xs font-semibold text-red-700">Cancelled</span>
                             ) : (
-                              <span className="text-xs text-[#9A7B2C]">
-                                {ord.status === 'PENDING'
-                                  ? 'Awaiting payment link'
-                                  : ord.status === 'COMPLETED'
-                                  ? 'Credited'
-                                  : ord.status === 'PAID'
-                                  ? 'Awaiting code'
-                                  : '—'}
-                              </span>
+                              <span className="text-xs text-[#9A7B2C]">Pending</span>
                             )}
                           </td>
                         </tr>

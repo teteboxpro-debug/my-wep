@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Coins,
+  Copy,
   ExternalLink,
   History,
-  KeyRound,
   Package,
   Pencil,
   Plus,
@@ -14,7 +15,6 @@ import {
   Send,
   Trash2,
   X,
-  XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../api';
 import type { AdminManagedUser } from '../types';
@@ -646,7 +646,7 @@ export function AdminTopupPackagesPanel() {
 }
 
 // ============================================================
-// 2. MANUAL TOP-UP REQUEST MANAGEMENT + RECHARGE CODE MANAGEMENT
+// 2. MANUAL TOP-UP REQUEST MANAGEMENT
 // ============================================================
 export function AdminTopupRequestsPanel() {
   const [orders, setOrders] = useState<AdminTopupOrder[]>([]);
@@ -655,8 +655,8 @@ export function AdminTopupRequestsPanel() {
   const [search, setSearch] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<AdminTopupOrder | null>(null);
   const [paymentUrlInput, setPaymentUrlInput] = useState('');
-  const [customCodeInput, setCustomCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   function notify(type: 'ok' | 'err', text: string) {
@@ -664,6 +664,23 @@ export function AdminTopupRequestsPanel() {
     window.setTimeout(() => {
       setBanner((prev) => (prev?.text === text ? null : prev));
     }, 5500);
+  }
+
+  async function copyCode(code: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = code;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    setCopiedCodeKey(key);
+    window.setTimeout(() => {
+      setCopiedCodeKey((prev) => (prev === key ? null : prev));
+    }, 2000);
   }
 
   const loadOrders = useCallback(async () => {
@@ -689,7 +706,6 @@ export function AdminTopupRequestsPanel() {
   function openOrderManager(ord: AdminTopupOrder) {
     setSelectedOrder(ord);
     setPaymentUrlInput(ord.payment_url || '');
-    setCustomCodeInput('');
     setBanner(null);
   }
 
@@ -709,78 +725,11 @@ export function AdminTopupRequestsPanel() {
       setSelectedOrder(res.order);
       notify(
         'ok',
-        `Payment link saved and sent to ${res.order.username_snapshot} for order ${res.order.order_uid}. Payment remains UNPAID until verified.`
+        `Payment link saved and sent to ${res.order.username_snapshot} for order ${res.order.order_uid}.`
       );
       await loadOrders();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save payment link.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleConfirmPayment() {
-    if (!selectedOrder) return;
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await apiRequest<{ order: AdminTopupOrder }>(
-        `/api/admin/balance/orders/${selectedOrder.id}/confirm-payment`,
-        { method: 'POST' }
-      );
-      setSelectedOrder(res.order);
-      notify(
-        'ok',
-        `Payment confirmed (PAID) for order ${res.order.order_uid}. You can now issue a unique recharge code.`
-      );
-      await loadOrders();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to confirm payment.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleIssueRechargeCode(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedOrder) return;
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await apiRequest<{ order: AdminTopupOrder }>(
-        `/api/admin/balance/orders/${selectedOrder.id}/issue-code`,
-        {
-          method: 'POST',
-          body: { code: customCodeInput.trim() || undefined },
-        }
-      );
-      setSelectedOrder(res.order);
-      setCustomCodeInput('');
-      notify(
-        'ok',
-        `Unique recharge code ${res.order.recharge_code} issued and sent to ${res.order.username_snapshot}.`
-      );
-      await loadOrders();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to issue recharge code.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCancelOrder() {
-    if (!selectedOrder) return;
-    setBusy(true);
-    try {
-      const res = await apiRequest<{ order: AdminTopupOrder }>(
-        `/api/admin/balance/orders/${selectedOrder.id}/cancel`,
-        { method: 'POST' }
-      );
-      setSelectedOrder(res.order);
-      notify('ok', `Order ${res.order.order_uid} cancelled.`);
-      await loadOrders();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to cancel order.');
     } finally {
       setBusy(false);
     }
@@ -809,8 +758,8 @@ export function AdminTopupRequestsPanel() {
             </h1>
           </div>
           <p className="mt-1 text-xs text-[#9A7B2C]">
-            Review customer recharge orders, manually paste unique Telegram payment links, confirm
-            payments (PAID), and issue single-use recharge codes.
+            Copy each order&apos;s website-generated package code into your Telegram payment bot,
+            create the Telegram Stars payment link, and send the link to the customer.
           </p>
         </div>
         <button
@@ -841,7 +790,7 @@ export function AdminTopupRequestsPanel() {
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
-          {['ALL', 'PENDING', 'PAYMENT_LINK_SENT', 'PAID', 'CODE_SENT', 'COMPLETED'].map((st) => (
+          {['ALL', 'PENDING', 'PAYMENT_LINK_SENT', 'PAID', 'COMPLETED'].map((st) => (
             <button
               key={st}
               type="button"
@@ -942,11 +891,27 @@ export function AdminTopupRequestsPanel() {
                     </td>
                     <td className="py-3 px-3 font-mono-tabular whitespace-nowrap">
                       {ord.recharge_code ? (
-                        <div>
-                          <div className="font-bold text-[#5F4509]">{ord.recharge_code}</div>
-                          <div className="text-[11px] text-[#9A7B2C]">
-                            {ord.recharge_code_status}
+                        <div className="flex items-center gap-2">
+                          <div>
+                            <div className="font-bold text-[#5F4509]">{ord.recharge_code}</div>
+                            <div className="text-[11px] text-[#9A7B2C]">
+                              {ord.recharge_code_status}
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyCode(ord.recharge_code!, `tbl-code-${ord.id}`)
+                            }
+                            title="Copy package code"
+                            className="p-1.5 rounded-md border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] cursor-pointer"
+                          >
+                            {copiedCodeKey === `tbl-code-${ord.id}` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
                       ) : (
                         <span className="text-[#9A7B2C]">{ord.recharge_code_status}</span>
@@ -977,7 +942,7 @@ export function AdminTopupRequestsPanel() {
         </div>
       </section>
 
-      {/* Order Action Modal (Manual Payment Link + Confirm Payment + Issue Recharge Code) */}
+      {/* Simplified Manage Order Modal: Website-Generated Package Code + Payment Link */}
       {selectedOrder && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-2xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
@@ -989,7 +954,7 @@ export function AdminTopupRequestsPanel() {
                 <p className="text-xs text-[#9A7B2C]">
                   {selectedOrder.username_snapshot} (ID: {selectedOrder.user_code_snapshot}) &middot;{' '}
                   {selectedOrder.package_name_snapshot} &middot; {selectedOrder.stars_amount_snapshot}{' '}
-                  Stars &rarr; +{formatPoints(selectedOrder.credited_balance_snapshot)} pts
+                  Stars &rarr; +{formatPoints(selectedOrder.credited_balance_snapshot)} Stars
                 </p>
               </div>
               <button
@@ -1024,29 +989,74 @@ export function AdminTopupRequestsPanel() {
               <div>
                 <dt className="text-[#9A7B2C]">Credited Balance</dt>
                 <dd className="font-mono-tabular font-bold text-emerald-700">
-                  {formatPoints(selectedOrder.credited_balance_snapshot)} pts
+                  {formatPoints(selectedOrder.credited_balance_snapshot)} Stars
                 </dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Payment Confirmation</dt>
+                <dt className="text-[#9A7B2C]">Payment Status</dt>
                 <dd className="font-bold text-[#5F4509]">{selectedOrder.payment_status}</dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Code Status</dt>
-                <dd className="font-bold text-[#5F4509]">
-                  {selectedOrder.recharge_code_status}
-                </dd>
+                <dt className="text-[#9A7B2C]">Order Status</dt>
+                <dd className="font-bold text-[#5F4509]">{selectedOrder.status}</dd>
               </div>
             </dl>
 
-            {/* Step 1: Manual Payment URL */}
+            {/* Step 1: Website-Generated Package Code (Admin Only) */}
+            <div className="border-2 border-[#D4AF37]/70 bg-[#FCFBF7] rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-[#7A5B11]">
+                  Website-Generated Package Code (Admin Only)
+                </h4>
+                <span className="px-2.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-bold">
+                  {selectedOrder.recharge_code_status}
+                </span>
+              </div>
+              <p className="text-xs text-[#8C6D1F]">
+                Copy this exact code and paste it into your Telegram payment bot when generating the
+                Telegram Stars payment link. This code is hidden from the customer until the bot
+                delivers it after successful payment.
+              </p>
+              {selectedOrder.recharge_code ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#DFD2B2] rounded-lg px-4 py-3">
+                  <code className="font-mono-tabular text-base sm:text-lg font-bold text-[#5F4509] tracking-widest">
+                    {selectedOrder.recharge_code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyCode(selectedOrder.recharge_code!, `modal-code-${selectedOrder.id}`)
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer shrink-0"
+                  >
+                    {copiedCodeKey === `modal-code-${selectedOrder.id}` ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>COPIED</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>COPY CODE</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-[#9A7B2C]">
+                  Legacy order created prior to automatic code generation.
+                </p>
+              )}
+            </div>
+
+            {/* Step 2: Telegram Stars Payment Link */}
             <form
               onSubmit={handleSaveAndSendPaymentLink}
               className="border border-[#E8DFC8] rounded-xl p-4 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-[#7A5B11]">
-                  Step 1 — Manual Telegram Stars Payment Link
+                  Telegram Stars Payment Link
                 </h4>
                 {selectedOrder.payment_url && (
                   <a
@@ -1061,8 +1071,8 @@ export function AdminTopupRequestsPanel() {
                 )}
               </div>
               <p className="text-xs text-[#9A7B2C]">
-                Create a unique Telegram Stars payment link in your bot and paste it below. This
-                notifies the customer with a PAY NOW button without marking the order paid.
+                Paste the Telegram Stars payment link generated by your bot for this order, then
+                click SAVE AND SEND PAYMENT LINK.
               </p>
               <input
                 type="url"
@@ -1082,103 +1092,22 @@ export function AdminTopupRequestsPanel() {
                   selectedOrder.status === 'COMPLETED' ||
                   selectedOrder.status === 'CANCELLED'
                 }
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>SAVE AND SEND PAYMENT LINK</span>
               </button>
             </form>
 
-            {/* Step 2: Explicit Payment Verification */}
-            <div className="border border-[#E8DFC8] rounded-xl p-4 space-y-3">
-              <h4 className="text-sm font-bold text-[#7A5B11]">
-                Step 2 — Verify &amp; Confirm Customer Payment
-              </h4>
-              {selectedOrder.payment_status === 'PAID' ? (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Payment Confirmed (PAID){' '}
-                    {selectedOrder.paid_confirmed_at
-                      ? `at ${new Date(selectedOrder.paid_confirmed_at).toLocaleString()}`
-                      : ''}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={busy || selectedOrder.status === 'CANCELLED'}
-                    onClick={() => void handleConfirmPayment()}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>CONFIRM PAYMENT (MARK PAID)</span>
-                  </button>
-                  {selectedOrder.status !== 'CANCELLED' && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleCancelOrder()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>Cancel Order</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Step 3: Recharge Code Management */}
-            <form
-              onSubmit={handleIssueRechargeCode}
-              className="border border-[#E8DFC8] rounded-xl p-4 space-y-3"
-            >
-              <h4 className="text-sm font-bold text-[#7A5B11]">
-                Step 3 — Recharge Code Management
-              </h4>
-              {selectedOrder.recharge_code ? (
-                <div className="p-3.5 rounded-lg bg-[#FCFBF7] border border-[#DFD2B2] flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] text-[#9A7B2C]">Issued Recharge Code</p>
-                    <p className="font-mono-tabular text-base font-bold text-[#5F4509] tracking-wider">
-                      {selectedOrder.recharge_code}
-                    </p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 text-xs font-bold">
-                    {selectedOrder.recharge_code_status}
-                  </span>
-                </div>
-              ) : selectedOrder.payment_status !== 'PAID' ? (
-                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                  Confirm payment (PAID) in Step 2 before generating or sending a recharge code.
-                </p>
-              ) : (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      Recharge Code (leave blank to auto-generate e.g. 8484AIIF)
-                    </label>
-                    <input
-                      type="text"
-                      value={customCodeInput}
-                      onChange={(e) => setCustomCodeInput(e.target.value.toUpperCase())}
-                      placeholder="Auto-generate unique code or type custom code"
-                      className="w-full px-3.5 py-2.5 text-sm font-mono-tabular uppercase bg-white border border-[#DFD2B2] rounded-lg"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>GENERATE &amp; SEND RECHARGE CODE TO CUSTOMER</span>
-                  </button>
-                </>
-              )}
-            </form>
+            {selectedOrder.status === 'COMPLETED' && (
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Order completed — customer redeemed code and received +
+                  {formatPoints(selectedOrder.credited_balance_snapshot)} Stars.
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}

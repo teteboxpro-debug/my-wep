@@ -231,10 +231,12 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     next();
     return;
   }
-  // Telegram webhook uses its own secret token verification
+  // Telegram webhooks use their own constant-time secret token verification
   if (
     req.path === '/payments/telegram/webhook' ||
-    req.path === '/api/payments/telegram/webhook'
+    req.path === '/api/payments/telegram/webhook' ||
+    req.path === '/payments/telegram/topup-confirm' ||
+    req.path === '/api/payments/telegram/topup-confirm'
   ) {
     next();
     return;

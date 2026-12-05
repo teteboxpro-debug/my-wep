@@ -97,6 +97,62 @@ html[lang='ar'] .font-display {
   will-change: transform, opacity;
 }
 
+@keyframes star-balance-pulse {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+    filter: drop-shadow(0 0 6px rgba(255, 215, 94, 0.55));
+  }
+  50% {
+    transform: scale(1.1) rotate(6deg);
+    filter: drop-shadow(0 0 12px rgba(255, 215, 94, 0.92));
+  }
+}
+
+@keyframes star-float-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(3px, -7px, 0) scale(1.18);
+    opacity: 0.85;
+  }
+}
+
+@keyframes star-float-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(0.95);
+    opacity: 0.28;
+  }
+  50% {
+    transform: translate3d(-4px, -9px, 0) scale(1.15);
+    opacity: 0.78;
+  }
+}
+
+.star-balance-pulse {
+  animation: star-balance-pulse 3s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
+.star-float-1 {
+  animation: star-float-a 3.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.star-float-2 {
+  animation: star-float-b 4.4s ease-in-out 0.9s infinite;
+  will-change: transform, opacity;
+}
+
+.star-float-3 {
+  animation: star-float-a 4.9s ease-in-out 1.6s infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

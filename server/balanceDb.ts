@@ -127,15 +127,9 @@ function generateUid(prefix: string): string {
 }
 
 export function generateUniqueRechargeCode(db: Database.Database): string {
-  // Format like 8484AIIF (4 digits + 4 uppercase letters)
-  const digits = '0123456789';
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const b1 = crypto.randomBytes(4);
-    const b2 = crypto.randomBytes(4);
-    let code = '';
-    for (let i = 0; i < 4; i++) code += digits[b1[i] % digits.length];
-    for (let i = 0; i < 4; i++) code += letters[b2[i] % letters.length];
+  // High-entropy unique 12-character code (e.g. K7M4-9Q2W-X8P3) with unambiguous characters
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const code = `${randomAlphaNum(4)}-${randomAlphaNum(4)}-${randomAlphaNum(4)}`;
 
     const existsInTopup = db
       .prepare('SELECT id FROM topup_recharge_codes WHERE UPPER(code) = UPPER(?)')
@@ -150,7 +144,7 @@ export function generateUniqueRechargeCode(db: Database.Database): string {
       return code;
     }
   }
-  return `${crypto.randomInt(1000, 9999)}${randomAlphaNum(6)}`;
+  return `${randomAlphaNum(4)}-${randomAlphaNum(4)}-${randomAlphaNum(6)}`;
 }
 
 export function generateUniqueProductCode(db: Database.Database): string {
@@ -229,13 +223,22 @@ export function ensureBalanceTables(db: Database.Database): void {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       credited_balance REAL NOT NULL CHECK(credited_balance > 0),
       status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'USED', 'REVOKED')),
-      sent_to_customer INTEGER NOT NULL DEFAULT 1,
+      sent_to_customer INTEGER NOT NULL DEFAULT 0,
       sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       used_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_topup_codes_upper ON topup_recharge_codes(UPPER(code));
     CREATE INDEX IF NOT EXISTS idx_topup_codes_user ON topup_recharge_codes(user_id);
+
+    CREATE TABLE IF NOT EXISTS topup_payment_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL UNIQUE REFERENCES topup_orders(id) ON DELETE CASCADE,
+      telegram_payment_charge_id TEXT NOT NULL UNIQUE,
+      paid_stars INTEGER NOT NULL CHECK(paid_stars > 0),
+      raw_payload TEXT,
+      verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
 
     CREATE TABLE IF NOT EXISTS product_purchases (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -524,7 +527,7 @@ export function createCustomerTopupOrder(input: {
           package_id, package_code_snapshot, package_name_snapshot,
           stars_amount_snapshot, credited_balance_snapshot,
           payment_status, status, recharge_code_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID', 'PENDING', 'NOT_ISSUED')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID', 'PENDING', 'ISSUED')`
       )
       .run(
         orderUid,
@@ -538,9 +541,25 @@ export function createCustomerTopupOrder(input: {
         roundMoney(pkg.credited_balance)
       );
 
-    return db
+    const newOrderId = Number(info.lastInsertRowid);
+
+    // Automatically generate ONE unique final top-up code bound to this customer, package, and Order ID.
+    // Stored for Admin Dashboard only — never revealed to the customer before Telegram payment.
+    const uniqueTopupCode = generateUniqueRechargeCode(db);
+    db.prepare(
+      `INSERT INTO topup_recharge_codes (code, order_id, user_id, credited_balance, status, sent_to_customer)
+       VALUES (?, ?, ?, ?, 'ACTIVE', 0)`
+    ).run(uniqueTopupCode, newOrderId, input.userId, roundMoney(pkg.credited_balance));
+
+    const createdOrder = db
       .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
-      .get(Number(info.lastInsertRowid)) as TopupOrderRow;
+      .get(newOrderId) as TopupOrderRow;
+
+    // Strip the generated code from customer-facing return value
+    return {
+      ...createdOrder,
+      recharge_code: null,
+    };
   });
 
   return tx.immediate();
@@ -552,10 +571,11 @@ export function listCustomerTopupOrders(userId: number): TopupOrderRow[] {
     .prepare(`${TOPUP_ORDER_SELECT} WHERE o.user_id = ? ORDER BY o.id DESC`)
     .all(userId) as TopupOrderRow[];
 
-  // Never expose a recharge code to the customer unless payment is confirmed PAID
+  // Never expose the website-generated top-up code in customer API responses;
+  // the Telegram payment bot reveals the code only after successful payment.
   return rows.map((row) => ({
     ...row,
-    recharge_code: row.payment_status === 'PAID' ? row.recharge_code : null,
+    recharge_code: null,
   }));
 }
 
@@ -675,6 +695,132 @@ export function adminConfirmOrderPayment(orderId: number): TopupOrderRow {
     return db
       .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
       .get(orderId) as TopupOrderRow;
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Look up an unpaid top-up order by invoice payload (Order ID, "topup:<Order ID>", or unique top-up code)
+ * for Telegram Bot API pre_checkout_query validation.
+ */
+export function findTopupOrderByTelegramReference(reference: string): TopupOrderRow | null {
+  const cleaned = (reference || '').trim();
+  if (!cleaned) return null;
+  const normalized = cleaned.replace(/^topup:/i, '').trim();
+  const db = getBalanceDb();
+  const row = db
+    .prepare(
+      `${TOPUP_ORDER_SELECT}
+       WHERE UPPER(o.order_uid) = UPPER(?)
+          OR UPPER(c.code) = UPPER(?)`
+    )
+    .get(normalized, normalized) as TopupOrderRow | undefined;
+  return row || null;
+}
+
+/**
+ * Server-verified Telegram payment confirmation (called from secured Telegram webhook / bot callback).
+ * Atomically records the Telegram payment receipt (blocking duplicate charge replays), verifies the
+ * exact Stars amount, and marks the order PAID so the customer can redeem their code immediately.
+ */
+export function confirmTopupOrderPaymentFromTelegram(input: {
+  reference: string;
+  telegramPaymentChargeId: string;
+  paidStars: number;
+  rawPayload?: string;
+}): {
+  ok: true;
+  duplicate: boolean;
+  order: TopupOrderRow;
+} {
+  const ref = (input.reference || '').trim().replace(/^topup:/i, '').trim();
+  const chargeId = (input.telegramPaymentChargeId || '').trim();
+  const paidStars = Math.trunc(Number(input.paidStars));
+
+  if (!ref) {
+    throw new BalanceDomainError('Order reference or top-up code is required.', 400, 'INVALID_REFERENCE');
+  }
+  if (!chargeId || chargeId.length > 160) {
+    throw new BalanceDomainError('Valid Telegram payment charge ID is required.', 400, 'INVALID_CHARGE_ID');
+  }
+  if (!Number.isInteger(paidStars) || paidStars <= 0) {
+    throw new BalanceDomainError('Valid Telegram Stars payment amount is required.', 400, 'INVALID_AMOUNT');
+  }
+
+  const db = getBalanceDb();
+  const tx = db.transaction(() => {
+    const existingReceipt = db
+      .prepare(
+        'SELECT order_id FROM topup_payment_receipts WHERE telegram_payment_charge_id = ?'
+      )
+      .get(chargeId) as { order_id: number } | undefined;
+
+    if (existingReceipt) {
+      const existingOrder = db
+        .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+        .get(existingReceipt.order_id) as TopupOrderRow;
+      return { ok: true as const, duplicate: true, order: existingOrder };
+    }
+
+    const order = db
+      .prepare(
+        `SELECT o.id, o.order_uid, o.stars_amount_snapshot, o.payment_status, o.status
+         FROM topup_orders o
+         LEFT JOIN topup_recharge_codes c ON c.order_id = o.id
+         WHERE UPPER(o.order_uid) = UPPER(?)
+            OR UPPER(c.code) = UPPER(?)`
+      )
+      .get(ref, ref) as
+      | {
+          id: number;
+          order_uid: string;
+          stars_amount_snapshot: number;
+          payment_status: string;
+          status: string;
+        }
+      | undefined;
+
+    if (!order) {
+      throw new BalanceDomainError('Matching top-up order not found.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'CANCELLED') {
+      throw new BalanceDomainError('Cannot confirm payment on a cancelled order.', 409, 'ORDER_CANCELLED');
+    }
+    if (paidStars !== order.stars_amount_snapshot) {
+      throw new BalanceDomainError(
+        `Paid Telegram Stars (${paidStars}) does not match expected package amount (${order.stars_amount_snapshot}).`,
+        400,
+        'AMOUNT_MISMATCH'
+      );
+    }
+
+    if (order.payment_status === 'PAID') {
+      const currentOrder = db
+        .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+        .get(order.id) as TopupOrderRow;
+      return { ok: true as const, duplicate: true, order: currentOrder };
+    }
+
+    db.prepare(
+      `INSERT INTO topup_payment_receipts (order_id, telegram_payment_charge_id, paid_stars, raw_payload)
+       VALUES (?, ?, ?, ?)`
+    ).run(order.id, chargeId, paidStars, input.rawPayload || null);
+
+    db.prepare(
+      `UPDATE topup_orders
+       SET payment_status = 'PAID',
+           status = CASE WHEN status = 'COMPLETED' THEN 'COMPLETED' ELSE 'PAID' END,
+           paid_confirmed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(order.id);
+
+    const updated = db
+      .prepare(`${TOPUP_ORDER_SELECT} WHERE o.id = ?`)
+      .get(order.id) as TopupOrderRow;
+
+    return { ok: true as const, duplicate: false, order: updated };
   });
 
   return tx.immediate();
@@ -849,6 +995,7 @@ export function redeemCustomerRechargeCode(input: {
   creditedAmount: number;
   newBalance: number;
   orderUid: string;
+  packageName: string;
   txUid: string;
 } {
   const code = (input.rawCode || '').trim().toUpperCase();
@@ -928,10 +1075,10 @@ export function redeemCustomerRechargeCode(input: {
       );
     }
 
-    // Check 3: Payment must be confirmed
+    // Check 3: Payment must be verified PAID by the Telegram bot workflow — never credit unpaid orders
     if (codeRow.payment_status !== 'PAID') {
       throw new BalanceDomainError(
-        'Payment for this recharge order has not been confirmed yet.',
+        'This order has not been paid yet. Please complete payment through the Telegram bot before redeeming your code.',
         403,
         'ORDER_UNPAID'
       );
@@ -1026,6 +1173,7 @@ export function redeemCustomerRechargeCode(input: {
       creditedAmount: creditAmount,
       newBalance,
       orderUid: codeRow.order_uid,
+      packageName: codeRow.package_name_snapshot,
       txUid,
     };
   });

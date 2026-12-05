@@ -6,7 +6,7 @@ import {
   History,
   KeyRound,
   RefreshCw,
-  Wallet,
+  Star,
   X,
 } from 'lucide-react';
 import type { Language } from '../types';
@@ -64,7 +64,7 @@ export function BalanceCardModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px] balance-backdrop-in"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="my-balance-card-title"
+      aria-labelledby="star-balance-card-title"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -72,8 +72,8 @@ export function BalanceCardModal({
       }}
     >
       <div className="w-full max-w-md bg-white border border-[#E8DFC8] rounded-[22px] p-5 sm:p-6 shadow-2xl space-y-5 balance-panel-in overflow-hidden">
-        {/* Premium MY BALANCE Card */}
-        <section className="relative overflow-hidden rounded-[14px] bg-gradient-to-br from-[#0B1B34] via-[#103052] to-[#0E4D64] text-white p-6 sm:p-7 shadow-lg border border-white/10">
+        {/* Premium Animated STAR BALANCE Card */}
+        <section className="relative overflow-hidden rounded-[14px] bg-gradient-to-br from-[#0A162E] via-[#102A4C] to-[#0E4A60] text-white p-6 sm:p-7 shadow-lg border border-white/10">
           {/* Subtle atmospheric sheen */}
           <div
             aria-hidden="true"
@@ -81,20 +81,34 @@ export function BalanceCardModal({
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -bottom-16 -left-12 w-44 h-44 rounded-full bg-[#ECD06F]/12 blur-2xl"
+            className="pointer-events-none absolute -bottom-16 -left-12 w-44 h-44 rounded-full bg-[#ECD06F]/16 blur-2xl"
           />
 
-          {/* Top Bar: Wallet Emblem + Title + Refresh & Close */}
+          {/* Subtle floating accent stars (compositor-only, non-interactive) */}
+          <Star
+            aria-hidden="true"
+            className="pointer-events-none absolute top-16 left-7 w-3 h-3 text-[#FFD75E]/70 fill-[#FFD75E]/70 star-float-1"
+          />
+          <Star
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-10 right-8 w-3.5 h-3.5 text-[#ECD06F]/70 fill-[#ECD06F]/70 star-float-2"
+          />
+          <Star
+            aria-hidden="true"
+            className="pointer-events-none absolute top-24 right-14 w-2.5 h-2.5 text-[#93C5FD]/70 fill-[#93C5FD]/70 star-float-3"
+          />
+
+          {/* Top Bar: Animated Star Emblem + STAR BALANCE Title + Refresh & Close */}
           <div className="relative flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0 shadow-inner">
-                <Wallet className="w-5 h-5 text-[#ECD06F]" />
+                <Star className="w-5 h-5 text-[#FFD75E] fill-[#FFD75E] star-balance-pulse" />
               </div>
               <h2
-                id="my-balance-card-title"
+                id="star-balance-card-title"
                 className="font-display text-sm sm:text-base font-bold tracking-[0.16em] text-slate-100 whitespace-nowrap"
               >
-                MY BALANCE
+                STAR BALANCE
               </h2>
             </div>
 
@@ -103,8 +117,8 @@ export function BalanceCardModal({
                 type="button"
                 onClick={onRefresh}
                 disabled={refreshing || loading}
-                aria-label="Refresh balance"
-                title="Refresh balance"
+                aria-label="Refresh star balance"
+                title="Refresh star balance"
                 className="w-10 h-10 rounded-xl inline-flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECD06F] disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${refreshing || loading ? 'animate-spin' : ''}`} />
@@ -121,12 +135,12 @@ export function BalanceCardModal({
             </div>
           </div>
 
-          {/* Center Prominent Balance Amount */}
+          {/* Center Prominent Star Balance Amount */}
           <div className="relative pt-7 pb-3 text-center">
             {loading && balance === null ? (
               <div className="flex flex-col items-center gap-3 py-1">
                 <div className="h-11 sm:h-12 w-36 rounded-lg bg-white/15 animate-pulse" />
-                <div className="h-4 w-32 rounded bg-white/10 animate-pulse" />
+                <div className="h-4 w-24 rounded bg-white/10 animate-pulse" />
               </div>
             ) : error && balance === null ? (
               <div className="space-y-3 py-1">
@@ -143,17 +157,15 @@ export function BalanceCardModal({
             ) : (
               <>
                 <p
-                  data-testid="my-balance-amount"
+                  data-testid="star-balance-amount"
                   className="font-mono-tabular tabular-nums text-4xl sm:text-5xl font-bold tracking-tight text-white leading-none break-all"
                 >
                   {formatBalanceNumber(balance ?? 0)}
                 </p>
-                <p className="mt-3 text-xs sm:text-sm font-semibold tracking-[0.18em] text-[#ECD06F]">
-                  BALANCE POINTS
+                <p className="mt-3 text-xs sm:text-sm font-bold tracking-[0.22em] text-[#ECD06F]">
+                  STARS
                 </p>
-                {error && (
-                  <p className="mt-2 text-[11px] text-rose-200">{error}</p>
-                )}
+                {error && <p className="mt-2 text-[11px] text-rose-200">{error}</p>}
               </>
             )}
           </div>

@@ -11,7 +11,7 @@ import {
   FolderOpen,
   Menu,
   ShoppingBag,
-  Wallet,
+  Star,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
@@ -366,9 +366,9 @@ export function StoreView({
             <button
               type="button"
               onClick={handleOpenBalanceCard}
-              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-[#0B1B34] via-[#103052] to-[#0E4D64] hover:from-[#102647] hover:via-[#153E68] hover:to-[#125D78] border border-[#244E6D] text-white text-[11px] sm:text-xs font-bold tracking-wider shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-1 cursor-pointer"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-[#0A162E] via-[#102A4C] to-[#0E4A60] hover:from-[#102647] hover:via-[#153E68] hover:to-[#125D78] border border-[#244E6D] text-white text-[11px] sm:text-xs font-bold tracking-wider shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-1 cursor-pointer"
             >
-              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#ECD06F] shrink-0" />
+              <Star className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FFD75E] fill-[#FFD75E] shrink-0" />
               <span>BALANCE</span>
             </button>
 
