@@ -73,6 +73,8 @@ export type BalanceSubTab = 'topup' | 'redeem' | 'transactions' | 'purchases';
 
 interface BalancePortalProps {
   initialTab?: BalanceSubTab;
+  tabSelectionKey?: number;
+  refreshTrigger?: number;
   onBalanceChanged?: (newBalance: number) => void;
 }
 
@@ -96,6 +98,8 @@ function getSafeHttpUrl(raw?: string | null): string {
 
 export function BalancePortal({
   initialTab = 'topup',
+  tabSelectionKey = 0,
+  refreshTrigger = 0,
   onBalanceChanged,
 }: BalancePortalProps) {
   const [subTab, setSubTab] = useState<BalanceSubTab>(initialTab);
@@ -124,7 +128,7 @@ export function BalancePortal({
 
   useEffect(() => {
     setSubTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, tabSelectionKey]);
 
   const loadSummary = useCallback(
     async (silent = false) => {
@@ -167,6 +171,12 @@ export function BalancePortal({
   useEffect(() => {
     void loadSummary(false);
   }, [loadSummary]);
+
+  useEffect(() => {
+    if (refreshTrigger > 0) {
+      void loadSummary(true);
+    }
+  }, [refreshTrigger, loadSummary]);
 
   async function copyToClipboard(text: string, key: string) {
     try {

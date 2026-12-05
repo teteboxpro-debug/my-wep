@@ -9,9 +9,17 @@ interface ProfileViewProps {
   user: User;
   lang: Language;
   onLogout: () => Promise<void>;
+  onBalanceChanged?: (newBalance: number) => void;
+  balanceRefreshTrigger?: number;
 }
 
-export function ProfileView({ user, lang, onLogout }: ProfileViewProps) {
+export function ProfileView({
+  user,
+  lang,
+  onLogout,
+  onBalanceChanged,
+  balanceRefreshTrigger = 0,
+}: ProfileViewProps) {
   const t = TRANSLATIONS[lang];
 
   const [showChangeForm, setShowChangeForm] = useState(false);
@@ -278,7 +286,11 @@ export function ProfileView({ user, lang, onLogout }: ProfileViewProps) {
       )}
 
       {/* Customer Balance, Top-Up, Redeem Code, Transaction History & Purchase History */}
-      <BalancePortal initialTab="topup" />
+      <BalancePortal
+        initialTab="topup"
+        refreshTrigger={balanceRefreshTrigger}
+        onBalanceChanged={onBalanceChanged}
+      />
     </div>
   );
 }

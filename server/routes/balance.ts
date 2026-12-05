@@ -72,6 +72,7 @@ balanceUserRouter.use(requireUser);
 // Full customer wallet overview (current balance, active packages, own orders, purchases, transactions)
 balanceUserRouter.get('/summary', (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store');
     const userId = req.user!.id;
     const balance = getUserBalance(userId);
     const packages = listActiveTopupPackages();

@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Menu,
   ShoppingBag,
+  Wallet,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
@@ -23,6 +24,7 @@ import type {
   StoreFile,
   User,
 } from '../types';
+import { BalanceCardModal } from './BalanceCardModal';
 import { BalancePortal, type BalanceSubTab } from './BalancePortal';
 import { BuyProductModal } from './BuyProductModal';
 import { DownloadModal } from './DownloadModal';
@@ -73,6 +75,15 @@ export function StoreView({
   const [downloadFile, setDownloadFile] = useState<StoreFile | null>(null);
   const [buyFile, setBuyFile] = useState<StoreFile | null>(null);
 
+  // Live customer balance & MY BALANCE card state
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
+  const [liveBalance, setLiveBalance] = useState<number | null>(null);
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  const [balanceRefreshing, setBalanceRefreshing] = useState(false);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
+  const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
+  const [balanceTabKey, setBalanceTabKey] = useState(0);
+
   const loadCategories = useCallback(async () => {
     setCatsLoading(true);
     try {
@@ -118,6 +129,44 @@ export function StoreView({
     [onAccountBlocked, onSessionExpired]
   );
 
+  const fetchLiveBalance = useCallback(
+    async (silent = false) => {
+      if (silent) {
+        setBalanceRefreshing(true);
+      } else {
+        setBalanceLoading(true);
+      }
+      setBalanceError(null);
+      try {
+        const res = await apiRequest<{ balance: number }>('/api/balance/summary');
+        setLiveBalance(typeof res.balance === 'number' ? res.balance : 0);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          if (err.data.blocked) {
+            onAccountBlocked(err.message);
+            return;
+          }
+          if (err.status === 401 || err.data.sessionExpired) {
+            onSessionExpired(err.message);
+            return;
+          }
+          setBalanceError(err.message);
+        } else {
+          setBalanceError('Unable to load your balance right now.');
+        }
+      } finally {
+        setBalanceLoading(false);
+        setBalanceRefreshing(false);
+      }
+    },
+    [onAccountBlocked, onSessionExpired]
+  );
+
+  useEffect(() => {
+    setLiveBalance(null);
+    void fetchLiveBalance(false);
+  }, [user.id, fetchLiveBalance]);
+
   useEffect(() => {
     loadCategories();
   }, [loadCategories]);
@@ -131,6 +180,25 @@ export function StoreView({
       setPagination(null);
     }
   }, [selectedCategoryId, page, loadCategoryFiles]);
+
+  function handleOpenBalanceCard() {
+    setBalanceModalOpen(true);
+    void fetchLiveBalance(liveBalance !== null);
+  }
+
+  function handleBalanceCardAction(targetSubTab: BalanceSubTab) {
+    setBalanceModalOpen(false);
+    setBalanceSubTab(targetSubTab);
+    setBalanceTabKey((k) => k + 1);
+    setActiveTab('topup');
+    setBalanceRefreshKey((k) => k + 1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleLiveBalanceSync(newBalance: number) {
+    setLiveBalance(newBalance);
+    setBalanceRefreshKey((k) => k + 1);
+  }
 
   function handleSelectCategory(catId: number) {
     setActiveTab('store');
@@ -218,9 +286,9 @@ export function StoreView({
     <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 w-full bg-white border-b border-[#E8DFC8]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand + Back Button when inside a category */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
@@ -234,7 +302,7 @@ export function StoreView({
               <button
                 type="button"
                 onClick={handleBackFromCategory}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <BackIcon className="w-3.5 h-3.5" />
                 <span>{t.back}</span>
@@ -247,18 +315,18 @@ export function StoreView({
                 setActiveTab('store');
                 setSelectedCategoryId(null);
               }}
-              className="font-display text-sm sm:text-lg font-bold tracking-wider text-[#7A5B11] truncate whitespace-nowrap cursor-pointer"
+              className="font-display text-xs sm:text-lg font-bold tracking-wider text-[#7A5B11] truncate whitespace-nowrap cursor-pointer"
             >
               {t.storeName}
             </button>
           </div>
 
-          {/* Center Navigation Links: Store, BALANCE TOP-UP, Profile */}
-          <nav className="flex items-center gap-3.5 sm:gap-6 shrink-0">
+          {/* Desktop Center Navigation Links: Store, BALANCE TOP-UP, Profile */}
+          <nav className="hidden md:flex items-center gap-6 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('store')}
-              className={`text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
+              className={`text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
                 activeTab === 'store'
                   ? 'text-[#7A5B11] border-[#1D4ED8]'
                   : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
@@ -272,7 +340,7 @@ export function StoreView({
                 setBalanceSubTab('topup');
                 setActiveTab('topup');
               }}
-              className={`text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
+              className={`text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
                 activeTab === 'topup'
                   ? 'text-[#7A5B11] border-[#1D4ED8]'
                   : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
@@ -283,7 +351,7 @@ export function StoreView({
             <button
               type="button"
               onClick={() => setActiveTab('profile')}
-              className={`text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
+              className={`text-sm font-semibold transition-colors whitespace-nowrap shrink-0 pb-1 border-b-2 cursor-pointer ${
                 activeTab === 'profile'
                   ? 'text-[#7A5B11] border-[#1D4ED8]'
                   : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
@@ -293,11 +361,60 @@ export function StoreView({
             </button>
           </nav>
 
-          {/* Language Selector */}
-          <div className="shrink-0">
+          {/* Right Controls: Distinctive BALANCE Button + Language Selector */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenBalanceCard}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-[#0B1B34] via-[#103052] to-[#0E4D64] hover:from-[#102647] hover:via-[#153E68] hover:to-[#125D78] border border-[#244E6D] text-white text-[11px] sm:text-xs font-bold tracking-wider shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-1 cursor-pointer"
+            >
+              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#ECD06F] shrink-0" />
+              <span>BALANCE</span>
+            </button>
+
             <LanguageSwitcher lang={lang} onChange={onLangChange} />
           </div>
         </div>
+
+        {/* Mobile Secondary Navigation Row (keeps mobile header clean & non-overlapping) */}
+        <nav className="md:hidden border-t border-[#F1E9D6] bg-white px-3 h-10 flex items-center justify-around gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('store')}
+            className={`text-xs font-semibold transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+              activeTab === 'store'
+                ? 'text-[#7A5B11] border-[#1D4ED8]'
+                : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
+            }`}
+          >
+            {t.store}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBalanceSubTab('topup');
+              setActiveTab('topup');
+            }}
+            className={`text-xs font-semibold transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+              activeTab === 'topup'
+                ? 'text-[#7A5B11] border-[#1D4ED8]'
+                : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
+            }`}
+          >
+            BALANCE TOP-UP
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`text-xs font-semibold transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+              activeTab === 'profile'
+                ? 'text-[#7A5B11] border-[#1D4ED8]'
+                : 'text-[#9A7B2C] border-transparent hover:text-[#5F4509]'
+            }`}
+          >
+            {t.profile}
+          </button>
+        </nav>
       </header>
 
       {/* Main Content + White Sidebar (Right in Arabic RTL, Left in English/Russian LTR) */}
@@ -323,10 +440,21 @@ export function StoreView({
         {/* Primary Viewport */}
         <main className="flex-1 min-w-0 bg-white px-4 sm:px-6 lg:px-8 py-8">
           {activeTab === 'profile' ? (
-            <ProfileView user={user} lang={lang} onLogout={onLogout} />
+            <ProfileView
+              user={user}
+              lang={lang}
+              onLogout={onLogout}
+              onBalanceChanged={(newBalance) => setLiveBalance(newBalance)}
+              balanceRefreshTrigger={balanceRefreshKey}
+            />
           ) : activeTab === 'topup' ? (
             <div className="max-w-5xl">
-              <BalancePortal initialTab={balanceSubTab} />
+              <BalancePortal
+                initialTab={balanceSubTab}
+                tabSelectionKey={balanceTabKey}
+                refreshTrigger={balanceRefreshKey}
+                onBalanceChanged={(newBalance) => setLiveBalance(newBalance)}
+              />
             </div>
           ) : selectedCategoryId === null ? (
             /* Store Overview / Category Directory */
@@ -648,8 +776,25 @@ export function StoreView({
             setBalanceSubTab('topup');
             setActiveTab('topup');
           }}
+          onBalanceUpdated={(newBalance) => {
+            handleLiveBalanceSync(newBalance);
+            void fetchLiveBalance(true);
+          }}
         />
       )}
+
+      {/* MY BALANCE Premium Card Modal */}
+      <BalanceCardModal
+        isOpen={balanceModalOpen}
+        balance={liveBalance}
+        loading={balanceLoading}
+        refreshing={balanceRefreshing}
+        error={balanceError}
+        lang={lang}
+        onClose={() => setBalanceModalOpen(false)}
+        onRefresh={() => void fetchLiveBalance(true)}
+        onAction={handleBalanceCardAction}
+      />
 
       {/* Download Code 5-Stage Verification Modal */}
       {downloadFile && (
