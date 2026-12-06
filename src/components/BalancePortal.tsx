@@ -76,6 +76,7 @@ interface BalancePortalProps {
   tabSelectionKey?: number;
   refreshTrigger?: number;
   onBalanceChanged?: (newBalance: number) => void;
+  onOpenDownloadForPurchase?: (purchase: CustomerProductPurchase) => void;
 }
 
 function formatPoints(val: number): string {
@@ -105,6 +106,7 @@ export function BalancePortal({
   tabSelectionKey = 0,
   refreshTrigger = 0,
   onBalanceChanged,
+  onOpenDownloadForPurchase,
 }: BalancePortalProps) {
   const [subTab, setSubTab] = useState<BalanceSubTab>(initialTab);
   const [loading, setLoading] = useState(true);
@@ -784,7 +786,16 @@ export function BalancePortal({
                           {new Date(pur.created_at).toLocaleString()}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap text-right">
-                          {safeDl ? (
+                          {onOpenDownloadForPurchase ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDownloadForPurchase(pur)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>DOWNLOAD NOW</span>
+                            </button>
+                          ) : safeDl ? (
                             <a
                               href={safeDl}
                               target="_blank"

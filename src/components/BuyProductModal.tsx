@@ -19,6 +19,7 @@ interface BuyProductModalProps {
   telegramBuyUrl: string;
   onClose: () => void;
   onGoToTopUp: () => void;
+  onOpenDownload?: (file: StoreFile) => void;
   onBalanceUpdated?: (newBalance: number) => void;
 }
 
@@ -53,6 +54,7 @@ export function BuyProductModal({
   telegramBuyUrl,
   onClose,
   onGoToTopUp,
+  onOpenDownload,
   onBalanceUpdated,
 }: BuyProductModalProps) {
   const [step, setStep] = useState<'select' | 'confirm-balance' | 'insufficient' | 'success'>(
@@ -410,17 +412,31 @@ export function BuyProductModal({
             </dl>
 
             <div className="space-y-2.5">
-              {getSafeHttpUrl(purchaseResult.downloadUrl) && (
-                <a
-                  href={getSafeHttpUrl(purchaseResult.downloadUrl)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-bold tracking-wide uppercase transition-colors"
+              {onOpenDownload ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenDownload(file);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4 shrink-0" />
                   <span>DOWNLOAD NOW</span>
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                </a>
+                </button>
+              ) : (
+                getSafeHttpUrl(purchaseResult.downloadUrl) && (
+                  <a
+                    href={getSafeHttpUrl(purchaseResult.downloadUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-bold tracking-wide uppercase transition-colors"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>DOWNLOAD NOW</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                )
               )}
               <button
                 type="button"

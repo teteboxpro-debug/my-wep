@@ -294,6 +294,141 @@ function runMigrations(db: Database.Database): void {
     });
     tx();
   }
+
+  // Migration 004: Non-destructive expansion of contact_type CHECK constraint to include 'email'
+  // across users, access_requests, and password_recovery_requests while preserving all rows & FKs.
+  if (!applied.has('004_email_contact_and_app_links')) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const tx = db.transaction(() => {
+        // 1. Rebuild users with email contact_type support
+        db.exec(`
+          CREATE TABLE users_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            contact_type TEXT NOT NULL CHECK(contact_type IN ('telegram', 'whatsapp', 'email')),
+            contact_value TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            access_code TEXT UNIQUE,
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'blocked', 'pending')),
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            last_login TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            user_code TEXT,
+            account_stage TEXT NOT NULL DEFAULT 'active',
+            previous_status TEXT,
+            login_failed_attempts INTEGER NOT NULL DEFAULT 0,
+            access_code_used INTEGER NOT NULL DEFAULT 0,
+            activated_at TEXT
+          );
+          INSERT INTO users_new (
+            id, username, contact_type, contact_value, password_hash, access_code,
+            status, failed_attempts, last_login, created_at, user_code, account_stage,
+            previous_status, login_failed_attempts, access_code_used, activated_at
+          )
+          SELECT
+            id, username, contact_type, contact_value, password_hash, access_code,
+            status, failed_attempts, last_login, created_at, user_code, account_stage,
+            previous_status, login_failed_attempts, access_code_used, activated_at
+          FROM users;
+          DROP TABLE users;
+          ALTER TABLE users_new RENAME TO users;
+          CREATE INDEX IF NOT EXISTS idx_users_access_code ON users(access_code);
+          CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_users_user_code ON users(user_code);
+          CREATE INDEX IF NOT EXISTS idx_users_account_stage ON users(account_stage);
+        `);
+
+        // 2. Rebuild access_requests with email contact_type support
+        db.exec(`
+          CREATE TABLE access_requests_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            contact_type TEXT NOT NULL CHECK(contact_type IN ('telegram', 'whatsapp', 'email')),
+            contact_value TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            payment_status TEXT NOT NULL DEFAULT 'pending' CHECK(payment_status IN ('pending', 'paid', 'failed')),
+            request_status TEXT NOT NULL DEFAULT 'pending' CHECK(request_status IN ('pending', 'approved', 'rejected')),
+            status_token_hash TEXT,
+            invoice_payload TEXT UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          );
+          INSERT INTO access_requests_new (
+            id, username, contact_type, contact_value, password_hash,
+            payment_status, request_status, status_token_hash, invoice_payload, created_at
+          )
+          SELECT
+            id, username, contact_type, contact_value, password_hash,
+            payment_status, request_status, status_token_hash, invoice_payload, created_at
+          FROM access_requests;
+          DROP TABLE access_requests;
+          ALTER TABLE access_requests_new RENAME TO access_requests;
+          CREATE INDEX IF NOT EXISTS idx_access_requests_status ON access_requests(request_status, payment_status);
+        `);
+
+        // 3. Rebuild password_recovery_requests with email contact_type support
+        db.exec(`
+          CREATE TABLE password_recovery_requests_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            contact_type TEXT NOT NULL CHECK(contact_type IN ('telegram', 'whatsapp', 'email')),
+            contact_value TEXT NOT NULL,
+            request_status TEXT NOT NULL DEFAULT 'pending' CHECK(request_status IN ('pending', 'resolved')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          );
+          INSERT INTO password_recovery_requests_new (
+            id, contact_type, contact_value, request_status, created_at
+          )
+          SELECT
+            id, contact_type, contact_value, request_status, created_at
+          FROM password_recovery_requests;
+          DROP TABLE password_recovery_requests;
+          ALTER TABLE password_recovery_requests_new RENAME TO password_recovery_requests;
+          CREATE INDEX IF NOT EXISTS idx_pwd_recovery_status ON password_recovery_requests(request_status);
+        `);
+
+        const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Foreign key violation detected during migration 004: ${JSON.stringify(fkViolations)}`
+          );
+        }
+
+        db.prepare('INSERT INTO migrations (name) VALUES (?)').run(
+          '004_email_contact_and_app_links'
+        );
+      });
+      tx();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Migration 005: Default empty app download toggles to '1' (enabled) so saving a URL immediately shows the button
+  // while empty or explicitly disabled links remain hidden. Never alters any already-populated URL toggle.
+  if (!applied.has('005_app_links_default_enabled')) {
+    const tx = db.transaction(() => {
+      const androidUrl = db
+        .prepare("SELECT value FROM settings WHERE key = 'android_app_url'")
+        .get() as { value: string } | undefined;
+      if (!androidUrl || !androidUrl.value.trim()) {
+        db.prepare(
+          "INSERT INTO settings (key, value) VALUES ('android_app_enabled', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        ).run();
+      }
+      const appleUrl = db
+        .prepare("SELECT value FROM settings WHERE key = 'apple_app_url'")
+        .get() as { value: string } | undefined;
+      if (!appleUrl || !appleUrl.value.trim()) {
+        db.prepare(
+          "INSERT INTO settings (key, value) VALUES ('apple_app_enabled', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        ).run();
+      }
+      db.prepare('INSERT INTO migrations (name) VALUES (?)').run(
+        '005_app_links_default_enabled'
+      );
+    });
+    tx();
+  }
 }
 
 function copySeedSampleImage(sourceRelative: string, destFilename: string): string | null {
@@ -344,6 +479,10 @@ function seedInitialData(db: Database.Database): void {
     twitter_link: 'https://x.com/eteboxvip',
     youtube_link: '',
     store_contact_info: 'ETEBOX VIP FOR MOVIES — 24/7 Private Digital Cinema Desk',
+    android_app_url: '',
+    android_app_enabled: '1',
+    apple_app_url: '',
+    apple_app_enabled: '1',
   };
   const upsertSetting = db.prepare(
     'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)'

@@ -11,7 +11,7 @@ export interface AuthenticatedUser {
   id: number;
   user_code: string;
   username: string;
-  contact_type: 'telegram' | 'whatsapp';
+  contact_type: 'telegram' | 'whatsapp' | 'email';
   contact_value: string;
   access_code: string | null;
   access_code_used: number;

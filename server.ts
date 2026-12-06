@@ -4,9 +4,11 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { getDb } from './server/db.ts';
+import { deliveryBotManager } from './server/deliveryBotManager.ts';
 import adminRouter from './server/routes/admin.ts';
 import authRouter from './server/routes/auth.ts';
 import { balanceAdminRouter, balanceUserRouter } from './server/routes/balance.ts';
+import deliveryAdminRouter from './server/routes/delivery.ts';
 import { getFreeAdminRouter, getFreePublicRouter } from './server/routes/getFree.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
@@ -15,6 +17,8 @@ import { csrfProtection } from './server/security.ts';
 async function startServer() {
   // Initialize SQLite database, run migrations, and seed initial catalog
   getDb();
+  // Start embedded single-instance Delivery Bot if a token is already saved
+  void deliveryBotManager.startIfConfigured();
 
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
@@ -42,6 +46,7 @@ async function startServer() {
   app.use('/api/payments', paymentsRouter);
   app.use('/api/balance', balanceUserRouter);
   app.use('/api/admin/balance', balanceAdminRouter);
+  app.use('/api/admin/delivery-bot', deliveryAdminRouter);
   app.use('/api/admin/get-free', getFreeAdminRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/get-free', getFreePublicRouter);
@@ -95,6 +100,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
+    void deliveryBotManager.stop();
     httpServer.close(() => {
       if (viteServer) {
         void viteServer.close().finally(() => process.exit(0));

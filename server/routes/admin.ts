@@ -4,6 +4,7 @@ import multer from 'multer';
 import path from 'path';
 import { Router } from 'express';
 import { getDb, getSettingsMap } from '../db.ts';
+import { syncProductDeliveryReference } from '../deliveryDb.ts';
 import {
   ADMIN_COOKIE_NAME,
   createSession,
@@ -12,6 +13,16 @@ import {
   revokeSessionToken,
   SESSION_TTL_MS,
 } from '../middleware.ts';
+import {
+  deleteProductSampleImageSlot,
+  ensureProductEnhancementTables,
+  getProductSampleImages,
+  getSampleSlotsMap,
+  hasStoredAdminAccessCode,
+  isSampleFilenameReferenced,
+  saveProductAdminAccessCode,
+  setProductSampleImageSlot,
+} from '../productEnhancementsDb.ts';
 import {
   clearSessionCookie,
   createRateLimiter,
@@ -22,6 +33,7 @@ import {
   resolveSafeStoragePath,
   setSessionCookie,
   STORAGE_DIR,
+  validateDownloadLinkOrRef,
   validateImageMagicBytes,
   validateSafeUrl,
 } from '../security.ts';
@@ -39,8 +51,8 @@ const adminLoginLimiter = createRateLimiter({
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5 MB max
-    files: 1,
+    fileSize: 5 * 1024 * 1024, // 5 MB max per image
+    files: 3, // Up to 3 sample images per product
   },
 });
 
@@ -406,7 +418,7 @@ router.post('/access-requests/:id/approve', (req, res) => {
     | {
         id: number;
         username: string;
-        contact_type: 'telegram' | 'whatsapp';
+        contact_type: 'telegram' | 'whatsapp' | 'email';
         contact_value: string;
         password_hash: string;
         payment_status: string;
@@ -560,7 +572,7 @@ router.post('/users', async (req, res) => {
       res.status(400).json({ error: normalized.error });
       return;
     }
-    const username = rawUsername || normalized.value;
+    const username = rawUsername || normalized.value.slice(0, 50);
     if (password.length < 6 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
       return;
@@ -932,11 +944,28 @@ router.post('/categories/reorder', (req, res) => {
   res.json({ ok: true });
 });
 
-// ================= D & E. FILE MANAGEMENT & SAMPLE UPLOAD =================
+// ================= D & E. FILE MANAGEMENT & MULTI-SAMPLE UPLOAD (UP TO 3 IMAGES) =================
+
+function cleanupUnreferencedSampleFile(db: ReturnType<typeof getDb>, filename: string | null | undefined) {
+  if (!filename) return;
+  if (!isSampleFilenameReferenced(db, filename)) {
+    const safePath = resolveSafeStoragePath(filename);
+    if (safePath && fs.existsSync(safePath)) {
+      try {
+        fs.unlinkSync(safePath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
 
 router.get('/files', (_req, res) => {
   const db = getDb();
-  const files = db
+  ensureProductEnhancementTables(db);
+  const slotsMap = getSampleSlotsMap(db);
+
+  const rawFiles = db
     .prepare(
       `SELECT f.id, f.category_id, c.name as category_name, f.name, f.price,
               f.download_link, f.buy_link,
@@ -947,7 +976,30 @@ router.get('/files', (_req, res) => {
        JOIN categories c ON c.id = f.category_id
        ORDER BY c.sort_order ASC, f.id DESC`
     )
-    .all();
+    .all() as {
+    id: number;
+    category_id: number;
+    category_name: string;
+    name: string;
+    price: string;
+    download_link: string;
+    buy_link: string;
+    has_sample_image: number;
+    has_download_code: number;
+    created_at: string;
+  }[];
+
+  const files = rawFiles.map((f) => {
+    const slots = slotsMap.get(f.id) || [];
+    return {
+      ...f,
+      has_sample_image: slots.length > 0 ? 1 : f.has_sample_image,
+      sample_slots: slots,
+      sample_image_count: slots.length,
+      has_exact_product_code: hasStoredAdminAccessCode(db, f.id) ? 1 : 0,
+    };
+  });
+
   res.json({ files });
 });
 
@@ -958,7 +1010,7 @@ router.post('/files', async (req, res) => {
     const price = typeof req.body?.price === 'string' ? req.body.price.trim() : '';
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
-    const downloadLink = validateSafeUrl(req.body?.downloadLink);
+    const downloadLink = validateDownloadLinkOrRef(req.body?.downloadLink);
     const buyLink = validateSafeUrl(req.body?.buyLink);
 
     if (!Number.isInteger(categoryId) || categoryId <= 0) {
@@ -978,7 +1030,10 @@ router.post('/files', async (req, res) => {
       return;
     }
     if (!downloadLink) {
-      res.status(400).json({ error: 'Valid http/https download link is required.' });
+      res.status(400).json({
+        error:
+          'Valid download URL (http/https) or bot-independent delivery reference is required.',
+      });
       return;
     }
     if (!buyLink) {
@@ -1001,7 +1056,13 @@ router.post('/files', async (req, res) => {
       )
       .run(categoryId, name, price, downloadCodeHash, downloadLink, buyLink);
 
-    res.status(201).json({ ok: true, id: Number(inserted.lastInsertRowid) });
+    const newFileId = Number(inserted.lastInsertRowid);
+    // Store exact admin-entered product access code encrypted at rest for verified balance purchases
+    saveProductAdminAccessCode(db, newFileId, downloadCode);
+    // Associate any short/bot delivery reference in delivery_references
+    syncProductDeliveryReference(newFileId, downloadLink);
+
+    res.status(201).json({ ok: true, id: newFileId });
   } catch {
     res.status(500).json({ error: 'Failed to create file.' });
   }
@@ -1048,7 +1109,7 @@ router.put('/files/:id', async (req, res) => {
         : existing.price;
     const downloadLink =
       req.body?.downloadLink !== undefined
-        ? validateSafeUrl(req.body.downloadLink)
+        ? validateDownloadLinkOrRef(req.body.downloadLink)
         : existing.download_link;
     const buyLink =
       req.body?.buyLink !== undefined
@@ -1057,18 +1118,29 @@ router.put('/files/:id', async (req, res) => {
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
 
-    if (!downloadLink || !buyLink) {
-      res.status(400).json({ error: 'Download and purchase links must be valid http/https URLs.' });
+    if (!downloadLink) {
+      res.status(400).json({
+        error: 'Download link must be a valid http/https URL or delivery reference.',
+      });
+      return;
+    }
+    if (!buyLink) {
+      res.status(400).json({ error: 'Purchase link must be a valid http/https URL.' });
       return;
     }
 
     if (downloadCode) {
+      if (downloadCode.length < 3 || downloadCode.length > 100) {
+        res.status(400).json({ error: 'Download code must be 3-100 characters.' });
+        return;
+      }
       const codeHash = await bcrypt.hash(downloadCode, 10);
       db.prepare(
         `UPDATE files
          SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?, buy_link = ?
          WHERE id = ?`
       ).run(categoryId, name, price, codeHash, downloadLink, buyLink, id);
+      saveProductAdminAccessCode(db, id, downloadCode);
     } else {
       db.prepare(
         `UPDATE files
@@ -1077,6 +1149,7 @@ router.put('/files/:id', async (req, res) => {
       ).run(categoryId, name, price, downloadLink, buyLink, id);
     }
 
+    syncProductDeliveryReference(id, downloadLink);
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'Failed to update file.' });
@@ -1100,33 +1173,96 @@ router.delete('/files/:id', (req, res) => {
     return;
   }
 
+  const allSampleFilenames = new Set<string>();
+  if (existing.image_url) allSampleFilenames.add(existing.image_url);
+  for (const img of getProductSampleImages(db, id)) {
+    allSampleFilenames.add(img.filename);
+  }
+
   db.prepare('DELETE FROM files WHERE id = ?').run(id);
 
-  // Clean up unreferenced uploaded sample file safely
-  if (existing.image_url) {
-    const refCount = (
-      db
-        .prepare('SELECT COUNT(*) as c FROM files WHERE image_url = ?')
-        .get(existing.image_url) as { c: number }
-    ).c;
-    if (refCount === 0) {
-      const safePath = resolveSafeStoragePath(existing.image_url);
-      if (safePath && fs.existsSync(safePath)) {
-        try {
-          fs.unlinkSync(safePath);
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    }
+  // Clean up unreferenced uploaded sample files safely
+  for (const fname of allSampleFilenames) {
+    cleanupUnreferencedSampleFile(db, fname);
   }
 
   res.json({ ok: true });
 });
 
+// Single-slot upload (backward compatible: defaults to slot 1 unless slot=1|2|3 provided)
+router.post('/files/:id/sample-image', upload.single('image'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid file ID.' });
+      return;
+    }
+
+    const rawSlot = req.body?.slot ?? req.query?.slot ?? 1;
+    const slot = Number(rawSlot);
+    if (slot !== 1 && slot !== 2 && slot !== 3) {
+      res.status(400).json({ error: 'Sample image slot must be 1, 2, or 3.' });
+      return;
+    }
+
+    if (!req.file) {
+      res.status(400).json({ error: 'Image file is required.' });
+      return;
+    }
+
+    const check = validateImageMagicBytes(req.file.buffer, req.file.mimetype);
+    if (!check.valid) {
+      res.status(400).json({
+        error:
+          'Invalid image format. Only verified JPEG, PNG, WEBP, or GIF files up to 5 MB are allowed.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const existing = db.prepare('SELECT id FROM files WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    fs.mkdirSync(STORAGE_DIR, { recursive: true });
+    const filename = `sample_${id}_s${slot}_${generateRandomToken(12)}${check.ext}`;
+    const destPath = path.join(STORAGE_DIR, filename);
+
+    if (!destPath.startsWith(STORAGE_DIR + path.sep)) {
+      res.status(500).json({ error: 'Invalid storage path.' });
+      return;
+    }
+
+    fs.writeFileSync(destPath, req.file.buffer);
+    const { previousFilename } = setProductSampleImageSlot(db, id, slot, filename);
+
+    if (previousFilename && previousFilename !== filename) {
+      cleanupUnreferencedSampleFile(db, previousFilename);
+    }
+
+    const slots = getProductSampleImages(db, id).map((img) => img.slot);
+    res.json({
+      ok: true,
+      hasSampleImage: slots.length > 0,
+      sampleSlots: slots,
+      sampleImageCount: slots.length,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to upload sample image.' });
+  }
+});
+
+// Multi-image upload (up to 3 images via slot1/slot2/slot3 OR multi-select 'images')
 router.post(
-  '/files/:id/sample-image',
-  upload.single('image'),
+  '/files/:id/sample-images',
+  upload.fields([
+    { name: 'slot1', maxCount: 1 },
+    { name: 'slot2', maxCount: 1 },
+    { name: 'slot3', maxCount: 1 },
+    { name: 'images', maxCount: 3 },
+  ]),
   (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -1135,68 +1271,95 @@ router.post(
         return;
       }
 
-      if (!req.file) {
-        res.status(400).json({ error: 'Image file is required.' });
-        return;
-      }
-
-      const check = validateImageMagicBytes(req.file.buffer, req.file.mimetype);
-      if (!check.valid) {
-        res.status(400).json({
-          error: 'Invalid image format. Only verified JPEG, PNG, WEBP, or GIF files up to 5 MB are allowed.',
-        });
-        return;
-      }
-
       const db = getDb();
-      const existing = db
-        .prepare('SELECT id, image_url FROM files WHERE id = ?')
-        .get(id) as { id: number; image_url: string | null } | undefined;
-
+      const existing = db.prepare('SELECT id FROM files WHERE id = ?').get(id);
       if (!existing) {
         res.status(404).json({ error: 'File not found.' });
         return;
       }
 
-      fs.mkdirSync(STORAGE_DIR, { recursive: true });
-      const filename = `sample_${id}_${generateRandomToken(12)}${check.ext}`;
-      const destPath = path.join(STORAGE_DIR, filename);
+      const fileMap = (req.files || {}) as Record<string, Express.Multer.File[]>;
+      const assignments: { slot: 1 | 2 | 3; file: Express.Multer.File }[] = [];
 
-      if (!destPath.startsWith(STORAGE_DIR + path.sep)) {
-        res.status(500).json({ error: 'Invalid storage path.' });
-        return;
-      }
-
-      fs.writeFileSync(destPath, req.file.buffer);
-      db.prepare('UPDATE files SET image_url = ? WHERE id = ?').run(filename, id);
-
-      // Remove previous unreferenced image
-      if (existing.image_url && existing.image_url !== filename) {
-        const refCount = (
-          db
-            .prepare('SELECT COUNT(*) as c FROM files WHERE image_url = ?')
-            .get(existing.image_url) as { c: number }
-        ).c;
-        if (refCount === 0) {
-          const oldPath = resolveSafeStoragePath(existing.image_url);
-          if (oldPath && fs.existsSync(oldPath)) {
-            try {
-              fs.unlinkSync(oldPath);
-            } catch {
-              // ignore
-            }
-          }
+      for (const s of [1, 2, 3] as const) {
+        const picked = fileMap[`slot${s}`]?.[0];
+        if (picked) {
+          assignments.push({ slot: s, file: picked });
         }
       }
 
-      res.json({ ok: true, hasSampleImage: true });
+      const batchImages = fileMap.images || [];
+      if (batchImages.length > 0) {
+        const existingSlots = new Set(getProductSampleImages(db, id).map((img) => img.slot));
+        const assignedSlots = new Set(assignments.map((a) => a.slot));
+        const candidateSlots: (1 | 2 | 3)[] = [1, 2, 3];
+        // Prefer empty slots first, then overwrite in order 1..3 if more files than empty slots
+        const orderedTargets: (1 | 2 | 3)[] = [
+          ...candidateSlots.filter((s) => !existingSlots.has(s) && !assignedSlots.has(s)),
+          ...candidateSlots.filter((s) => existingSlots.has(s) && !assignedSlots.has(s)),
+        ];
+        batchImages.slice(0, 3).forEach((f, idx) => {
+          const targetSlot = orderedTargets[idx];
+          if (targetSlot) {
+            assignments.push({ slot: targetSlot, file: f });
+          }
+        });
+      }
+
+      if (assignments.length === 0) {
+        res.status(400).json({ error: 'Please select 1 to 3 image files to upload.' });
+        return;
+      }
+
+      // Validate ALL images before writing any to disk or DB
+      const validated: { slot: 1 | 2 | 3; file: Express.Multer.File; ext: string }[] = [];
+      for (const item of assignments) {
+        const check = validateImageMagicBytes(item.file.buffer, item.file.mimetype);
+        if (!check.valid) {
+          res.status(400).json({
+            error:
+              'One or more files have an invalid image format. Only verified JPEG, PNG, WEBP, or GIF files up to 5 MB are allowed.',
+          });
+          return;
+        }
+        validated.push({ slot: item.slot, file: item.file, ext: check.ext });
+      }
+
+      fs.mkdirSync(STORAGE_DIR, { recursive: true });
+      const oldFilenames: string[] = [];
+
+      for (const item of validated) {
+        const filename = `sample_${id}_s${item.slot}_${generateRandomToken(12)}${item.ext}`;
+        const destPath = path.join(STORAGE_DIR, filename);
+        if (!destPath.startsWith(STORAGE_DIR + path.sep)) {
+          res.status(500).json({ error: 'Invalid storage path.' });
+          return;
+        }
+        fs.writeFileSync(destPath, item.file.buffer);
+        const { previousFilename } = setProductSampleImageSlot(db, id, item.slot, filename);
+        if (previousFilename && previousFilename !== filename) {
+          oldFilenames.push(previousFilename);
+        }
+      }
+
+      for (const oldName of oldFilenames) {
+        cleanupUnreferencedSampleFile(db, oldName);
+      }
+
+      const slots = getProductSampleImages(db, id).map((img) => img.slot);
+      res.json({
+        ok: true,
+        hasSampleImage: slots.length > 0,
+        sampleSlots: slots,
+        sampleImageCount: slots.length,
+      });
     } catch {
-      res.status(500).json({ error: 'Failed to upload sample image.' });
+      res.status(500).json({ error: 'Failed to upload sample images.' });
     }
   }
 );
 
-// Authenticated admin preview of sample image without exposing private storage paths
+// Authenticated admin preview of any sample image slot (1, 2, or 3)
 router.get('/files/:id/sample-image', (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
@@ -1205,16 +1368,24 @@ router.get('/files/:id/sample-image', (req, res) => {
   }
 
   const db = getDb();
-  const file = db
-    .prepare('SELECT image_url FROM files WHERE id = ?')
-    .get(id) as { image_url: string | null } | undefined;
-
-  if (!file?.image_url) {
+  const images = getProductSampleImages(db, id);
+  if (images.length === 0) {
     res.status(404).json({ error: 'No sample image uploaded.' });
     return;
   }
 
-  const safePath = resolveSafeStoragePath(file.image_url);
+  const requestedSlot = req.query.slot ? Number(req.query.slot) : null;
+  const target =
+    requestedSlot !== null
+      ? images.find((img) => img.slot === requestedSlot)
+      : images[0];
+
+  if (!target) {
+    res.status(404).json({ error: 'Sample image not found in this slot.' });
+    return;
+  }
+
+  const safePath = resolveSafeStoragePath(target.filename);
   if (!safePath || !fs.existsSync(safePath)) {
     res.status(404).json({ error: 'Sample image file missing.' });
     return;
@@ -1225,7 +1396,7 @@ router.get('/files/:id/sample-image', (req, res) => {
   res.sendFile(safePath);
 });
 
-// Delete individual product sample without affecting any other product
+// Delete one individual sample image slot (?slot=1|2|3) OR all sample images if slot omitted
 router.delete('/files/:id/sample-image', (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
@@ -1243,27 +1414,43 @@ router.delete('/files/:id/sample-image', (req, res) => {
     return;
   }
 
-  db.prepare('UPDATE files SET image_url = NULL WHERE id = ?').run(id);
-
-  if (file.image_url) {
-    const refCount = (
-      db
-        .prepare('SELECT COUNT(*) as c FROM files WHERE image_url = ?')
-        .get(file.image_url) as { c: number }
-    ).c;
-    if (refCount === 0) {
-      const safePath = resolveSafeStoragePath(file.image_url);
-      if (safePath && fs.existsSync(safePath)) {
-        try {
-          fs.unlinkSync(safePath);
-        } catch {
-          // ignore cleanup error
-        }
-      }
+  const rawSlot = req.query.slot ?? req.body?.slot;
+  if (rawSlot !== undefined && rawSlot !== '') {
+    const slot = Number(rawSlot);
+    if (slot !== 1 && slot !== 2 && slot !== 3) {
+      res.status(400).json({ error: 'Sample image slot must be 1, 2, or 3.' });
+      return;
     }
+
+    const { deletedFilename, remainingSlots } = deleteProductSampleImageSlot(db, id, slot);
+    if (deletedFilename) {
+      cleanupUnreferencedSampleFile(db, deletedFilename);
+    }
+
+    res.json({
+      ok: true,
+      hasSampleImage: remainingSlots.length > 0,
+      sampleSlots: remainingSlots,
+      sampleImageCount: remainingSlots.length,
+    });
+    return;
   }
 
-  res.json({ ok: true, hasSampleImage: false });
+  // Delete all sample images for this product (legacy behavior) without deleting the product
+  const allFilenames = new Set<string>();
+  if (file.image_url) allFilenames.add(file.image_url);
+  for (const img of getProductSampleImages(db, id)) {
+    allFilenames.add(img.filename);
+  }
+
+  db.prepare('DELETE FROM product_sample_images WHERE file_id = ?').run(id);
+  db.prepare('UPDATE files SET image_url = NULL WHERE id = ?').run(id);
+
+  for (const fname of allFilenames) {
+    cleanupUnreferencedSampleFile(db, fname);
+  }
+
+  res.json({ ok: true, hasSampleImage: false, sampleSlots: [], sampleImageCount: 0 });
 });
 
 // ================= F. SETTINGS =================
@@ -1282,8 +1469,11 @@ router.put('/settings', (req, res) => {
     'instagram_link',
     'twitter_link',
     'youtube_link',
+    'android_app_url',
+    'apple_app_url',
   ];
   const textKeys = ['store_contact_info'];
+  const toggleKeys = ['android_app_enabled', 'apple_app_enabled'];
 
   const body = req.body || {};
   const updates: [string, string][] = [];
@@ -1304,6 +1494,14 @@ router.put('/settings', (req, res) => {
   for (const key of textKeys) {
     if (body[key] !== undefined) {
       updates.push([key, String(body[key]).trim().slice(0, 300)]);
+    }
+  }
+
+  for (const key of toggleKeys) {
+    if (body[key] !== undefined) {
+      const raw = body[key];
+      const enabled = raw === true || raw === 1 || raw === '1' || raw === 'true';
+      updates.push([key, enabled ? '1' : '0']);
     }
   }
 

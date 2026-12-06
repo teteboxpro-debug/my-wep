@@ -1,6 +1,6 @@
 export type Language = 'en' | 'ar' | 'ru';
 
-export type ContactType = 'telegram' | 'whatsapp';
+export type ContactType = 'telegram' | 'whatsapp' | 'email';
 
 export type AccountStage = 'new' | 'paid' | 'active' | 'rejected';
 
@@ -36,6 +36,10 @@ export interface PublicSettings {
   twitter_link: string;
   youtube_link: string;
   store_contact_info: string;
+  android_app_url: string;
+  android_app_enabled: string;
+  apple_app_url: string;
+  apple_app_enabled: string;
 }
 
 export interface Category {
@@ -54,6 +58,7 @@ export interface StoreFile {
   price: string;
   buy_link: string;
   has_sample_image: number;
+  sample_image_count?: number;
   created_at: string;
 }
 
@@ -137,7 +142,10 @@ export interface AdminFileRow {
   download_link: string;
   buy_link: string;
   has_sample_image: number;
+  sample_slots?: number[];
+  sample_image_count?: number;
   has_download_code: number;
+  has_exact_product_code?: number;
   created_at: string;
 }
 

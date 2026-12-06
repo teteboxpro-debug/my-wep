@@ -18,6 +18,10 @@ const EMPTY_SETTINGS: PublicSettings = {
   twitter_link: '',
   youtube_link: '',
   store_contact_info: '',
+  android_app_url: '',
+  android_app_enabled: '1',
+  apple_app_url: '',
+  apple_app_enabled: '1',
 };
 
 export default function App() {
@@ -43,16 +47,20 @@ export default function App() {
     window.localStorage.setItem('etebox_lang', lang);
   }, [lang]);
 
-  const loadInitialState = useCallback(async () => {
-    setInitializing(true);
+  const refreshPublicSettings = useCallback(async () => {
     try {
       const settingsRes = await apiRequest<{ settings: PublicSettings }>(
         '/api/settings/public'
       );
       setSettings(settingsRes.settings);
     } catch {
-      // keep default empty settings
+      // keep existing settings
     }
+  }, []);
+
+  const loadInitialState = useCallback(async () => {
+    setInitializing(true);
+    await refreshPublicSettings();
 
     try {
       const userRes = await apiRequest<{ user: User }>('/api/auth/me');
@@ -158,7 +166,10 @@ export default function App() {
         onSettingsUpdated={(updated) => setSettings(updated)}
         onAdminUpdated={(updated) => setAdmin(updated)}
         onLogout={handleAdminLogout}
-        onGoToStore={() => setMode('store')}
+        onGoToStore={() => {
+          void refreshPublicSettings();
+          setMode('store');
+        }}
       />
     );
   }

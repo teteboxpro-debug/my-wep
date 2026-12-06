@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  Bot,
   Check,
   CheckCircle2,
   Coins,
@@ -23,6 +24,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -52,6 +54,7 @@ import {
   AdminTopupPackagesPanel,
   AdminTopupRequestsPanel,
 } from './AdminBalancePanels';
+import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
 import { AdminGetFreePanel } from './AdminGetFreePanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
@@ -77,7 +80,9 @@ type AdminSection =
   | 'topup-packages'
   | 'topup-requests'
   | 'balance-history'
+  | 'delivery-bot'
   | 'get-free'
+  | 'app-downloads'
   | 'settings'
   | 'admin-account';
 
@@ -117,6 +122,10 @@ export function AdminDashboard({
     twitter_link: '',
     youtube_link: '',
     store_contact_info: '',
+    android_app_url: '',
+    android_app_enabled: '1',
+    apple_app_url: '',
+    apple_app_enabled: '1',
   });
 
   // User sub-tab, search & copied code feedback
@@ -152,7 +161,7 @@ export function AdminDashboard({
     sortOrder: number;
   } | null>(null);
 
-  // File modal state
+  // File modal state (includes up to 3 optional sample image uploads & per-slot removals)
   const [fileModal, setFileModal] = useState<{
     mode: 'add' | 'edit';
     id?: number;
@@ -162,19 +171,25 @@ export function AdminDashboard({
     downloadCode: string;
     downloadLink: string;
     buyLink: string;
+    existingSlots: number[];
+    pendingSlotFiles: Partial<Record<1 | 2 | 3, File>>;
+    pendingSlotPreviews: Partial<Record<1 | 2 | 3, string>>;
+    deletedSlots: (1 | 2 | 3)[];
   } | null>(null);
 
   // Confirm delete modal
   const [confirmDelete, setConfirmDelete] = useState<{
     kind: 'category' | 'file' | 'sample';
     id: number;
+    slot?: 1 | 2 | 3;
     label: string;
   } | null>(null);
 
-  // Individual Product Sample Management state (Category -> Product -> Sample)
+  // Individual Product Sample Management state (Category -> Product -> Up to 3 Sample Images)
   const [selectedSampleCategoryId, setSelectedSampleCategoryId] = useState<number>(0);
   const [selectedSampleFileId, setSelectedSampleFileId] = useState<number>(0);
-  const [uploadImageFile, setUploadImageFile] = useState<File | null>(null);
+  const [slotUploadFiles, setSlotUploadFiles] = useState<Partial<Record<1 | 2 | 3, File>>>({});
+  const [slotPreviewUrls, setSlotPreviewUrls] = useState<Partial<Record<1 | 2 | 3, string>>>({});
   const [uploadingSample, setUploadingSample] = useState(false);
   const [sampleCacheBust, setSampleCacheBust] = useState<number>(Date.now());
 
@@ -223,6 +238,10 @@ export function AdminDashboard({
         twitter_link: sg.settings.twitter_link || '',
         youtube_link: sg.settings.youtube_link || '',
         store_contact_info: sg.settings.store_contact_info || '',
+        android_app_url: sg.settings.android_app_url || '',
+        android_app_enabled: sg.settings.android_app_enabled === '1' ? '1' : '0',
+        apple_app_url: sg.settings.apple_app_url || '',
+        apple_app_enabled: sg.settings.apple_app_enabled === '1' ? '1' : '0',
       });
       if (ct.categories.length > 0 && selectedSampleCategoryId === 0) {
         const firstCatId = ct.categories[0].id;
@@ -507,13 +526,101 @@ export function AdminDashboard({
     }
   }
 
+  function closeFileModal() {
+    if (fileModal) {
+      Object.values(fileModal.pendingSlotPreviews).forEach((url) => {
+        if (url) URL.revokeObjectURL(url);
+      });
+    }
+    setFileModal(null);
+  }
+
+  function clearSampleSlotUploads() {
+    Object.values(slotPreviewUrls).forEach((url) => {
+      if (url) URL.revokeObjectURL(url);
+    });
+    setSlotUploadFiles({});
+    setSlotPreviewUrls({});
+  }
+
+  function handleModalSlotFileChange(slot: 1 | 2 | 3, picked: File | null) {
+    if (picked && picked.size > 5 * 1024 * 1024) {
+      notify('err', 'Each sample image must be 5 MB or smaller.');
+      return;
+    }
+    setFileModal((prev) => {
+      if (!prev) return null;
+      const oldUrl = prev.pendingSlotPreviews[slot];
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+      const nextFiles = { ...prev.pendingSlotFiles };
+      const nextPreviews = { ...prev.pendingSlotPreviews };
+      if (picked) {
+        nextFiles[slot] = picked;
+        nextPreviews[slot] = URL.createObjectURL(picked);
+      } else {
+        delete nextFiles[slot];
+        delete nextPreviews[slot];
+      }
+      return {
+        ...prev,
+        pendingSlotFiles: nextFiles,
+        pendingSlotPreviews: nextPreviews,
+        deletedSlots: prev.deletedSlots.filter((s) => s !== slot),
+      };
+    });
+  }
+
+  function handleModalMultiSelect(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const picked = Array.from(fileList).slice(0, 3);
+    for (const f of picked) {
+      if (f.size > 5 * 1024 * 1024) {
+        notify('err', 'Each sample image must be 5 MB or smaller.');
+        return;
+      }
+    }
+    setFileModal((prev) => {
+      if (!prev) return null;
+      const nextFiles = { ...prev.pendingSlotFiles };
+      const nextPreviews = { ...prev.pendingSlotPreviews };
+      let nextDeleted = [...prev.deletedSlots];
+
+      // Fill empty slots first, then overwrite in order 1..3
+      const activeExisting = new Set(
+        prev.existingSlots.filter((s) => !prev.deletedSlots.includes(s as 1 | 2 | 3))
+      );
+      const allSlots: (1 | 2 | 3)[] = [1, 2, 3];
+      const targets = [
+        ...allSlots.filter((s) => !activeExisting.has(s) && !nextFiles[s]),
+        ...allSlots.filter((s) => activeExisting.has(s) || Boolean(nextFiles[s])),
+      ];
+
+      picked.forEach((f, idx) => {
+        const slot = targets[idx];
+        if (!slot) return;
+        if (nextPreviews[slot]) URL.revokeObjectURL(nextPreviews[slot]!);
+        nextFiles[slot] = f;
+        nextPreviews[slot] = URL.createObjectURL(f);
+        nextDeleted = nextDeleted.filter((s) => s !== slot);
+      });
+
+      return {
+        ...prev,
+        pendingSlotFiles: nextFiles,
+        pendingSlotPreviews: nextPreviews,
+        deletedSlots: nextDeleted,
+      };
+    });
+  }
+
   async function handleSaveFile(e: React.FormEvent) {
     e.preventDefault();
     if (!fileModal) return;
     setBusy(true);
     try {
+      let targetFileId: number;
       if (fileModal.mode === 'add') {
-        await apiRequest('/api/admin/files', {
+        const created = await apiRequest<{ ok: boolean; id: number }>('/api/admin/files', {
           method: 'POST',
           body: {
             categoryId: fileModal.categoryId,
@@ -524,8 +631,10 @@ export function AdminDashboard({
             buyLink: fileModal.buyLink,
           },
         });
+        targetFileId = created.id;
       } else {
-        await apiRequest(`/api/admin/files/${fileModal.id}`, {
+        targetFileId = fileModal.id!;
+        await apiRequest(`/api/admin/files/${targetFileId}`, {
           method: 'PUT',
           body: {
             categoryId: fileModal.categoryId,
@@ -537,7 +646,31 @@ export function AdminDashboard({
           },
         });
       }
-      setFileModal(null);
+
+      // Apply any explicit per-slot deletions on edit (preserves untouched slots)
+      for (const delSlot of fileModal.deletedSlots) {
+        if (!fileModal.pendingSlotFiles[delSlot]) {
+          await apiRequest(`/api/admin/files/${targetFileId}/sample-image?slot=${delSlot}`, {
+            method: 'DELETE',
+          });
+        }
+      }
+
+      // Upload any new/replacement sample images (1 to 3 slots)
+      const pendingSlots = ([1, 2, 3] as const).filter((s) => Boolean(fileModal.pendingSlotFiles[s]));
+      if (pendingSlots.length > 0) {
+        const formData = new FormData();
+        for (const s of pendingSlots) {
+          formData.append(`slot${s}`, fileModal.pendingSlotFiles[s]!);
+        }
+        await apiRequest(`/api/admin/files/${targetFileId}/sample-images`, {
+          method: 'POST',
+          formData,
+        });
+      }
+
+      setSampleCacheBust(Date.now());
+      closeFileModal();
       notify('ok', t.savedSuccessfully);
       await refreshAll();
     } catch (err) {
@@ -560,7 +693,8 @@ export function AdminDashboard({
           method: 'DELETE',
         });
       } else if (confirmDelete.kind === 'sample') {
-        await apiRequest(`/api/admin/files/${confirmDelete.id}/sample-image`, {
+        const slotQuery = confirmDelete.slot ? `?slot=${confirmDelete.slot}` : '';
+        await apiRequest(`/api/admin/files/${confirmDelete.id}/sample-image${slotQuery}`, {
           method: 'DELETE',
         });
         setSampleCacheBust(Date.now());
@@ -575,24 +709,71 @@ export function AdminDashboard({
     }
   }
 
-  async function handleUploadSample(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedSampleFileId || !uploadImageFile) return;
-
-    if (uploadImageFile.size > 5 * 1024 * 1024) {
-      notify('err', 'Image must be 5 MB or smaller.');
+  function handleSampleSectionSlotPick(slot: 1 | 2 | 3, picked: File | null) {
+    if (picked && picked.size > 5 * 1024 * 1024) {
+      notify('err', 'Each image must be 5 MB or smaller.');
       return;
     }
+    setSlotPreviewUrls((prev) => {
+      if (prev[slot]) URL.revokeObjectURL(prev[slot]!);
+      const next = { ...prev };
+      if (picked) {
+        next[slot] = URL.createObjectURL(picked);
+      } else {
+        delete next[slot];
+      }
+      return next;
+    });
+    setSlotUploadFiles((prev) => {
+      const next = { ...prev };
+      if (picked) {
+        next[slot] = picked;
+      } else {
+        delete next[slot];
+      }
+      return next;
+    });
+  }
+
+  function handleSampleSectionMultiPick(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const picked = Array.from(fileList).slice(0, 3);
+    for (const f of picked) {
+      if (f.size > 5 * 1024 * 1024) {
+        notify('err', 'Each image must be 5 MB or smaller.');
+        return;
+      }
+    }
+    const existingSlots = new Set(selectedSampleFile?.sample_slots || []);
+    const allSlots: (1 | 2 | 3)[] = [1, 2, 3];
+    const targets = [
+      ...allSlots.filter((s) => !existingSlots.has(s)),
+      ...allSlots.filter((s) => existingSlots.has(s)),
+    ];
+    picked.forEach((f, idx) => {
+      const targetSlot = targets[idx];
+      if (targetSlot) {
+        handleSampleSectionSlotPick(targetSlot, f);
+      }
+    });
+  }
+
+  async function handleUploadSample(e: React.FormEvent) {
+    e.preventDefault();
+    const chosenSlots = ([1, 2, 3] as const).filter((s) => Boolean(slotUploadFiles[s]));
+    if (!selectedSampleFileId || chosenSlots.length === 0) return;
 
     setUploadingSample(true);
     try {
       const formData = new FormData();
-      formData.append('image', uploadImageFile);
-      await apiRequest(`/api/admin/files/${selectedSampleFileId}/sample-image`, {
+      for (const s of chosenSlots) {
+        formData.append(`slot${s}`, slotUploadFiles[s]!);
+      }
+      await apiRequest(`/api/admin/files/${selectedSampleFileId}/sample-images`, {
         method: 'POST',
         formData,
       });
-      setUploadImageFile(null);
+      clearSampleSlotUploads();
       setSampleCacheBust(Date.now());
       notify('ok', t.savedSuccessfully);
       await refreshAll();
@@ -610,6 +791,20 @@ export function AdminDashboard({
       const res = await apiRequest<{ settings: PublicSettings }>('/api/admin/settings', {
         method: 'PUT',
         body: settingsForm,
+      });
+      setSettingsForm({
+        telegram_link: res.settings.telegram_link || '',
+        whatsapp_link: res.settings.whatsapp_link || '',
+        support_link: res.settings.support_link || '',
+        payment_url: res.settings.payment_url || '',
+        instagram_link: res.settings.instagram_link || '',
+        twitter_link: res.settings.twitter_link || '',
+        youtube_link: res.settings.youtube_link || '',
+        store_contact_info: res.settings.store_contact_info || '',
+        android_app_url: res.settings.android_app_url || '',
+        android_app_enabled: res.settings.android_app_enabled === '1' ? '1' : '0',
+        apple_app_url: res.settings.apple_app_url || '',
+        apple_app_enabled: res.settings.apple_app_enabled === '1' ? '1' : '0',
       });
       onSettingsUpdated(res.settings);
       notify('ok', t.savedSuccessfully);
@@ -677,7 +872,9 @@ export function AdminDashboard({
     { id: 'topup-packages', label: 'TOP-UP PACKAGES MANAGEMENT', icon: Package },
     { id: 'topup-requests', label: 'MANUAL TOP-UP REQUEST MANAGEMENT', icon: Coins },
     { id: 'balance-history', label: 'BALANCE TRANSACTION HISTORY', icon: History },
+    { id: 'delivery-bot', label: 'DELIVERY BOT SETTINGS', icon: Bot },
     { id: 'get-free', label: 'GET FREE MANAGEMENT', icon: Sparkles },
+    { id: 'app-downloads', label: 'App Download Links', icon: Smartphone },
     { id: 'settings', label: t.settings, icon: Settings },
     {
       id: 'admin-account',
@@ -1806,6 +2003,10 @@ export function AdminDashboard({
                       downloadCode: '',
                       downloadLink: '',
                       buyLink: settingsForm.payment_url || '',
+                      existingSlots: [],
+                      pendingSlotFiles: {},
+                      pendingSlotPreviews: {},
+                      deletedSlots: [],
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold cursor-pointer"
@@ -1828,76 +2029,94 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFE7D4]">
-                    {files.map((f) => (
-                      <tr key={f.id} className="hover:bg-[#FCFBF7]">
-                        <td className="py-3 px-3 font-bold text-[#5F4509]">{f.name}</td>
-                        <td className="py-3 px-3">{f.category_name}</td>
-                        <td className="py-3 px-3">
-                          <StarPrice price={f.price} size="sm" tone="on-white" />
-                        </td>
-                        <td className="py-3 px-3 text-[#7A5B11]">
-                          {f.has_download_code ? 'Secured (bcrypt)' : 'Missing'}
-                        </td>
-                        <td className="py-3 px-3">
-                          <span
-                            className={
-                              f.has_sample_image
-                                ? 'text-emerald-700 font-semibold'
-                                : 'text-amber-700'
-                            }
-                          >
-                            {f.has_sample_image ? t.sampleUploaded : t.noSampleUploaded}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedSampleCategoryId(f.category_id);
-                                setSelectedSampleFileId(f.id);
-                                setSection('samples');
-                              }}
-                              className="px-2.5 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                            >
-                              {t.uploadSampleImage}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFileModal({
-                                  mode: 'edit',
-                                  id: f.id,
-                                  categoryId: f.category_id,
-                                  name: f.name,
-                                  price: f.price,
-                                  downloadCode: '',
-                                  downloadLink: f.download_link,
-                                  buyLink: f.buy_link,
-                                })
+                    {files.map((f) => {
+                      const imgCount =
+                        f.sample_image_count ?? (f.has_sample_image ? 1 : 0);
+                      return (
+                        <tr key={f.id} className="hover:bg-[#FCFBF7]">
+                          <td className="py-3 px-3 font-bold text-[#5F4509]">{f.name}</td>
+                          <td className="py-3 px-3">{f.category_name}</td>
+                          <td className="py-3 px-3">
+                            <StarPrice price={f.price} size="sm" tone="on-white" />
+                          </td>
+                          <td className="py-3 px-3 text-[#7A5B11]">
+                            {f.has_exact_product_code
+                              ? 'Secured (Ready)'
+                              : f.has_download_code
+                              ? 'Secured (Re-save for balance)'
+                              : 'Missing'}
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={
+                                imgCount > 0
+                                  ? 'text-emerald-700 font-semibold'
+                                  : 'text-amber-700'
                               }
-                              className="px-2.5 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
                             >
-                              {t.editFile}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDelete({
-                                  kind: 'file',
-                                  id: f.id,
-                                  label: f.name,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 font-semibold cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{t.deleteFile}</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {imgCount > 0 ? `${imgCount} / 3 Uploaded` : t.noSampleUploaded}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSampleCategoryId(f.category_id);
+                                  setSelectedSampleFileId(f.id);
+                                  clearSampleSlotUploads();
+                                  setSection('samples');
+                                }}
+                                className="px-2.5 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                {t.uploadSampleImage}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFileModal({
+                                    mode: 'edit',
+                                    id: f.id,
+                                    categoryId: f.category_id,
+                                    name: f.name,
+                                    price: f.price,
+                                    downloadCode: '',
+                                    downloadLink: f.download_link,
+                                    buyLink: f.buy_link,
+                                    existingSlots:
+                                      f.sample_slots && f.sample_slots.length > 0
+                                        ? f.sample_slots
+                                        : f.has_sample_image
+                                        ? [1]
+                                        : [],
+                                    pendingSlotFiles: {},
+                                    pendingSlotPreviews: {},
+                                    deletedSlots: [],
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                {t.editFile}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDelete({
+                                    kind: 'file',
+                                    id: f.id,
+                                    label: f.name,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{t.deleteFile}</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1932,7 +2151,7 @@ export function AdminDashboard({
                           setSelectedSampleCategoryId(cat.id);
                           const firstInCat = files.find((f) => f.category_id === cat.id);
                           setSelectedSampleFileId(firstInCat ? firstInCat.id : 0);
-                          setUploadImageFile(null);
+                          clearSampleSlotUploads();
                         }}
                         className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                           active
@@ -1947,7 +2166,7 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {/* Step 2 & 3: Products in Selected Category + Individual Sample Editor */}
+              {/* Step 2 & 3: Products in Selected Category + Individual Sample Editor (Up to 3 Images) */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Product Selector List */}
                 <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-3">
@@ -1962,13 +2181,14 @@ export function AdminDashboard({
                     <div className="space-y-2 max-h-[480px] overflow-y-auto pe-1">
                       {sampleCategoryFiles.map((f) => {
                         const selected = selectedSampleFileId === f.id;
+                        const count = f.sample_image_count ?? (f.has_sample_image ? 1 : 0);
                         return (
                           <button
                             key={f.id}
                             type="button"
                             onClick={() => {
                               setSelectedSampleFileId(f.id);
-                              setUploadImageFile(null);
+                              clearSampleSlotUploads();
                             }}
                             className={`w-full text-start p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 cursor-pointer ${
                               selected
@@ -1988,7 +2208,7 @@ export function AdminDashboard({
                             </div>
                             <span
                               className={`text-[11px] font-semibold shrink-0 ${
-                                f.has_sample_image
+                                count > 0
                                   ? selected
                                     ? 'text-emerald-400'
                                     : 'text-emerald-700'
@@ -1997,7 +2217,7 @@ export function AdminDashboard({
                                   : 'text-amber-700'
                               }`}
                             >
-                              {f.has_sample_image ? t.sampleUploaded : t.noSampleUploaded}
+                              {count > 0 ? `${count} / 3 Images` : t.noSampleUploaded}
                             </span>
                           </button>
                         );
@@ -2006,105 +2226,412 @@ export function AdminDashboard({
                   )}
                 </div>
 
-                {/* Step 4: Add / Replace / Delete Sample for Selected Product */}
+                {/* Step 4: Upload / Replace / Delete up to 3 Sample Images for Selected Product */}
                 <div className="lg:col-span-7 space-y-5">
                   {!selectedSampleFile ? (
                     <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 text-center text-xs text-[#9A7B2C]">
-                      Select a product from the list to manage its sample image.
+                      Select a product from the list to manage its sample images (up to 3).
                     </div>
                   ) : (
-                    <>
-                      <form
-                        onSubmit={handleUploadSample}
-                        className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EFE7D4]">
-                          <div>
-                            <p className="text-xs text-[#9A7B2C]">
-                              Selected Product · {selectedSampleFile.category_name}
-                            </p>
-                            <h3 className="text-base font-bold text-[#7A5B11]">
-                              {selectedSampleFile.name}
-                            </h3>
-                          </div>
-                          <span
-                            className={`text-xs font-bold ${
-                              selectedSampleFile.has_sample_image
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {selectedSampleFile.has_sample_image
-                              ? 'WATCH SAMPLE Visible in Store'
-                              : 'WATCH SAMPLE Hidden in Store'}
-                          </span>
-                        </div>
-
+                    <form
+                      onSubmit={handleUploadSample}
+                      className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EFE7D4]">
                         <div>
-                          <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                            {t.selectImageFile}
-                          </label>
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,image/gif"
-                            onChange={(e) => setUploadImageFile(e.target.files?.[0] || null)}
-                            className="w-full text-xs text-[#5F4509] file:me-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-[#1D4ED8] file:text-white file:font-semibold hover:file:bg-[#1E40AF] cursor-pointer"
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3">
-                          <button
-                            type="submit"
-                            disabled={uploadingSample || !uploadImageFile}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
-                          >
-                            <Upload className="w-4 h-4" />
-                            <span>
-                              {uploadingSample
-                                ? t.submitting
-                                : selectedSampleFile.has_sample_image
-                                ? 'Replace Sample Image'
-                                : t.upload}
-                            </span>
-                          </button>
-
-                          {selectedSampleFile.has_sample_image === 1 && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                setConfirmDelete({
-                                  kind: 'sample',
-                                  id: selectedSampleFile.id,
-                                  label: `Delete sample image for "${selectedSampleFile.name}"? WATCH SAMPLE will be hidden for this product.`,
-                                })
-                              }
-                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-sm font-semibold cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                              <span>Delete Sample</span>
-                            </button>
-                          )}
-                        </div>
-                      </form>
-
-                      {selectedSampleFile.has_sample_image === 1 && (
-                        <div className="bg-black border border-[#292317] rounded-xl p-5 space-y-3">
-                          <p className="text-xs font-semibold text-[#D4AF37]">
-                            Current Protected Sample · {selectedSampleFile.name}
+                          <p className="text-xs text-[#9A7B2C]">
+                            Selected Product · {selectedSampleFile.category_name}
                           </p>
-                          <img
-                            src={`/api/admin/files/${selectedSampleFile.id}/sample-image?v=${sampleCacheBust}`}
-                            alt={selectedSampleFile.name}
-                            referrerPolicy="no-referrer"
-                            className="max-h-72 w-auto rounded-lg border border-[#292317] object-contain"
-                          />
+                          <h3 className="text-base font-bold text-[#7A5B11]">
+                            {selectedSampleFile.name}
+                          </h3>
                         </div>
-                      )}
-                    </>
+                        <span
+                          className={`text-xs font-bold ${
+                            selectedSampleFile.has_sample_image
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {selectedSampleFile.sample_image_count ??
+                            (selectedSampleFile.has_sample_image ? 1 : 0)}{' '}
+                          / 3 Sample Images Active
+                        </span>
+                      </div>
+
+                      {/* Multi-select quick picker (1 to 3 images at once) */}
+                      <div className="p-3.5 rounded-xl bg-[#FCFBF7] border border-[#EFE7D4] space-y-2">
+                        <label className="block text-xs font-bold text-[#7A5B11]">
+                          Quick Multi-Select (Pick 1 to 3 Sample Images at once — 3rd image optional)
+                        </label>
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          onChange={(e) => {
+                            handleSampleSectionMultiPick(e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="w-full text-xs text-[#5F4509] file:me-3 file:py-1.5 file:px-3.5 file:rounded-lg file:border-0 file:bg-[#1D4ED8] file:text-white file:font-semibold hover:file:bg-[#1E40AF] cursor-pointer"
+                        />
+                      </div>
+
+                      {/* 3 Individual Sample Slots with Previews, Replace & Delete */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        {([1, 2, 3] as const).map((slot) => {
+                          const existingSlots =
+                            selectedSampleFile.sample_slots &&
+                            selectedSampleFile.sample_slots.length > 0
+                              ? selectedSampleFile.sample_slots
+                              : selectedSampleFile.has_sample_image
+                              ? [1]
+                              : [];
+                          const hasExisting = existingSlots.includes(slot);
+                          const pendingPreview = slotPreviewUrls[slot];
+                          return (
+                            <div
+                              key={slot}
+                              className="border border-[#E8DFC8] rounded-xl p-3 bg-[#FCFBF7] flex flex-col justify-between gap-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#7A5B11]">
+                                  Sample {slot} {slot === 3 ? '(Optional)' : ''}
+                                </span>
+                                {pendingPreview ? (
+                                  <span className="text-[10px] font-bold text-[#1D4ED8]">
+                                    Ready to save
+                                  </span>
+                                ) : hasExisting ? (
+                                  <span className="text-[10px] font-bold text-emerald-700">
+                                    Uploaded
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-[#9A7B2C]">Empty</span>
+                                )}
+                              </div>
+
+                              <div className="aspect-[4/3] rounded-lg bg-black/90 border border-[#292317] flex items-center justify-center overflow-hidden">
+                                {pendingPreview ? (
+                                  <img
+                                    src={pendingPreview}
+                                    alt={`New sample ${slot} preview`}
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : hasExisting ? (
+                                  <img
+                                    src={`/api/admin/files/${selectedSampleFile.id}/sample-image?slot=${slot}&v=${sampleCacheBust}`}
+                                    alt={`${selectedSampleFile.name} sample ${slot}`}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="text-[11px] text-[#BFA043]/70">No Image</span>
+                                )}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <label className="block w-full text-center py-1.5 px-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-semibold cursor-pointer">
+                                  <span>
+                                    {pendingPreview || hasExisting ? 'Replace Image' : 'Choose Image'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    onChange={(e) => {
+                                      handleSampleSectionSlotPick(
+                                        slot,
+                                        e.target.files?.[0] || null
+                                      );
+                                      e.target.value = '';
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+
+                                {pendingPreview ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSampleSectionSlotPick(slot, null)}
+                                    className="w-full py-1 px-2 rounded-lg border border-[#E8DFC8] text-[#7A5B11] hover:bg-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Cancel Selection
+                                  </button>
+                                ) : hasExisting ? (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      setConfirmDelete({
+                                        kind: 'sample',
+                                        id: selectedSampleFile.id,
+                                        slot,
+                                        label: `Delete Sample Image ${slot} for "${selectedSampleFile.name}"? Other images and the product will remain intact.`,
+                                      })
+                                    }
+                                    className="w-full inline-flex items-center justify-center gap-1 py-1 px-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete Image {slot}</span>
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="submit"
+                          disabled={
+                            uploadingSample || Object.keys(slotUploadFiles).length === 0
+                          }
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+                        >
+                          <Upload className="w-4 h-4" />
+                          <span>
+                            {uploadingSample
+                              ? t.submitting
+                              : `Save Selected Sample Images (${Object.keys(slotUploadFiles).length})`}
+                          </span>
+                        </button>
+
+                        {selectedSampleFile.has_sample_image === 1 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmDelete({
+                                kind: 'sample',
+                                id: selectedSampleFile.id,
+                                label: `Delete ALL sample images for "${selectedSampleFile.name}"? The product itself will not be deleted.`,
+                              })
+                            }
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete All Samples</span>
+                          </button>
+                        )}
+                      </div>
+                    </form>
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* ================= APP DOWNLOAD LINKS ================= */}
+          {section === 'app-downloads' && (
+            <div className="space-y-6 max-w-2xl">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
+                  App Download Links
+                </h1>
+                <p className="mt-1 text-xs text-[#9A7B2C]">
+                  Manage the Apple App Store and Android App download buttons shown directly below
+                  &ldquo;Private Digital Cinema Archive&rdquo; on the public login page. Each button
+                  appears automatically when enabled with a saved URL, and hides when empty or
+                  disabled.
+                </p>
+              </div>
+
+              <form
+                onSubmit={handleSaveSettings}
+                className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5"
+              >
+                {/* 1. Apple App Store URL + Toggle (Left Button) */}
+                <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-apple-app-url"
+                      className="text-xs font-bold text-[#7A5B11]"
+                    >
+                      Apple App Store URL (Left Button)
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settingsForm.apple_app_enabled === '1'}
+                      onClick={() =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          apple_app_enabled:
+                            prev.apple_app_enabled === '1' ? '0' : '1',
+                        }))
+                      }
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        settingsForm.apple_app_enabled === '1'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-[#9A7B2C] border-[#DFD2B2]'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          settingsForm.apple_app_enabled === '1'
+                            ? 'bg-emerald-600'
+                            : 'bg-[#C7B484]'
+                        }`}
+                      />
+                      <span>
+                        {settingsForm.apple_app_enabled === '1' ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </button>
+                  </div>
+                  <input
+                    id="admin-apple-app-url"
+                    type="url"
+                    value={settingsForm.apple_app_url}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        apple_app_url: nextVal,
+                        apple_app_enabled:
+                          !prev.apple_app_url.trim() && nextVal.trim()
+                            ? '1'
+                            : prev.apple_app_enabled,
+                      }));
+                    }}
+                    placeholder="https://apps.apple.com/app/..."
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+
+                {/* 2. Android Download URL + Toggle (Right Button) */}
+                <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-android-app-url"
+                      className="text-xs font-bold text-[#7A5B11]"
+                    >
+                      Android Download URL (Right Button)
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settingsForm.android_app_enabled === '1'}
+                      onClick={() =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          android_app_enabled:
+                            prev.android_app_enabled === '1' ? '0' : '1',
+                        }))
+                      }
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        settingsForm.android_app_enabled === '1'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-[#9A7B2C] border-[#DFD2B2]'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          settingsForm.android_app_enabled === '1'
+                            ? 'bg-emerald-600'
+                            : 'bg-[#C7B484]'
+                        }`}
+                      />
+                      <span>
+                        {settingsForm.android_app_enabled === '1' ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </button>
+                  </div>
+                  <input
+                    id="admin-android-app-url"
+                    type="url"
+                    value={settingsForm.android_app_url}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        android_app_url: nextVal,
+                        android_app_enabled:
+                          !prev.android_app_url.trim() && nextVal.trim()
+                            ? '1'
+                            : prev.android_app_enabled,
+                      }));
+                    }}
+                    placeholder="https://play.google.com/store/apps/details?id=... or https://..."
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+
+                {/* Live Login Page Button Preview */}
+                <div className="p-4 rounded-xl border border-[#E8DFC8] bg-white space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8C6D1F]">
+                    <span className="font-bold text-[#7A5B11]">Login Page Preview</span>
+                    <span>
+                      App Store:{' '}
+                      <strong>
+                        {settingsForm.apple_app_enabled === '1' &&
+                        settingsForm.apple_app_url.trim()
+                          ? 'Visible'
+                          : 'Hidden'}
+                      </strong>{' '}
+                      · Android App:{' '}
+                      <strong>
+                        {settingsForm.android_app_enabled === '1' &&
+                        settingsForm.android_app_url.trim()
+                          ? 'Visible'
+                          : 'Hidden'}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {(settingsForm.apple_app_enabled === '1' &&
+                    settingsForm.apple_app_url.trim()) ||
+                  (settingsForm.android_app_enabled === '1' &&
+                    settingsForm.android_app_url.trim()) ? (
+                    <div
+                      dir="ltr"
+                      className="pt-1 flex items-center justify-center gap-2 flex-nowrap"
+                    >
+                      {settingsForm.apple_app_enabled === '1' &&
+                        settingsForm.apple_app_url.trim() && (
+                          <span className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D9C698] bg-[#FCFBF7] text-[#6B4F0E] text-xs font-semibold">
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden="true"
+                              className="w-3.5 h-3.5 shrink-0"
+                            >
+                              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.05.62-2.71 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.07-.52 2.71-1.3z" />
+                            </svg>
+                            <span>App Store</span>
+                          </span>
+                        )}
+                      {settingsForm.android_app_enabled === '1' &&
+                        settingsForm.android_app_url.trim() && (
+                          <span className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D9C698] bg-[#FCFBF7] text-[#6B4F0E] text-xs font-semibold">
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden="true"
+                              className="w-3.5 h-3.5 shrink-0"
+                            >
+                              <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.463 11.463 0 0 0-8.94 0L5.65 5.67c-.19-.29-.58-.38-.87-.2-.28.18-.37.54-.22.83L6.4 9.48A10.78 10.78 0 0 0 1 18h22a10.78 10.78 0 0 0-5.4-8.52zM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5z" />
+                            </svg>
+                            <span>Android App</span>
+                          </span>
+                        )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#9A7B2C]">
+                      Enter an Apple App Store URL or Android Download URL above and click Save
+                      Changes to display the compact download buttons on the login page.
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{t.saveChanges}</span>
+                </button>
+              </form>
             </div>
           )}
 
@@ -2285,6 +2812,9 @@ export function AdminDashboard({
           {section === 'topup-packages' && <AdminTopupPackagesPanel />}
           {section === 'topup-requests' && <AdminTopupRequestsPanel />}
           {section === 'balance-history' && <AdminBalanceHistoryPanel users={users} />}
+
+          {/* ================= DELIVERY BOT SETTINGS ================= */}
+          {section === 'delivery-bot' && <AdminDeliveryBotPanel />}
 
           {/* ================= GET FREE MANAGEMENT ================= */}
           {section === 'get-free' && <AdminGetFreePanel />}
@@ -2469,16 +2999,21 @@ export function AdminDashboard({
               >
                 <option value="telegram">{t.telegramUsername}</option>
                 <option value="whatsapp">{t.whatsappNumber}</option>
+                <option value="email">Email</option>
               </select>
               <input
-                type="text"
+                type={newUserForm.contactType === 'email' ? 'email' : 'text'}
                 required
                 value={newUserForm.contactValue}
                 onChange={(e) =>
                   setNewUserForm((p) => ({ ...p, contactValue: e.target.value }))
                 }
                 placeholder={
-                  newUserForm.contactType === 'telegram' ? '@username' : '+967771234567'
+                  newUserForm.contactType === 'telegram'
+                    ? '@username'
+                    : newUserForm.contactType === 'whatsapp'
+                    ? '+967771234567'
+                    : 'Enter your email address.'
                 }
                 className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
               />
@@ -2602,14 +3137,14 @@ export function AdminDashboard({
       {/* File Add/Edit Modal */}
       {fileModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-xl p-6 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#7A5B11]">
                 {fileModal.mode === 'add' ? t.addFile : t.editFile}
               </h3>
               <button
                 type="button"
-                onClick={() => setFileModal(null)}
+                onClick={closeFileModal}
                 className="p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2677,23 +3212,28 @@ export function AdminDashboard({
                   onChange={(e) =>
                     setFileModal((p) => (p ? { ...p, downloadCode: e.target.value } : null))
                   }
+                  placeholder="e.g. MOVIE-2026-001"
                   className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {t.downloadLink}
+                  {t.downloadLink} (Full URL or Short Delivery Reference)
                 </label>
                 <input
-                  type="url"
+                  type="text"
                   required
                   value={fileModal.downloadLink}
                   onChange={(e) =>
                     setFileModal((p) => (p ? { ...p, downloadLink: e.target.value } : null))
                   }
-                  placeholder="https://..."
-                  className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  placeholder="e.g. LTEwMDQzMjEyMjUxNzM6NzI or https://t.me/..."
+                  className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
+                <p className="mt-1 text-[11px] text-[#9A7B2C]">
+                  Accepts a bot-independent short reference from /addlink or any existing https://
+                  URL.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
@@ -2710,6 +3250,105 @@ export function AdminDashboard({
                   className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
               </div>
+
+              {/* Extended Sample Images Field: Upload up to 3 Sample Images (3rd optional) */}
+              <div className="pt-2 border-t border-[#EFE7D4] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#7A5B11]">
+                    Sample Images (Up to 3 — 3rd image optional)
+                  </label>
+                  <label className="px-2.5 py-1 rounded bg-[#FCFBF7] border border-[#DFD2B2] text-[11px] font-semibold text-[#7A5B11] hover:bg-[#FAF7F0] cursor-pointer">
+                    <span>Multi-Select (1-3)</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={(e) => {
+                        handleModalMultiSelect(e.target.files);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  {([1, 2, 3] as const).map((slot) => {
+                    const isDeleted = fileModal.deletedSlots.includes(slot);
+                    const hasExisting =
+                      fileModal.mode === 'edit' &&
+                      fileModal.existingSlots.includes(slot) &&
+                      !isDeleted;
+                    const pendingUrl = fileModal.pendingSlotPreviews[slot];
+                    return (
+                      <div
+                        key={slot}
+                        className="border border-[#E8DFC8] rounded-lg p-2 bg-[#FCFBF7] space-y-1.5"
+                      >
+                        <p className="text-[11px] font-bold text-[#7A5B11]">
+                          Image {slot}
+                          {slot === 3 ? ' (Opt)' : ''}
+                        </p>
+                        <div className="aspect-[4/3] rounded bg-black/90 flex items-center justify-center overflow-hidden">
+                          {pendingUrl ? (
+                            <img
+                              src={pendingUrl}
+                              alt={`Sample ${slot} preview`}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : hasExisting && fileModal.id ? (
+                            <img
+                              src={`/api/admin/files/${fileModal.id}/sample-image?slot=${slot}&v=${sampleCacheBust}`}
+                              alt={`Current sample ${slot}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-[#BFA043]/70">Empty</span>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <label className="text-center py-1 px-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[10px] font-semibold cursor-pointer">
+                            <span>{pendingUrl || hasExisting ? 'Replace' : 'Select'}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/gif"
+                              onChange={(e) => {
+                                handleModalSlotFileChange(slot, e.target.files?.[0] || null);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                          {(pendingUrl || hasExisting) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (pendingUrl) {
+                                  handleModalSlotFileChange(slot, null);
+                                } else {
+                                  setFileModal((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          deletedSlots: [...prev.deletedSlots, slot],
+                                        }
+                                      : null
+                                  );
+                                }
+                              }}
+                              className="py-1 px-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 text-[10px] font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
@@ -2720,7 +3359,7 @@ export function AdminDashboard({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFileModal(null)}
+                  onClick={closeFileModal}
                   className="px-4 py-2.5 rounded-lg border border-[#E8DFC8] text-[#7A5B11] text-sm font-semibold cursor-pointer"
                 >
                   {t.cancel}

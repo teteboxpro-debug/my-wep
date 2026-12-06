@@ -109,7 +109,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       return;
     }
 
-    const username = rawUsername || normalized.value;
+    const username = rawUsername || normalized.value.slice(0, 50);
     if (username.length < 2 || username.length > 50) {
       res.status(400).json({ error: 'Username must be between 2 and 50 characters.' });
       return;
@@ -127,6 +127,8 @@ router.post('/register', registerLimiter, async (req, res) => {
         error:
           normalized.type === 'whatsapp'
             ? 'This WhatsApp phone number is already registered.'
+            : normalized.type === 'email'
+            ? 'This email address is already registered.'
             : 'This Telegram username is already registered.',
       });
       return;
@@ -234,7 +236,7 @@ router.post('/login', authLimiter, async (req, res) => {
       id: number;
       user_code: string;
       username: string;
-      contact_type: 'telegram' | 'whatsapp';
+      contact_type: 'telegram' | 'whatsapp' | 'email';
       contact_value: string;
       password_hash: string;
       access_code: string | null;
@@ -277,6 +279,15 @@ router.post('/login', authLimiter, async (req, res) => {
                     access_code, access_code_used, status, account_stage, failed_attempts,
                     login_failed_attempts, activated_at, last_login, created_at
              FROM users WHERE contact_type = 'telegram' AND LOWER(contact_value) = LOWER(?)`
+          )
+          .get(parsed.value) as UserRow | undefined;
+      } else if (parsed.method === 'email') {
+        user = db
+          .prepare(
+            `SELECT id, user_code, username, contact_type, contact_value, password_hash,
+                    access_code, access_code_used, status, account_stage, failed_attempts,
+                    login_failed_attempts, activated_at, last_login, created_at
+             FROM users WHERE contact_type = 'email' AND LOWER(contact_value) = LOWER(?)`
           )
           .get(parsed.value) as UserRow | undefined;
       } else if (parsed.method === 'legacy_code') {
@@ -450,7 +461,7 @@ router.post('/activate', requireAuthenticatedUser, authLimiter, (req, res) => {
           id: number;
           user_code: string;
           username: string;
-          contact_type: 'telegram' | 'whatsapp';
+          contact_type: 'telegram' | 'whatsapp' | 'email';
           contact_value: string;
           access_code: string | null;
           access_code_used: number;
@@ -595,7 +606,7 @@ router.post('/request-access', registerLimiter, async (req, res) => {
       return;
     }
 
-    const username = rawUsername || normalized.value;
+    const username = rawUsername || normalized.value.slice(0, 50);
     if (username.length < 2 || username.length > 50) {
       res.status(400).json({ error: 'Username must be between 2 and 50 characters.' });
       return;

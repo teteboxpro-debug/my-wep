@@ -454,6 +454,17 @@ export function StoreView({
                 tabSelectionKey={balanceTabKey}
                 refreshTrigger={balanceRefreshKey}
                 onBalanceChanged={(newBalance) => setLiveBalance(newBalance)}
+                onOpenDownloadForPurchase={(pur) =>
+                  setDownloadFile({
+                    id: pur.file_id,
+                    category_id: 0,
+                    name: pur.file_name_snapshot,
+                    price: String(pur.amount_deducted),
+                    buy_link: '',
+                    has_sample_image: 0,
+                    created_at: pur.created_at,
+                  })
+                }
               />
             </div>
           ) : selectedCategoryId === null ? (
@@ -775,6 +786,10 @@ export function StoreView({
           onGoToTopUp={() => {
             setBalanceSubTab('topup');
             setActiveTab('topup');
+          }}
+          onOpenDownload={(purchasedFile) => {
+            setBuyFile(null);
+            setDownloadFile(purchasedFile);
           }}
           onBalanceUpdated={(newBalance) => {
             handleLiveBalanceSync(newBalance);

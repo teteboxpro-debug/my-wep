@@ -127,6 +127,40 @@ export function AuthView({
       ? 'Подтвердите пароль'
       : 'Confirm Password';
 
+  const emailContactLabel =
+    lang === 'ar' ? 'البريد الإلكتروني' : lang === 'ru' ? 'Email' : 'Email';
+
+  const [liveSettings, setLiveSettings] = useState<PublicSettings>(settings);
+
+  useEffect(() => {
+    setLiveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{ settings: PublicSettings }>('/api/settings/public')
+      .then((res) => {
+        if (active && res.settings) {
+          setLiveSettings(res.settings);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const safeHttpUrl = (raw?: string): string | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+  };
+
+  const appleDownloadHref =
+    liveSettings.apple_app_enabled === '1' ? safeHttpUrl(liveSettings.apple_app_url) : null;
+  const androidDownloadHref =
+    liveSettings.android_app_enabled === '1' ? safeHttpUrl(liveSettings.android_app_url) : null;
+
   // Poll server payment status while request modal is showing an unpaid Stars invoice
   useEffect(() => {
     if (
@@ -215,6 +249,24 @@ export function AuthView({
             : lang === 'ru'
             ? 'Укажите номер WhatsApp с международным кодом страны (например: +967, +966, +971, +20).'
             : 'WhatsApp phone number must include the international country calling code (e.g. +967, +966, +971, +20).'
+        );
+        return;
+      }
+    }
+
+    if (regContactType === 'email') {
+      const emailTrimmed = regContactValue.trim();
+      if (
+        emailTrimmed.length > 254 ||
+        emailTrimmed.includes('..') ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailTrimmed)
+      ) {
+        setRegError(
+          lang === 'ar'
+            ? 'يرجى إدخال عنوان بريد إلكتروني صحيح (مثال: name@example.com).'
+            : lang === 'ru'
+            ? 'Введите корректный адрес электронной почты (например: name@example.com).'
+            : 'Enter a valid email address (e.g. name@example.com).'
         );
         return;
       }
@@ -342,11 +394,57 @@ export function AuthView({
       {/* Main Centered VIP Login Portal */}
       <main className="flex-1 flex items-center justify-center px-4 py-12 sm:py-16">
         <div className="w-full max-w-md">
-          <div className="text-center mb-8">
+          <div className="text-center mb-6">
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#7A5B11]">
               {t.storeName}
             </h1>
             <p className="mt-2 text-sm text-[#9A7B2C]">{t.tagline}</p>
+
+            {(appleDownloadHref || androidDownloadHref) && (
+              <div
+                dir="ltr"
+                aria-label="Mobile App Downloads"
+                className="mt-3.5 flex items-center justify-center gap-2 flex-nowrap"
+              >
+                {appleDownloadHref && (
+                  <a
+                    href={appleDownloadHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D9C698] bg-[#FCFBF7] hover:bg-[#F3E9D2] hover:border-[#B8994B] text-[#6B4F0E] text-[11px] sm:text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 shrink-0"
+                    >
+                      <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.05.62-2.71 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.07-.52 2.71-1.3z" />
+                    </svg>
+                    <span>App Store</span>
+                  </a>
+                )}
+
+                {androidDownloadHref && (
+                  <a
+                    href={androidDownloadHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D9C698] bg-[#FCFBF7] hover:bg-[#F3E9D2] hover:border-[#B8994B] text-[#6B4F0E] text-[11px] sm:text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 shrink-0"
+                    >
+                      <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.463 11.463 0 0 0-8.94 0L5.65 5.67c-.19-.29-.58-.38-.87-.2-.28.18-.37.54-.22.83L6.4 9.48A10.78 10.78 0 0 0 1 18h22a10.78 10.78 0 0 0-5.4-8.52zM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5z" />
+                    </svg>
+                    <span>Android App</span>
+                  </a>
+                )}
+              </div>
+            )}
           </div>
 
           {sessionNotice && !blockedNotice && (
@@ -561,10 +659,10 @@ export function AuthView({
                 <h3 className="text-lg font-bold text-[#7A5B11]">{createAccountLabel}</h3>
                 <p className="mt-1 text-xs text-[#9A7B2C] leading-relaxed">
                   {lang === 'ar'
-                    ? 'اختر وسيلة تواصل واحدة (تيليجرام أو واتساب مع مفتاح الدولة) وأنشئ كلمة مرور. سيتم إنشاء معرّف مستخدم دائم من 7 أرقام لحسابك.'
+                    ? 'اختر وسيلة التواصل المفضلة لديك لاستلام رمز تفعيل الدخول إلى المتجر. قم بتعيين كلمة المرور لإنشاء حساب VIP الخاص بك.'
                     : lang === 'ru'
-                    ? 'Выберите способ связи (Telegram или WhatsApp с кодом страны) и задайте пароль. После регистрации вам будет выдан постоянный 7-значный ID.'
-                    : 'Choose one contact method (Telegram Username or WhatsApp Phone Number with country code) and set your password. You will receive a permanent 7-digit User ID.'}
+                    ? 'Выберите удобный способ связи для получения кода активации входа в магазин. Задайте пароль, чтобы создать VIP-аккаунт.'
+                    : 'Choose your preferred contact method to receive your store login activation code. Set your password to create your VIP account.'}
                 </p>
               </div>
               <button
@@ -582,14 +680,14 @@ export function AuthView({
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
                   {t.contactMethod}
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setRegContactType('telegram');
                       setRegError(null);
                     }}
-                    className={`py-2.5 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors text-center leading-tight cursor-pointer ${
                       regContactType === 'telegram'
                         ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                         : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
@@ -603,7 +701,7 @@ export function AuthView({
                       setRegContactType('whatsapp');
                       setRegError(null);
                     }}
-                    className={`py-2.5 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors text-center leading-tight cursor-pointer ${
                       regContactType === 'whatsapp'
                         ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                         : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
@@ -611,15 +709,39 @@ export function AuthView({
                   >
                     {t.whatsappNumber}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegContactType('email');
+                      setRegError(null);
+                    }}
+                    className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors text-center leading-tight cursor-pointer ${
+                      regContactType === 'email'
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
+                    }`}
+                  >
+                    {emailContactLabel}
+                  </button>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                  {regContactType === 'telegram' ? t.telegramUsername : t.whatsappNumber}
+                  {regContactType === 'telegram'
+                    ? t.telegramUsername
+                    : regContactType === 'whatsapp'
+                    ? t.whatsappNumber
+                    : emailContactLabel}
                 </label>
                 <input
-                  type="text"
+                  type={
+                    regContactType === 'email'
+                      ? 'email'
+                      : regContactType === 'whatsapp'
+                      ? 'tel'
+                      : 'text'
+                  }
                   required
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -629,7 +751,17 @@ export function AuthView({
                   placeholder={
                     regContactType === 'telegram'
                       ? '@username'
-                      : '+967771234567'
+                      : regContactType === 'whatsapp'
+                      ? lang === 'ar'
+                        ? 'أدخل رقم هاتفك مع مفتاح الدولة.'
+                        : lang === 'ru'
+                        ? 'Введите номер телефона с кодом страны.'
+                        : 'Enter your phone number with country code.'
+                      : lang === 'ar'
+                      ? 'أدخل عنوان بريدك الإلكتروني.'
+                      : lang === 'ru'
+                      ? 'Введите адрес электронной почты.'
+                      : 'Enter your email address.'
                   }
                   className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />

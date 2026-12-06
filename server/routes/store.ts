@@ -3,11 +3,13 @@ import fs from 'fs';
 import { Router } from 'express';
 import { verifyUserProductPurchaseCode } from '../balanceDb.ts';
 import { getDb, getSettingsMap } from '../db.ts';
+import { resolveProductDownloadUrl } from '../deliveryDb.ts';
 import {
   requireUser,
   revokeAllSubjectSessions,
   USER_COOKIE_NAME,
 } from '../middleware.ts';
+import { getProductSampleImages, getSampleSlotsMap } from '../productEnhancementsDb.ts';
 import {
   clearSessionCookie,
   createRateLimiter,
@@ -38,6 +40,10 @@ router.get('/settings/public', (_req, res) => {
       twitter_link: settings.twitter_link || '',
       youtube_link: settings.youtube_link || '',
       store_contact_info: settings.store_contact_info || '',
+      android_app_url: settings.android_app_url || '',
+      android_app_enabled: settings.android_app_enabled === '1' ? '1' : '0',
+      apple_app_url: settings.apple_app_url || '',
+      apple_app_enabled: settings.apple_app_enabled === '1' ? '1' : '0',
     },
   });
 });
@@ -89,7 +95,7 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
     .prepare('SELECT COUNT(*) as total FROM files WHERE category_id = ?')
     .get(categoryId) as { total: number };
 
-  const files = db
+  const rawFiles = db
     .prepare(
       `SELECT id, category_id, name, price, buy_link,
               CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END AS has_sample_image,
@@ -99,7 +105,25 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
        ORDER BY id ASC
        LIMIT ? OFFSET ?`
     )
-    .all(categoryId, limit, offset);
+    .all(categoryId, limit, offset) as {
+    id: number;
+    category_id: number;
+    name: string;
+    price: string;
+    buy_link: string;
+    has_sample_image: number;
+    created_at: string;
+  }[];
+
+  const slotsMap = getSampleSlotsMap(db);
+  const files = rawFiles.map((f) => {
+    const slots = slotsMap.get(f.id) || [];
+    return {
+      ...f,
+      has_sample_image: slots.length > 0 ? 1 : f.has_sample_image,
+      sample_image_count: slots.length,
+    };
+  });
 
   const totalPages = Math.max(1, Math.ceil(totalRow.total / limit));
 
@@ -151,7 +175,8 @@ router.post('/files/:id/verify-sample', requireUser, verifyLimiter, async (req, 
       return;
     }
 
-    if (!row.image_url) {
+    const sampleImages = getProductSampleImages(db, row.id);
+    if (sampleImages.length === 0) {
       res.status(404).json({
         ok: false,
         error: 'No sample image has been uploaded for this file yet.',
@@ -174,13 +199,14 @@ router.post('/files/:id/verify-sample', requireUser, verifyLimiter, async (req, 
       sampleToken,
       fileName: row.name,
       durationSeconds: 25,
+      sampleSlots: sampleImages.map((img) => img.slot),
     });
   } catch {
     res.status(500).json({ error: 'Failed to verify sample password.' });
   }
 });
 
-// Stream private sample image strictly after server-side sample password verification
+// Stream private sample image (slot 1, 2, or 3) strictly after server-side sample password verification
 router.get('/files/:id/sample-image', requireUser, (req, res) => {
   const fileId = Number(req.params.id);
   const token = typeof req.query.token === 'string' ? req.query.token : '';
@@ -204,16 +230,24 @@ router.get('/files/:id/sample-image', requireUser, (req, res) => {
     return;
   }
 
-  const file = db
-    .prepare('SELECT image_url FROM files WHERE id = ?')
-    .get(fileId) as { image_url: string | null } | undefined;
-
-  if (!file?.image_url) {
+  const images = getProductSampleImages(db, fileId);
+  if (images.length === 0) {
     res.status(404).json({ error: 'Sample image not available.' });
     return;
   }
 
-  const safePath = resolveSafeStoragePath(file.image_url);
+  const requestedSlot = req.query.slot ? Number(req.query.slot) : null;
+  const target =
+    requestedSlot !== null
+      ? images.find((img) => img.slot === requestedSlot)
+      : images[0];
+
+  if (!target) {
+    res.status(404).json({ error: 'Requested sample image slot not available.' });
+    return;
+  }
+
+  const safePath = resolveSafeStoragePath(target.filename);
   if (!safePath || !fs.existsSync(safePath)) {
     res.status(404).json({ error: 'Sample image file not found on server.' });
     return;
@@ -282,9 +316,19 @@ router.post('/files/:id/verify-download', requireUser, verifyLimiter, async (req
       !isExistingCodeMatch && verifyUserProductPurchaseCode(user.id, file.id, code);
     if (isExistingCodeMatch || isPurchasedProductCodeMatch) {
       db.prepare('UPDATE users SET failed_attempts = 0 WHERE id = ?').run(user.id);
+      const resolved = resolveProductDownloadUrl(file.download_link);
+      if (!resolved.resolvedUrl) {
+        res.status(503).json({
+          ok: false,
+          error:
+            resolved.error ||
+            'Product delivery link is temporarily unavailable. Please contact support.',
+        });
+        return;
+      }
       res.json({
         ok: true,
-        downloadUrl: file.download_link,
+        downloadUrl: resolved.resolvedUrl,
         fileName: file.name,
       });
       return;

@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { getDb } from './db.ts';
-import { validateSafeUrl } from './security.ts';
+import { getProductAdminAccessCode } from './productEnhancementsDb.ts';
+import { validateDownloadLinkOrRef, validateSafeUrl } from './security.ts';
 
 export interface TopupPackageRow {
   id: number;
@@ -248,7 +249,7 @@ export function ensureBalanceTables(db: Database.Database): void {
       file_name_snapshot TEXT NOT NULL,
       amount_deducted REAL NOT NULL CHECK(amount_deducted >= 0),
       payment_method TEXT NOT NULL DEFAULT 'BALANCE' CHECK(payment_method IN ('BALANCE', 'TELEGRAM_STARS')),
-      product_code TEXT NOT NULL UNIQUE,
+      product_code TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK(status IN ('COMPLETED', 'REFUNDED')),
       client_request_id TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -293,6 +294,50 @@ export function ensureBalanceTables(db: Database.Database): void {
       insertPkg.run('PKG-1000', 'PACKAGE 4', 1000, 1100, 4);
     });
     seedTx();
+  }
+
+  // Safe, non-destructive migration: if an older DB has UNIQUE on product_purchases.product_code,
+  // relax ONLY that constraint while preserving 100% of existing purchase rows so multiple
+  // customers can purchase the same product and each receive the exact original admin product code.
+  const purTableSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'product_purchases'"
+      )
+      .get() as { sql: string } | undefined
+  )?.sql;
+
+  if (purTableSql && /product_code\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(purTableSql)) {
+    const migrateTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE product_purchases_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          order_uid TEXT NOT NULL UNIQUE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+          file_name_snapshot TEXT NOT NULL,
+          amount_deducted REAL NOT NULL CHECK(amount_deducted >= 0),
+          payment_method TEXT NOT NULL DEFAULT 'BALANCE' CHECK(payment_method IN ('BALANCE', 'TELEGRAM_STARS')),
+          product_code TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK(status IN ('COMPLETED', 'REFUNDED')),
+          client_request_id TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(user_id, client_request_id)
+        );
+        INSERT INTO product_purchases_v2 (
+          id, order_uid, user_id, file_id, file_name_snapshot,
+          amount_deducted, payment_method, product_code, status, client_request_id, created_at
+        )
+        SELECT id, order_uid, user_id, file_id, file_name_snapshot,
+               amount_deducted, payment_method, product_code, status, client_request_id, created_at
+        FROM product_purchases;
+        DROP TABLE product_purchases;
+        ALTER TABLE product_purchases_v2 RENAME TO product_purchases;
+        CREATE INDEX IF NOT EXISTS idx_product_purchases_user ON product_purchases(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_product_purchases_lookup ON product_purchases(user_id, file_id, UPPER(product_code));
+      `);
+    });
+    migrateTx();
   }
 
   initializedDbs.add(db);
@@ -1066,7 +1111,7 @@ export function redeemCustomerRechargeCode(input: {
       );
     }
 
-    // Check 4: Code must belong to the authenticated customer
+    // Check 3: Code must belong to the authenticated customer
     if (codeRow.code_user_id !== input.userId || codeRow.order_user_id !== input.userId) {
       throw new BalanceDomainError(
         'This recharge code belongs to another account and cannot be redeemed here.',
@@ -1075,16 +1120,16 @@ export function redeemCustomerRechargeCode(input: {
       );
     }
 
-    // Check 3: Payment must be verified PAID by the Telegram bot workflow — never credit unpaid orders
-    if (codeRow.payment_status !== 'PAID') {
+    // Check 4: Reject cancelled orders or already-used / inactive codes
+    // NOTE: Because the website is NOT directly integrated with the external Telegram payment bot,
+    // redeeming a valid, unused website-generated code completes the top-up even when payment_status is UNPAID.
+    if (codeRow.order_status === 'CANCELLED' || codeRow.payment_status === 'CANCELLED') {
       throw new BalanceDomainError(
-        'This order has not been paid yet. Please complete payment through the Telegram bot before redeeming your code.',
-        403,
-        'ORDER_UNPAID'
+        'This top-up order was cancelled and its recharge code can no longer be redeemed.',
+        409,
+        'ORDER_CANCELLED'
       );
     }
-
-    // Check 5 & 6: Code unused & order not already credited
     if (codeRow.code_status === 'USED' || codeRow.used_at) {
       throw new BalanceDomainError(
         'This recharge code has already been used.',
@@ -1107,9 +1152,10 @@ export function redeemCustomerRechargeCode(input: {
       );
     }
 
+    // Retrieve exact credited balance strictly from the original DB order record (never trust frontend)
     const creditAmount = roundMoney(codeRow.credited_balance_snapshot);
 
-    // Atomic conditional updates to prevent any double-credit
+    // Atomic conditional updates to guarantee single-use redemption and prevent double-credit
     const codeUpdate = db
       .prepare(
         `UPDATE topup_recharge_codes
@@ -1125,11 +1171,13 @@ export function redeemCustomerRechargeCode(input: {
     const orderUpdate = db
       .prepare(
         `UPDATE topup_orders
-         SET status = 'COMPLETED',
+         SET payment_status = 'PAID',
+             status = 'COMPLETED',
              recharge_code_status = 'USED',
+             paid_confirmed_at = COALESCE(paid_confirmed_at, CURRENT_TIMESTAMP),
              credited_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND credited_at IS NULL AND payment_status = 'PAID'`
+         WHERE id = ? AND credited_at IS NULL AND status != 'CANCELLED'`
       )
       .run(codeRow.order_id);
 
@@ -1222,13 +1270,16 @@ export function purchaseProductWithBalance(input: {
 
       if (existingPurchase) {
         const currentBal = getUserBalance(input.userId);
+        const latestAdminCode =
+          getProductAdminAccessCode(db, existingPurchase.file_id) ||
+          existingPurchase.product_code;
         return {
-          purchase: existingPurchase,
+          purchase: { ...existingPurchase, product_code: latestAdminCode, download_link: undefined },
           productName: existingPurchase.file_name_snapshot,
           amountDeducted: roundMoney(existingPurchase.amount_deducted),
           remainingBalance: currentBal,
-          productCode: existingPurchase.product_code,
-          downloadUrl: existingPurchase.download_link,
+          productCode: latestAdminCode,
+          downloadUrl: '',
           duplicatePrevented: true,
         };
       }
@@ -1254,12 +1305,23 @@ export function purchaseProductWithBalance(input: {
       );
     }
 
-    const safeDownloadUrl = validateSafeUrl(file.download_link, false);
-    if (!safeDownloadUrl) {
+    const validDownloadRef = validateDownloadLinkOrRef(file.download_link);
+    if (!validDownloadRef) {
       throw new BalanceDomainError(
-        'This product does not currently have a valid download link.',
+        'This product does not currently have a valid download link or delivery reference.',
         400,
         'INVALID_DOWNLOAD_URL'
+      );
+    }
+
+    // Retrieve the EXACT original product access code entered by the administrator.
+    // NEVER generate a random PRD-XXXX-XXXX code!
+    const adminProductCode = getProductAdminAccessCode(db, file.id);
+    if (!adminProductCode) {
+      throw new BalanceDomainError(
+        'This product access code has not been saved in the Admin Dashboard yet. Please ask the administrator to save the product code first.',
+        409,
+        'PRODUCT_CODE_NOT_CONFIGURED'
       );
     }
 
@@ -1303,9 +1365,9 @@ export function purchaseProductWithBalance(input: {
       .get(input.userId) as { balance: number };
     const remainingBalance = roundMoney(afterRow.balance);
 
-    // 5. Generate unique TYPE 1 PRODUCT CODE & create purchase record
+    // 5. Record purchase storing the exact original admin-entered product access code
     const orderUid = generateUid('PUR');
-    const productCode = generateUniqueProductCode(db);
+    const productCode = adminProductCode;
 
     const purchaseInfo = db
       .prepare(
@@ -1340,20 +1402,21 @@ export function purchaseProductWithBalance(input: {
       priceAmount,
       remainingBalance,
       orderUid,
-      `Purchased "${file.name}" (Code: ${productCode})`
+      `Purchased "${file.name}"`
     );
 
     const purchase = db
       .prepare('SELECT * FROM product_purchases WHERE id = ?')
       .get(Number(purchaseInfo.lastInsertRowid)) as ProductPurchaseRow;
 
+    // Do NOT leak raw downloadUrl here — customer verifies productCode through Download verification modal
     return {
-      purchase: { ...purchase, download_link: safeDownloadUrl },
+      purchase: { ...purchase, download_link: undefined },
       productName: file.name,
       amountDeducted: priceAmount,
       remainingBalance,
       productCode,
-      downloadUrl: safeDownloadUrl,
+      downloadUrl: '',
       duplicatePrevented: false,
     };
   });
@@ -1390,18 +1453,25 @@ export function verifyUserProductPurchaseCode(
 
 export function listCustomerPurchases(userId: number): ProductPurchaseRow[] {
   const db = getBalanceDb();
-  return db
+  const rows = db
     .prepare(
       `SELECT p.id, p.order_uid, p.user_id, p.file_id, p.file_name_snapshot,
               p.amount_deducted, p.payment_method, p.product_code, p.status,
-              p.client_request_id, p.created_at,
-              f.download_link
+              p.client_request_id, p.created_at
        FROM product_purchases p
-       LEFT JOIN files f ON f.id = p.file_id
        WHERE p.user_id = ?
        ORDER BY p.id DESC`
     )
     .all(userId) as ProductPurchaseRow[];
+
+  return rows.map((row) => {
+    const adminCode = getProductAdminAccessCode(db, row.file_id);
+    return {
+      ...row,
+      product_code: adminCode || row.product_code,
+      download_link: undefined,
+    };
+  });
 }
 
 export function listCustomerTransactions(userId: number): BalanceTransactionRow[] {

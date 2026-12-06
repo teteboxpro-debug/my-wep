@@ -1,8 +1,9 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 
-export type ContactType = 'telegram' | 'whatsapp';
+export type ContactType = 'telegram' | 'whatsapp' | 'email';
 
 export const STORAGE_DIR = path.resolve(
   process.cwd(),
@@ -13,8 +14,8 @@ export function normalizeContact(
   type: string,
   rawValue: string
 ): { ok: true; type: ContactType; value: string } | { ok: false; error: string } {
-  if (type !== 'telegram' && type !== 'whatsapp') {
-    return { ok: false, error: 'Contact type must be telegram or whatsapp.' };
+  if (type !== 'telegram' && type !== 'whatsapp' && type !== 'email') {
+    return { ok: false, error: 'Contact type must be telegram, whatsapp, or email.' };
   }
   const trimmed = (rawValue || '').trim();
   if (!trimmed) {
@@ -36,6 +37,29 @@ export function normalizeContact(
       };
     }
     return { ok: true, type: 'telegram', value: `@${cleaned}` };
+  }
+
+  if (type === 'email') {
+    const cleaned = trimmed.toLowerCase();
+    const atIdx = cleaned.indexOf('@');
+    const localPart = atIdx > 0 ? cleaned.slice(0, atIdx) : '';
+    const domainPart = atIdx > 0 ? cleaned.slice(atIdx + 1) : '';
+    if (
+      cleaned.length > 254 ||
+      localPart.length === 0 ||
+      localPart.length > 64 ||
+      domainPart.length < 3 ||
+      cleaned.includes('..') ||
+      !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(
+        cleaned
+      )
+    ) {
+      return {
+        ok: false,
+        error: 'Enter a valid email address (e.g. name@example.com).',
+      };
+    }
+    return { ok: true, type: 'email', value: cleaned };
   }
 
   // WhatsApp normalization: strip formatting, convert leading 00 to +, enforce E.164-like digits
@@ -111,6 +135,7 @@ export type LoginIdentifier =
   | { method: 'user_id'; value: string }
   | { method: 'whatsapp'; value: string }
   | { method: 'telegram'; value: string }
+  | { method: 'email'; value: string }
   | { method: 'legacy_code'; value: string };
 
 export function parseLoginIdentifier(rawInput: string): LoginIdentifier | null {
@@ -125,6 +150,14 @@ export function parseLoginIdentifier(rawInput: string): LoginIdentifier | null {
   // 2. Legacy VIP-XXXX-XXXX access code (backward compatibility)
   if (/^VIP-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(trimmed)) {
     return { method: 'legacy_code', value: trimmed.toUpperCase() };
+  }
+
+  // 2b. Email address (contains @ not at the start, e.g. user@example.com)
+  if (trimmed.includes('@') && !trimmed.startsWith('@')) {
+    const emailRes = normalizeContact('email', trimmed);
+    if (emailRes.ok) {
+      return { method: 'email', value: emailRes.value };
+    }
   }
 
   // 3. International WhatsApp phone number (starts with +, 00, or digits with separators >= 8 digits)
@@ -380,3 +413,94 @@ export function resolveSafeStoragePath(filename: string): string | null {
   }
   return resolved;
 }
+
+// ============================================================
+// SERVER-SIDE SECRET ENCRYPTION (AES-256-GCM, RESTART-SAFE)
+// ============================================================
+
+let cachedEncKey: Buffer | null = null;
+
+function getServerEncryptionKey(): Buffer {
+  if (cachedEncKey) return cachedEncKey;
+
+  const envKey = (process.env.APP_ENCRYPTION_KEY || '').trim();
+  if (envKey) {
+    cachedEncKey = crypto.createHash('sha256').update(envKey, 'utf8').digest();
+    return cachedEncKey;
+  }
+
+  const dbPath = path.resolve(
+    process.cwd(),
+    process.env.DATABASE_PATH || './data/etebox.db'
+  );
+  const keyFilePath = path.join(path.dirname(dbPath), '.etebox_secret.key');
+  fs.mkdirSync(path.dirname(keyFilePath), { recursive: true });
+
+  if (fs.existsSync(keyFilePath)) {
+    const rawHex = fs.readFileSync(keyFilePath, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/i.test(rawHex)) {
+      cachedEncKey = Buffer.from(rawHex, 'hex');
+      return cachedEncKey;
+    }
+  }
+
+  const generated = crypto.randomBytes(32);
+  fs.writeFileSync(keyFilePath, generated.toString('hex'), { mode: 0o600 });
+  cachedEncKey = generated;
+  return cachedEncKey;
+}
+
+export function encryptSecret(plaintext: string): string {
+  const key = getServerEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptSecret(payload: string | null | undefined): string | null {
+  if (!payload || typeof payload !== 'string') return null;
+  const parts = payload.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const key = getServerEncryptionKey();
+    const iv = Buffer.from(parts[1], 'hex');
+    const tag = Buffer.from(parts[2], 'hex');
+    const ciphertext = Buffer.from(parts[3], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function maskSecretHint(secret: string): string {
+  const trimmed = (secret || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) {
+    return `${trimmed.slice(0, 2)}••••`;
+  }
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+/**
+ * Validates the existing product download_link field, accepting BOTH:
+ * - Format 1: Short bot-independent delivery reference (e.g. LTEwMDQzMjEyMjUxNzM6NzI)
+ * - Format 2: Existing full http:// or https:// URL (e.g. https://t.me/OldBot/LTEwMDQzMjEyMjUxNzM6NzI)
+ */
+export function validateDownloadLinkOrRef(rawValue: string): string | null {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed || trimmed.length > 500) return null;
+
+  // Format 1: Short delivery reference token (URL-safe base64 / alphanumeric + _ -)
+  if (/^[A-Za-z0-9_-]{4,128}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Format 2: Standard http/https URL
+  return validateSafeUrl(trimmed, false);
+}
+

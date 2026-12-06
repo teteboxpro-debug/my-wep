@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "bot": "tsx bot/deliveryBot.ts",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
