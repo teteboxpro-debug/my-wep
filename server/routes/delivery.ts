@@ -10,7 +10,9 @@ import {
   saveDeliveryBotToken,
   updateDeliveryBotStatus,
 } from '../deliveryDb.ts';
+import { getDb } from '../db.ts';
 import { requireAdmin } from '../middleware.ts';
+import { logAdminAudit, verifyAdminReauthOrRespond } from '../securityDb.ts';
 
 const router = express.Router();
 router.use(requireAdmin);
@@ -120,6 +122,8 @@ router.post('/check', async (_req, res) => {
 // PUT /api/admin/delivery-bot/settings — Save or replace ONLY the Delivery Bot Token
 async function handleSaveBotToken(req: express.Request, res: express.Response): Promise<void> {
   try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+
     const rawToken = typeof req.body?.botToken === 'string' ? req.body.botToken.trim() : '';
     if (!rawToken) {
       res.status(400).json({ error: 'DELIVERY BOT TOKEN is required.' });
@@ -169,6 +173,16 @@ async function handleSaveBotToken(req: express.Request, res: express.Response): 
 
     // 4. Report any storage channel/group permission gaps on existing references instead of failing silently
     const accessWarnings = await checkExistingStorageAccess(client, me.result.id);
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'DELIVERY_BOT_TOKEN_UPDATED',
+      targetType: 'delivery_bot',
+      targetId: `@${verifiedUsername}`,
+      details: 'Delivery Bot token verified, encrypted, and applied cleanly.',
+      req,
+    });
 
     res.json({
       ok: true,

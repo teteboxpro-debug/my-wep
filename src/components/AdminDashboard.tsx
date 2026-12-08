@@ -16,10 +16,12 @@ import {
   ImagePlus,
   KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Package,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   ShieldAlert,
@@ -117,6 +119,7 @@ export function AdminDashboard({
     telegram_link: '',
     whatsapp_link: '',
     support_link: '',
+    vip_support_contact_url: '',
     payment_url: '',
     instagram_link: '',
     twitter_link: '',
@@ -133,12 +136,60 @@ export function AdminDashboard({
   const [userSearch, setUserSearch] = useState('');
   const [copiedCodeUserId, setCopiedCodeUserId] = useState<number | null>(null);
 
-  // Admin Account Settings form state
+  // Admin Account Settings & Security state
   const [adminCurrentPwd, setAdminCurrentPwd] = useState('');
   const [adminNewUsername, setAdminNewUsername] = useState(admin.username);
   const [adminNewPwd, setAdminNewPwd] = useState('');
   const [adminConfirmPwd, setAdminConfirmPwd] = useState('');
+  const [adminAccountTotp, setAdminAccountTotp] = useState('');
   const [showAdminPwds, setShowAdminPwds] = useState(false);
+
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(Boolean(admin.totpEnabled));
+  const [recoveryCodesRemaining, setRecoveryCodesRemaining] = useState(
+    admin.recoveryCodesRemaining ?? 0
+  );
+  const [twoFactorSetup, setTwoFactorSetup] = useState<{
+    secret: string;
+    otpauthUri: string;
+    setupToken: string;
+  } | null>(null);
+  const [enable2faPwd, setEnable2faPwd] = useState('');
+  const [enable2faCode, setEnable2faCode] = useState('');
+  const [generatedRecoveryCodes, setGeneratedRecoveryCodes] = useState<string[] | null>(null);
+  const [disable2faPwd, setDisable2faPwd] = useState('');
+  const [disable2faCode, setDisable2faCode] = useState('');
+  const [copied2faKey, setCopied2faKey] = useState(false);
+
+  const [reauthPwd, setReauthPwd] = useState('');
+  const [reauthTotp, setReauthTotp] = useState('');
+  const [reauthConfirmedAt, setReauthConfirmedAt] = useState<string | null>(null);
+
+  const [securityLogsLoading, setSecurityLogsLoading] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<
+    {
+      id: number;
+      admin_username: string | null;
+      action: string;
+      target_type: string | null;
+      target_id: string | null;
+      details: string | null;
+      ip_address: string | null;
+      created_at: string;
+    }[]
+  >([]);
+  const [securityEvents, setSecurityEvents] = useState<
+    {
+      id: number;
+      severity: string;
+      event_type: string;
+      actor_type: string | null;
+      actor_identifier: string | null;
+      ip_address: string | null;
+      path: string | null;
+      details: string | null;
+      created_at: string;
+    }[]
+  >([]);
 
   // Modals
   const [detailUser, setDetailUser] = useState<AdminManagedUser | null>(null);
@@ -233,6 +284,7 @@ export function AdminDashboard({
         telegram_link: sg.settings.telegram_link || '',
         whatsapp_link: sg.settings.whatsapp_link || '',
         support_link: sg.settings.support_link || '',
+        vip_support_contact_url: sg.settings.vip_support_contact_url || '',
         payment_url: sg.settings.payment_url || '',
         instagram_link: sg.settings.instagram_link || '',
         twitter_link: sg.settings.twitter_link || '',
@@ -256,9 +308,58 @@ export function AdminDashboard({
     }
   }, [selectedSampleCategoryId, selectedSampleFileId]);
 
+  const loadAdminSecurityState = useCallback(async () => {
+    setSecurityLogsLoading(true);
+    try {
+      const [statusRes, logsRes] = await Promise.all([
+        apiRequest<{ ok: boolean; totpEnabled: boolean; recoveryCodesRemaining: number }>(
+          '/api/admin/2fa/status'
+        ),
+        apiRequest<{
+          ok: boolean;
+          auditLogs: {
+            id: number;
+            admin_username: string | null;
+            action: string;
+            target_type: string | null;
+            target_id: string | null;
+            details: string | null;
+            ip_address: string | null;
+            created_at: string;
+          }[];
+          securityEvents: {
+            id: number;
+            severity: string;
+            event_type: string;
+            actor_type: string | null;
+            actor_identifier: string | null;
+            ip_address: string | null;
+            path: string | null;
+            details: string | null;
+            created_at: string;
+          }[];
+        }>('/api/admin/security-logs'),
+      ]);
+      setTwoFactorEnabled(Boolean(statusRes.totpEnabled));
+      setRecoveryCodesRemaining(statusRes.recoveryCodesRemaining || 0);
+      setAuditLogs(logsRes.auditLogs || []);
+      setSecurityEvents(logsRes.securityEvents || []);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to load security status.');
+    } finally {
+      setSecurityLogsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (section === 'admin-account') {
+      void loadAdminSecurityState();
+    }
+  }, [section, loadAdminSecurityState]);
 
   // ---------- Handlers ----------
 
@@ -460,15 +561,134 @@ export function AdminDashboard({
           currentPassword: adminCurrentPwd,
           newUsername: adminNewUsername.trim(),
           newPassword: adminNewPwd || undefined,
+          totpCode: adminAccountTotp.trim() || undefined,
         },
       });
       onAdminUpdated(res.admin);
       setAdminCurrentPwd('');
       setAdminNewPwd('');
       setAdminConfirmPwd('');
+      setAdminAccountTotp('');
       notify('ok', 'Administrator credentials updated securely.');
+      await loadAdminSecurityState();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to update credentials.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStart2faSetup() {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        secret: string;
+        otpauthUri: string;
+        setupToken: string;
+      }>('/api/admin/2fa/setup', { method: 'POST' });
+      setTwoFactorSetup({
+        secret: res.secret,
+        otpauthUri: res.otpauthUri,
+        setupToken: res.setupToken,
+      });
+      setGeneratedRecoveryCodes(null);
+      setEnable2faCode('');
+      setEnable2faPwd('');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to initialize 2FA setup.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleEnable2fa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!twoFactorSetup) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        totpEnabled: boolean;
+        recoveryCodes: string[];
+      }>('/api/admin/2fa/enable', {
+        method: 'POST',
+        body: {
+          currentPassword: enable2faPwd,
+          setupToken: twoFactorSetup.setupToken,
+          code: enable2faCode.trim(),
+        },
+      });
+      setTwoFactorEnabled(true);
+      setRecoveryCodesRemaining(res.recoveryCodes.length);
+      setGeneratedRecoveryCodes(res.recoveryCodes);
+      setTwoFactorSetup(null);
+      setEnable2faPwd('');
+      setEnable2faCode('');
+      onAdminUpdated({
+        ...admin,
+        totpEnabled: true,
+        recoveryCodesRemaining: res.recoveryCodes.length,
+      });
+      notify('ok', 'Two-factor authentication (TOTP) enabled. Save your recovery codes safely!');
+      await loadAdminSecurityState();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to enable 2FA.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDisable2fa(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest<{ ok: boolean; totpEnabled: boolean }>('/api/admin/2fa/disable', {
+        method: 'POST',
+        body: {
+          currentPassword: disable2faPwd,
+          code: disable2faCode.trim(),
+        },
+      });
+      setTwoFactorEnabled(false);
+      setRecoveryCodesRemaining(0);
+      setGeneratedRecoveryCodes(null);
+      setDisable2faPwd('');
+      setDisable2faCode('');
+      onAdminUpdated({
+        ...admin,
+        totpEnabled: false,
+        recoveryCodesRemaining: 0,
+      });
+      notify('ok', 'Two-factor authentication disabled.');
+      await loadAdminSecurityState();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to disable 2FA.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifyReauth(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; reauthenticatedAt: string }>(
+        '/api/admin/verify-reauth',
+        {
+          method: 'POST',
+          body: {
+            currentPassword: reauthPwd,
+            totpCode: reauthTotp.trim() || undefined,
+          },
+        }
+      );
+      setReauthConfirmedAt(res.reauthenticatedAt);
+      setReauthPwd('');
+      setReauthTotp('');
+      notify('ok', 'Session unlocked for sensitive operations for 15 minutes.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Session verification failed.');
     } finally {
       setBusy(false);
     }
@@ -796,6 +1016,7 @@ export function AdminDashboard({
         telegram_link: res.settings.telegram_link || '',
         whatsapp_link: res.settings.whatsapp_link || '',
         support_link: res.settings.support_link || '',
+        vip_support_contact_url: res.settings.vip_support_contact_url || '',
         payment_url: res.settings.payment_url || '',
         instagram_link: res.settings.instagram_link || '',
         twitter_link: res.settings.twitter_link || '',
@@ -854,7 +1075,17 @@ export function AdminDashboard({
       icon: Bell,
       count: stats?.unreadNotifications || 0,
     },
-    { id: 'users', label: t.usersManagement, icon: Users, count: newUsersCount },
+    {
+      id: 'users',
+      label:
+        lang === 'ar'
+          ? 'مستخدمو VIP (VIP USERS)'
+          : lang === 'ru'
+          ? 'VIP ПОЛЬЗОВАТЕЛИ'
+          : 'VIP USERS',
+      icon: Users,
+      count: newUsersCount,
+    },
     {
       id: 'login-attempts',
       label:
@@ -873,9 +1104,9 @@ export function AdminDashboard({
     { id: 'topup-requests', label: 'MANUAL TOP-UP REQUEST MANAGEMENT', icon: Coins },
     { id: 'balance-history', label: 'BALANCE TRANSACTION HISTORY', icon: History },
     { id: 'delivery-bot', label: 'DELIVERY BOT SETTINGS', icon: Bot },
-    { id: 'get-free', label: 'GET FREE MANAGEMENT', icon: Sparkles },
+    { id: 'get-free', label: 'FREE STORE & CLOUD SETTINGS', icon: Sparkles },
     { id: 'app-downloads', label: 'App Download Links', icon: Smartphone },
-    { id: 'settings', label: t.settings, icon: Settings },
+    { id: 'settings', label: 'VIP STORE & GENERAL SETTINGS', icon: Settings },
     {
       id: 'admin-account',
       label:
@@ -1118,9 +1349,18 @@ export function AdminDashboard({
           {section === 'users' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                  {t.usersManagement}
-                </h1>
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
+                    {lang === 'ar'
+                      ? 'إدارة مستخدمي VIP (VIP USERS)'
+                      : lang === 'ru'
+                      ? 'Управление VIP-пользователями'
+                      : 'VIP USERS MANAGEMENT'}
+                  </h1>
+                  <p className="text-xs text-[#9A7B2C] mt-0.5">
+                    VIP Store accounts only (separate from FREE STORE USERS).
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowAddUser(true)}
@@ -2639,13 +2879,41 @@ export function AdminDashboard({
           {section === 'settings' && (
             <div className="space-y-6 max-w-2xl">
               <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                {t.settings}
+                VIP STORE &amp; GENERAL SETTINGS
               </h1>
 
               <form
                 onSubmit={handleSaveSettings}
-                className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+                className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5"
               >
+                <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
+                    VIP STORE SETTINGS
+                  </div>
+                  <label
+                    htmlFor="admin-vip-support-url"
+                    className="block text-xs font-semibold text-[#7A5B11]"
+                  >
+                    VIP Support Contact URL (for REQUEST ACCESS CODE after registration)
+                  </label>
+                  <input
+                    id="admin-vip-support-url"
+                    type="url"
+                    value={settingsForm.vip_support_contact_url || ''}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        vip_support_contact_url: e.target.value,
+                      }))
+                    }
+                    placeholder="https://t.me/your_vip_support or https://wa.me/15551234567"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                  <p className="text-[11px] text-[#9A7B2C]">
+                    Newly registered VIP users see a REQUEST ACCESS CODE button on their activation screen that opens this link with their 7-digit User ID prefilled. Falls back to the Store Support Link below if left empty.
+                  </p>
+                </div>
+
                 {(
                   [
                     ['payment_url', 'Payment URL (External Store Payment Link)', 'https://t.me/...'],
@@ -2704,108 +2972,466 @@ export function AdminDashboard({
 
           {/* ================= ADMIN ACCOUNT SETTINGS ================= */}
           {section === 'admin-account' && (
-            <div className="space-y-6 max-w-xl">
+            <div className="space-y-6 max-w-4xl">
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                  ADMIN ACCOUNT SETTINGS
+                  ADMIN ACCOUNT SETTINGS & SECURITY
                 </h1>
                 <p className="mt-1 text-xs text-[#9A7B2C]">
-                  Update your administrator username or password securely. Your current password is required to save changes.
+                  Manage administrator credentials, Two-Factor Authentication (TOTP), sensitive-action session verification, and recent security audit logs.
                 </p>
               </div>
 
-              <form
-                onSubmit={handleSaveAdminAccount}
-                className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
-              >
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.currentPassword} (Required)
-                  </label>
-                  <div className="relative">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <form
+                  onSubmit={handleSaveAdminAccount}
+                  className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+                >
+                  <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-3">
+                    <UserCog className="w-4 h-4 text-[#C69316]" />
+                    <h2 className="text-sm font-bold text-[#7A5B11]">Administrator Credentials</h2>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                      {t.currentPassword} (Required)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAdminPwds ? 'text' : 'password'}
+                        required
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        value={adminCurrentPwd}
+                        onChange={(e) => setAdminCurrentPwd(e.target.value)}
+                        placeholder="Enter current admin password"
+                        className="w-full ps-3.5 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPwds((v) => !v)}
+                        aria-label={showAdminPwds ? 'Hide passwords' : 'Show passwords'}
+                        className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
+                      >
+                        {showAdminPwds ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                      Admin Username (English letters, case-insensitive)
+                    </label>
                     <input
-                      type={showAdminPwds ? 'text' : 'password'}
+                      type="text"
                       required
                       autoCapitalize="none"
                       autoCorrect="off"
-                      value={adminCurrentPwd}
-                      onChange={(e) => setAdminCurrentPwd(e.target.value)}
-                      placeholder="Enter current admin password"
-                      className="w-full ps-3.5 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      spellCheck={false}
+                      value={adminNewUsername}
+                      onChange={(e) => setAdminNewUsername(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPwds((v) => !v)}
-                      aria-label={showAdminPwds ? 'Hide passwords' : 'Show passwords'}
-                      className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
-                    >
-                      {showAdminPwds ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                      {t.newPassword} (Optional — leave blank to keep current)
+                    </label>
+                    <input
+                      type={showAdminPwds ? 'text' : 'password'}
+                      minLength={6}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={adminNewPwd}
+                      onChange={(e) => setAdminNewPwd(e.target.value)}
+                      placeholder="Enter new password (case-sensitive)"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                      {t.confirmNewPassword}
+                    </label>
+                    <input
+                      type={showAdminPwds ? 'text' : 'password'}
+                      minLength={6}
+                      required={Boolean(adminNewPwd)}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={adminConfirmPwd}
+                      onChange={(e) => setAdminConfirmPwd(e.target.value)}
+                      placeholder="Confirm new password"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                  </div>
+
+                  {twoFactorEnabled && Boolean(adminNewPwd) && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                        2FA Code (Required to change password)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        autoComplete="one-time-code"
+                        value={adminAccountTotp}
+                        onChange={(e) => setAdminAccountTotp(e.target.value)}
+                        placeholder="6-digit authenticator code"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{t.saveChanges}</span>
+                  </button>
+                </form>
+
+                {/* Two-Factor Authentication + Session Re-auth */}
+                <div className="space-y-6">
+                  <div className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-2 border-b border-[#EFE7D4] pb-3">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-[#C69316]" />
+                        <h2 className="text-sm font-bold text-[#7A5B11]">
+                          Two-Factor Authentication (TOTP)
+                        </h2>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                          twoFactorEnabled
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {twoFactorEnabled ? 'ENABLED' : 'NOT ENABLED'}
+                      </span>
+                    </div>
+
+                    {!twoFactorEnabled && !twoFactorSetup && (
+                      <div className="space-y-3">
+                        <p className="text-xs text-[#9A7B2C]">
+                          Protect your administrator dashboard with an authenticator app (Google Authenticator, 1Password, or Authy). One-time recovery codes are issued when enabled.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleStart2faSetup}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Set Up 2FA Authenticator</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {!twoFactorEnabled && twoFactorSetup && (
+                      <form onSubmit={handleEnable2fa} className="space-y-3">
+                        <div className="p-3 rounded-lg bg-[#FCFBF7] border border-[#E8DFC8] space-y-2">
+                          <p className="text-[11px] font-bold text-[#7A5B11]">
+                            1. Add this Setup Key to your Authenticator App
+                          </p>
+                          <div className="flex items-center justify-between gap-2 bg-white border border-[#DFD2B2] rounded px-2.5 py-1.5">
+                            <code className="text-xs font-mono-tabular font-bold text-[#5F4509] break-all">
+                              {twoFactorSetup.secret}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(twoFactorSetup.secret);
+                                } catch {
+                                  // ignore clipboard fallback failure
+                                }
+                                setCopied2faKey(true);
+                                window.setTimeout(() => setCopied2faKey(false), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#DFD2B2] text-[10px] font-semibold text-[#7A5B11] shrink-0 cursor-pointer"
+                            >
+                              {copied2faKey ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-700" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-[#9A7B2C] break-all">
+                            URI: <span className="font-mono-tabular">{twoFactorSetup.otpauthUri}</span>
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                            2. Confirm Current Admin Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={enable2faPwd}
+                            onChange={(e) => setEnable2faPwd(e.target.value)}
+                            className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                            3. Enter 6-Digit Authenticator Code
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            autoComplete="one-time-code"
+                            placeholder="123456"
+                            value={enable2faCode}
+                            onChange={(e) => setEnable2faCode(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={busy}
+                            className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Verify & Enable 2FA
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTwoFactorSetup(null)}
+                            className="px-3 py-2 rounded-lg border border-[#E8DFC8] text-[#7A5B11] text-xs font-semibold cursor-pointer"
+                          >
+                            {t.cancel}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {generatedRecoveryCodes && (
+                      <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-amber-900">
+                            Save Your One-Time Recovery Codes Now
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(
+                                  generatedRecoveryCodes.join('\n')
+                                );
+                                notify('ok', 'Recovery codes copied to clipboard.');
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-white border border-amber-300 text-[10px] font-bold text-amber-900 cursor-pointer"
+                          >
+                            Copy All
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-xs text-amber-950">
+                          {generatedRecoveryCodes.map((c) => (
+                            <div
+                              key={c}
+                              className="px-2 py-1 rounded bg-white border border-amber-200 text-center"
+                            >
+                              {c}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {twoFactorEnabled && (
+                      <form onSubmit={handleDisable2fa} className="space-y-3">
+                        <p className="text-xs text-[#9A7B2C]">
+                          2FA is active. Remaining unused recovery codes:{' '}
+                          <strong className="font-mono-tabular text-[#7A5B11]">
+                            {recoveryCodesRemaining}
+                          </strong>
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="password"
+                            required
+                            placeholder="Current password"
+                            value={disable2faPwd}
+                            onChange={(e) => setDisable2faPwd(e.target.value)}
+                            className="px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder="6-digit or recovery code"
+                            value={disable2faCode}
+                            onChange={(e) => setDisable2faCode(e.target.value)}
+                            className="px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="px-3.5 py-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                        >
+                          Disable 2FA
+                        </button>
+                      </form>
+                    )}
+                  </div>
+
+                  {/* Sensitive-Action Session Re-authentication */}
+                  <form
+                    onSubmit={handleVerifyReauth}
+                    className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-[#EFE7D4] pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-[#C69316]" />
+                        <h2 className="text-sm font-bold text-[#7A5B11]">
+                          Sensitive Action Unlock (15 min)
+                        </h2>
+                      </div>
+                      {reauthConfirmedAt && (
+                        <span className="text-[10px] font-semibold text-emerald-700">
+                          Unlocked {new Date(reauthConfirmedAt).toLocaleTimeString()}
+                        </span>
                       )}
+                    </div>
+                    <p className="text-xs text-[#9A7B2C]">
+                      Re-verify your identity to unlock Delivery Bot token updates, balance/points adjustments, and ad reward settings if your session is older than 15 minutes.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        required
+                        placeholder="Current admin password"
+                        value={reauthPwd}
+                        onChange={(e) => setReauthPwd(e.target.value)}
+                        className="px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                      />
+                      {twoFactorEnabled && (
+                        <input
+                          type="text"
+                          required
+                          placeholder="2FA code"
+                          value={reauthTotp}
+                          onChange={(e) => setReauthTotp(e.target.value)}
+                          className="px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                        />
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Verify Session Now
                     </button>
+                  </form>
+                </div>
+              </div>
+
+              {/* Security & Admin Audit Logs */}
+              <div className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#7A5B11]">
+                      Recent Administrator Audit & Security Events
+                    </h2>
+                    <p className="text-xs text-[#9A7B2C]">
+                      Tracks privileged changes, lockouts, bot token updates, and manual adjustments.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={securityLogsLoading}
+                    onClick={() => void loadAdminSecurityState()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DFD2B2] text-xs font-semibold text-[#7A5B11] hover:bg-[#FAF7F0] cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${securityLogsLoading ? 'animate-spin' : ''}`}
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="border border-[#E8DFC8] rounded-lg overflow-hidden">
+                    <div className="bg-[#FAF7F0] px-3 py-2 border-b border-[#E8DFC8] text-xs font-bold text-[#7A5B11]">
+                      Admin Audit Trail ({auditLogs.length})
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-[#EFE7D4]">
+                      {auditLogs.length === 0 ? (
+                        <p className="p-3 text-xs text-[#9A7B2C]">No audit entries recorded yet.</p>
+                      ) : (
+                        auditLogs.slice(0, 25).map((log) => (
+                          <div key={log.id} className="p-2.5 text-xs space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-tabular font-bold text-[#7A5B11]">
+                                {log.action}
+                              </span>
+                              <span className="text-[10px] text-[#A68942] font-mono-tabular">
+                                {new Date(log.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            {log.details && <p className="text-[#5F4509]">{log.details}</p>}
+                            <p className="text-[10px] text-[#9A7B2C] font-mono-tabular">
+                              {log.admin_username || 'admin'} · {log.ip_address || '—'}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border border-[#E8DFC8] rounded-lg overflow-hidden">
+                    <div className="bg-[#FAF7F0] px-3 py-2 border-b border-[#E8DFC8] text-xs font-bold text-[#7A5B11]">
+                      Security Events ({securityEvents.length})
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-[#EFE7D4]">
+                      {securityEvents.length === 0 ? (
+                        <p className="p-3 text-xs text-[#9A7B2C]">No security events recorded yet.</p>
+                      ) : (
+                        securityEvents.slice(0, 25).map((ev) => (
+                          <div key={ev.id} className="p-2.5 text-xs space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-tabular font-bold text-[#7A5B11]">
+                                [{ev.severity.toUpperCase()}] {ev.event_type}
+                              </span>
+                              <span className="text-[10px] text-[#A68942] font-mono-tabular">
+                                {new Date(ev.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            {ev.details && <p className="text-[#5F4509]">{ev.details}</p>}
+                            <p className="text-[10px] text-[#9A7B2C] font-mono-tabular">
+                              {ev.actor_identifier || ev.actor_type || 'anonymous'} ·{' '}
+                              {ev.ip_address || '—'}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    Admin Username (English letters, case-insensitive)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={adminNewUsername}
-                    onChange={(e) => setAdminNewUsername(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.newPassword} (Optional — leave blank to keep current)
-                  </label>
-                  <input
-                    type={showAdminPwds ? 'text' : 'password'}
-                    minLength={6}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    value={adminNewPwd}
-                    onChange={(e) => setAdminNewPwd(e.target.value)}
-                    placeholder="Enter new password (case-sensitive)"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.confirmNewPassword}
-                  </label>
-                  <input
-                    type={showAdminPwds ? 'text' : 'password'}
-                    minLength={6}
-                    required={Boolean(adminNewPwd)}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    value={adminConfirmPwd}
-                    onChange={(e) => setAdminConfirmPwd(e.target.value)}
-                    placeholder="Confirm new password"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{t.saveChanges}</span>
-                </button>
-              </form>
+              </div>
             </div>
           )}
           {/* ================= BALANCE & TOP-UP MANAGEMENT ================= */}

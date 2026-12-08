@@ -24,11 +24,14 @@ import {
   setProductSampleImageSlot,
 } from '../productEnhancementsDb.ts';
 import {
+  buildOtpAuthUri,
   clearSessionCookie,
   createRateLimiter,
+  generateBase32Secret,
   generateFiveCharAccessCode,
   generateRandomToken,
   generateSevenDigitUserId,
+  getClientIp,
   normalizeContact,
   resolveSafeStoragePath,
   setSessionCookie,
@@ -36,11 +39,34 @@ import {
   validateDownloadLinkOrRef,
   validateImageMagicBytes,
   validateSafeUrl,
+  verifyTotpCode,
 } from '../security.ts';
+import {
+  createAdmin2faLoginChallenge,
+  createAdmin2faSetupToken,
+  disableAdminTwoFactor,
+  enableAdminTwoFactor,
+  ensureSecurityTables,
+  getAdminSecurityInfo,
+  listAdminAuditLogs,
+  listSecurityEvents,
+  logAdminAudit,
+  logSecurityEvent,
+  markSessionReauthenticated,
+  verifyAdmin2faLoginChallenge,
+  verifyAdmin2faSetupToken,
+  verifyAdminTotpOrRecovery,
+} from '../securityDb.ts';
 
 const router = Router();
 
 const LOCKOUT_MS = 5 * 60 * 60 * 1000; // 5 hours
+const UNKNOWN_ADMIN_IP_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes per-IP protection for unknown usernames
+
+const unknownAdminIpTracker = new Map<
+  string,
+  { count: number; lockoutUntilMs: number }
+>();
 
 const adminLoginLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -59,7 +85,16 @@ const upload = multer({
 // ================= ADMIN AUTH =================
 
 router.get('/me', requireAdmin, (req, res) => {
-  res.json({ admin: req.admin });
+  const db = getDb();
+  const sec = getAdminSecurityInfo(db, req.admin!.id);
+  res.json({
+    admin: {
+      id: req.admin!.id,
+      username: req.admin!.username,
+      totpEnabled: sec.totpEnabled,
+      recoveryCodesRemaining: sec.recoveryCodesRemaining,
+    },
+  });
 });
 
 router.post('/login', adminLoginLimiter, async (req, res) => {
@@ -74,10 +109,36 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
     }
 
     const db = getDb();
-    // Check admin record case-insensitively (mobile keyboards often auto-capitalize usernames)
+    ensureSecurityTables(db);
+    const clientIp = getClientIp(req);
+    const nowMs = Date.now();
+
+    // Prune stale IP tracker buckets
+    if (unknownAdminIpTracker.size > 1000) {
+      for (const [k, v] of unknownAdminIpTracker.entries()) {
+        if (v.lockoutUntilMs > 0 && v.lockoutUntilMs <= nowMs) {
+          unknownAdminIpTracker.delete(k);
+        }
+      }
+    }
+
+    const ipState = unknownAdminIpTracker.get(clientIp);
+    if (ipState && ipState.lockoutUntilMs > nowMs) {
+      const remainingSec = Math.ceil((ipState.lockoutUntilMs - nowMs) / 1000);
+      res.status(429).json({
+        locked: true,
+        lockoutUntil: new Date(ipState.lockoutUntilMs).toISOString(),
+        remainingSec,
+        error: 'Too many failed administrator login attempts from your IP. Please wait before retrying.',
+      });
+      return;
+    }
+
+    // Check admin record case-insensitively WITHOUT locking real admins on unknown usernames
     const admin = db
       .prepare(
-        'SELECT id, username, password_hash, failed_attempts, lockout_until FROM admins WHERE LOWER(username) = LOWER(?)'
+        `SELECT id, username, password_hash, failed_attempts, lockout_until, totp_enabled
+         FROM admins WHERE LOWER(username) = LOWER(?)`
       )
       .get(username) as
       | {
@@ -86,38 +147,55 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
           password_hash: string;
           failed_attempts: number;
           lockout_until: string | null;
+          totp_enabled: number;
         }
       | undefined;
 
-    const targetAdmin =
-      admin ||
-      (db
-        .prepare(
-          'SELECT id, username, password_hash, failed_attempts, lockout_until FROM admins ORDER BY id ASC LIMIT 1'
-        )
-        .get() as
-        | {
-            id: number;
-            username: string;
-            password_hash: string;
-            failed_attempts: number;
-            lockout_until: string | null;
-          }
-        | undefined);
+    if (!admin) {
+      const nextCount = (ipState?.count || 0) + 1;
+      const shouldLockIp = nextCount >= 3;
+      const lockoutUntilMs = shouldLockIp ? nowMs + UNKNOWN_ADMIN_IP_LOCKOUT_MS : 0;
+      unknownAdminIpTracker.set(clientIp, {
+        count: shouldLockIp ? 0 : nextCount,
+        lockoutUntilMs,
+      });
 
-    if (!targetAdmin) {
-      res.status(401).json({ error: 'Invalid administrator credentials.' });
+      logSecurityEvent(db, {
+        severity: shouldLockIp ? 'high' : 'warning',
+        eventType: 'ADMIN_LOGIN_UNKNOWN_USER',
+        actorType: 'anonymous',
+        actorIdentifier: username.slice(0, 64),
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: shouldLockIp
+          ? 'IP temporarily locked after repeated unknown admin username attempts.'
+          : 'Failed admin login with unknown username.',
+      });
+
+      if (shouldLockIp) {
+        res.status(429).json({
+          locked: true,
+          lockoutUntil: new Date(lockoutUntilMs).toISOString(),
+          remainingSec: Math.ceil(UNKNOWN_ADMIN_IP_LOCKOUT_MS / 1000),
+          error: 'Too many failed administrator login attempts. Please try again later.',
+        });
+        return;
+      }
+
+      res.status(401).json({
+        locked: false,
+        error: 'Invalid administrator credentials.',
+      });
       return;
     }
 
-    const nowMs = Date.now();
-    if (targetAdmin.lockout_until) {
-      const lockMs = Date.parse(targetAdmin.lockout_until);
+    if (admin.lockout_until) {
+      const lockMs = Date.parse(admin.lockout_until);
       if (!Number.isNaN(lockMs) && lockMs > nowMs) {
         const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
         res.status(429).json({
           locked: true,
-          lockoutUntil: targetAdmin.lockout_until,
+          lockoutUntil: admin.lockout_until,
           remainingSec,
           error:
             'Administrator login is locked for 5 hours due to consecutive failed attempts.',
@@ -126,24 +204,31 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
       }
       // Lockout expired -> reset
       db.prepare('UPDATE admins SET failed_attempts = 0, lockout_until = NULL WHERE id = ?').run(
-        targetAdmin.id
+        admin.id
       );
-      targetAdmin.failed_attempts = 0;
-      targetAdmin.lockout_until = null;
+      admin.failed_attempts = 0;
+      admin.lockout_until = null;
     }
 
-    const usernameMatches = Boolean(admin);
-    const passwordMatches = usernameMatches
-      ? await bcrypt.compare(password, targetAdmin.password_hash)
-      : false;
+    const passwordMatches = await bcrypt.compare(password, admin.password_hash);
 
-    if (!usernameMatches || !passwordMatches) {
-      const nextFails = targetAdmin.failed_attempts + 1;
+    if (!passwordMatches) {
+      const nextFails = admin.failed_attempts + 1;
       if (nextFails >= 2) {
         const lockUntil = new Date(nowMs + LOCKOUT_MS).toISOString();
         db.prepare(
           'UPDATE admins SET failed_attempts = ?, lockout_until = ? WHERE id = ?'
-        ).run(nextFails, lockUntil, targetAdmin.id);
+        ).run(nextFails, lockUntil, admin.id);
+
+        logSecurityEvent(db, {
+          severity: 'high',
+          eventType: 'ADMIN_ACCOUNT_LOCKED',
+          actorType: 'admin',
+          actorIdentifier: admin.username,
+          ipAddress: clientIp,
+          path: req.originalUrl,
+          details: 'Admin account locked for 5 hours after 2 consecutive invalid password attempts.',
+        });
 
         res.status(429).json({
           locked: true,
@@ -157,8 +242,19 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
 
       db.prepare('UPDATE admins SET failed_attempts = ? WHERE id = ?').run(
         nextFails,
-        targetAdmin.id
+        admin.id
       );
+
+      logSecurityEvent(db, {
+        severity: 'warning',
+        eventType: 'ADMIN_LOGIN_FAILED',
+        actorType: 'admin',
+        actorIdentifier: admin.username,
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: 'Failed admin login password attempt (1 attempt remaining).',
+      });
+
       res.status(401).json({
         locked: false,
         attemptsRemaining: 2 - nextFails,
@@ -167,22 +263,185 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
       return;
     }
 
-    // Valid login -> reset attempts & issue session
+    unknownAdminIpTracker.delete(clientIp);
+
+    // If 2FA is enabled, require TOTP/recovery code verification before issuing session cookie
+    if (admin.totp_enabled === 1) {
+      db.prepare('UPDATE admins SET failed_attempts = 0, lockout_until = NULL WHERE id = ?').run(
+        admin.id
+      );
+      const challengeToken = createAdmin2faLoginChallenge(admin.id, admin.username);
+      logSecurityEvent(db, {
+        severity: 'info',
+        eventType: 'ADMIN_2FA_CHALLENGE',
+        actorType: 'admin',
+        actorIdentifier: admin.username,
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: 'Primary password verified; awaiting 2FA authenticator verification.',
+      });
+      res.json({
+        ok: true,
+        requires2fa: true,
+        challengeToken,
+        username: admin.username,
+      });
+      return;
+    }
+
+    // Valid login (2FA not enabled) -> reset attempts & issue session
     db.prepare('UPDATE admins SET failed_attempts = 0, lockout_until = NULL WHERE id = ?').run(
-      targetAdmin.id
+      admin.id
     );
 
-    const { token } = createSession('admin', targetAdmin.id, SESSION_TTL_MS);
+    const { token } = createSession('admin', admin.id, SESSION_TTL_MS, clientIp);
     setSessionCookie(res, req, ADMIN_COOKIE_NAME, token, SESSION_TTL_MS);
+    logAdminAudit(db, {
+      adminId: admin.id,
+      adminUsername: admin.username,
+      action: 'ADMIN_LOGIN',
+      details: 'Administrator signed in (password authentication).',
+      req,
+    });
 
     res.json({
       admin: {
-        id: targetAdmin.id,
-        username: targetAdmin.username,
+        id: admin.id,
+        username: admin.username,
+        totpEnabled: false,
       },
     });
   } catch {
     res.status(500).json({ error: 'Administrator login failed.' });
+  }
+});
+
+router.post('/login/verify-2fa', adminLoginLimiter, (req, res) => {
+  try {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+    if (!challengeToken || !code) {
+      res.status(400).json({ error: 'Verification challenge and 6-digit code are required.' });
+      return;
+    }
+
+    const challenge = verifyAdmin2faLoginChallenge(challengeToken);
+    if (!challenge) {
+      res.status(401).json({
+        challengeExpired: true,
+        error: '2FA verification challenge expired. Please sign in with your password again.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const clientIp = getClientIp(req);
+    const admin = db
+      .prepare('SELECT id, username, failed_attempts, lockout_until, totp_enabled FROM admins WHERE id = ?')
+      .get(challenge.adminId) as
+      | {
+          id: number;
+          username: string;
+          failed_attempts: number;
+          lockout_until: string | null;
+          totp_enabled: number;
+        }
+      | undefined;
+
+    if (!admin || admin.totp_enabled !== 1) {
+      res.status(401).json({ error: 'Administrator account unavailable.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (admin.lockout_until) {
+      const lockMs = Date.parse(admin.lockout_until);
+      if (!Number.isNaN(lockMs) && lockMs > nowMs) {
+        const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
+        res.status(429).json({
+          locked: true,
+          lockoutUntil: admin.lockout_until,
+          remainingSec,
+          error: 'Administrator login is locked due to failed verification attempts.',
+        });
+        return;
+      }
+    }
+
+    const check = verifyAdminTotpOrRecovery(db, admin.id, code);
+    if (!check.ok) {
+      const nextFails = admin.failed_attempts + 1;
+      if (nextFails >= 3) {
+        const lockUntil = new Date(nowMs + LOCKOUT_MS).toISOString();
+        db.prepare('UPDATE admins SET failed_attempts = ?, lockout_until = ? WHERE id = ?').run(
+          nextFails,
+          lockUntil,
+          admin.id
+        );
+        logSecurityEvent(db, {
+          severity: 'high',
+          eventType: 'ADMIN_2FA_LOCKED',
+          actorType: 'admin',
+          actorIdentifier: admin.username,
+          ipAddress: clientIp,
+          path: req.originalUrl,
+          details: 'Admin locked for 5 hours after repeated invalid 2FA codes.',
+        });
+        res.status(429).json({
+          locked: true,
+          lockoutUntil: lockUntil,
+          remainingSec: Math.ceil(LOCKOUT_MS / 1000),
+          error: 'Too many invalid 2FA codes. Administrator login locked for 5 hours.',
+        });
+        return;
+      }
+
+      db.prepare('UPDATE admins SET failed_attempts = ? WHERE id = ?').run(nextFails, admin.id);
+      logSecurityEvent(db, {
+        severity: 'warning',
+        eventType: 'ADMIN_2FA_FAILED',
+        actorType: 'admin',
+        actorIdentifier: admin.username,
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: 'Invalid 2FA verification code entered.',
+      });
+      res.status(401).json({
+        error: `Invalid authenticator or recovery code. ${Math.max(1, 3 - nextFails)} attempts remaining.`,
+      });
+      return;
+    }
+
+    db.prepare('UPDATE admins SET failed_attempts = 0, lockout_until = NULL WHERE id = ?').run(
+      admin.id
+    );
+
+    const { token } = createSession('admin', admin.id, SESSION_TTL_MS, clientIp);
+    setSessionCookie(res, req, ADMIN_COOKIE_NAME, token, SESSION_TTL_MS);
+
+    logAdminAudit(db, {
+      adminId: admin.id,
+      adminUsername: admin.username,
+      action: check.usedRecovery ? 'ADMIN_LOGIN_RECOVERY_2FA' : 'ADMIN_LOGIN_2FA',
+      details: check.usedRecovery
+        ? 'Administrator signed in using a one-time 2FA recovery code.'
+        : 'Administrator signed in with TOTP 2FA.',
+      req,
+    });
+
+    res.json({
+      ok: true,
+      usedRecovery: check.usedRecovery,
+      admin: {
+        id: admin.id,
+        username: admin.username,
+        totpEnabled: true,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: '2FA verification failed.' });
   }
 });
 
@@ -196,19 +455,110 @@ router.post('/logout', (req, res) => {
 // ================= PROTECTED ADMIN ROUTES =================
 router.use(requireAdmin);
 
-// ================= ADMIN ACCOUNT SETTINGS =================
+// ================= ADMIN ACCOUNT, 2FA, RE-AUTH & AUDIT LOGS =================
 
-router.put('/account', async (req, res) => {
+router.post('/verify-reauth', async (req, res) => {
+  try {
+    const password =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const totpCode = typeof req.body?.totpCode === 'string' ? req.body.totpCode : '';
+    if (!password) {
+      res.status(400).json({ error: 'Current administrator password is required.' });
+      return;
+    }
+
+    const db = getDb();
+    const adminRow = db
+      .prepare('SELECT id, username, password_hash, totp_enabled FROM admins WHERE id = ?')
+      .get(req.admin!.id) as
+      | { id: number; username: string; password_hash: string; totp_enabled: number }
+      | undefined;
+
+    if (!adminRow) {
+      res.status(404).json({ error: 'Administrator account not found.' });
+      return;
+    }
+
+    const validPwd = await bcrypt.compare(password, adminRow.password_hash);
+    if (!validPwd) {
+      logSecurityEvent(db, {
+        severity: 'warning',
+        eventType: 'ADMIN_REAUTH_FAILED',
+        actorType: 'admin',
+        actorIdentifier: adminRow.username,
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: 'Incorrect password supplied during session re-authentication.',
+      });
+      res.status(403).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    if (adminRow.totp_enabled === 1) {
+      const check = verifyAdminTotpOrRecovery(db, adminRow.id, totpCode);
+      if (!check.ok) {
+        res.status(403).json({
+          totpRequired: true,
+          error: 'Valid 6-digit 2FA authenticator code is required.',
+        });
+        return;
+      }
+    }
+
+    if (req.admin?.session_token_hash) {
+      markSessionReauthenticated(db, req.admin.session_token_hash);
+    }
+
+    res.json({ ok: true, reauthenticatedAt: new Date().toISOString() });
+  } catch {
+    res.status(500).json({ error: 'Unable to verify administrator identity.' });
+  }
+});
+
+router.get('/2fa/status', (req, res) => {
+  const db = getDb();
+  const sec = getAdminSecurityInfo(db, req.admin!.id);
+  res.json({ ok: true, ...sec });
+});
+
+router.post('/2fa/setup', (req, res) => {
+  const db = getDb();
+  const admin = db
+    .prepare('SELECT id, username, totp_enabled FROM admins WHERE id = ?')
+    .get(req.admin!.id) as { id: number; username: string; totp_enabled: number } | undefined;
+
+  if (!admin) {
+    res.status(404).json({ error: 'Administrator account not found.' });
+    return;
+  }
+
+  const secret = generateBase32Secret(20);
+  const setupToken = createAdmin2faSetupToken(admin.id, secret);
+  const otpauthUri = buildOtpAuthUri({
+    issuer: 'ETEBOX VIP',
+    accountName: admin.username,
+    secret,
+  });
+
+  res.json({
+    ok: true,
+    secret,
+    otpauthUri,
+    setupToken,
+  });
+});
+
+router.post('/2fa/enable', async (req, res) => {
   try {
     const currentPassword =
       typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newUsernameRaw =
-      typeof req.body?.newUsername === 'string' ? req.body.newUsername.trim() : '';
-    const newPassword =
-      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const setupToken = typeof req.body?.setupToken === 'string' ? req.body.setupToken : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
 
-    if (!currentPassword) {
-      res.status(400).json({ error: 'Current password is required before changing credentials.' });
+    if (!currentPassword || !setupToken || !code) {
+      res.status(400).json({
+        error: 'Current password, setup token, and 6-digit authenticator code are required.',
+      });
       return;
     }
 
@@ -224,11 +574,161 @@ router.put('/account', async (req, res) => {
       return;
     }
 
+    const validCurrent = await bcrypt.compare(currentPassword, adminRow.password_hash);
+    if (!validCurrent) {
+      res.status(403).json({ error: 'Current administrator password is incorrect.' });
+      return;
+    }
+
+    const secret = verifyAdmin2faSetupToken(setupToken, adminRow.id);
+    if (!secret) {
+      res.status(400).json({ error: '2FA setup session expired. Please generate a new setup key.' });
+      return;
+    }
+
+    if (!verifyTotpCode(secret, code, 1)) {
+      res.status(400).json({
+        error: 'Invalid 6-digit verification code. Check your authenticator app clock and try again.',
+      });
+      return;
+    }
+
+    const recoveryCodes = enableAdminTwoFactor(db, adminRow.id, secret);
+    if (req.admin?.session_token_hash) {
+      markSessionReauthenticated(db, req.admin.session_token_hash);
+    }
+
+    logAdminAudit(db, {
+      adminId: adminRow.id,
+      adminUsername: adminRow.username,
+      action: 'ADMIN_2FA_ENABLED',
+      details: 'Two-factor authentication (TOTP) enabled for administrator account.',
+      req,
+    });
+
+    res.json({
+      ok: true,
+      totpEnabled: true,
+      recoveryCodes,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to enable two-factor authentication.' });
+  }
+});
+
+router.post('/2fa/disable', async (req, res) => {
+  try {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+    if (!currentPassword || !code) {
+      res.status(400).json({
+        error: 'Current password and a valid 2FA or recovery code are required to disable 2FA.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const adminRow = db
+      .prepare('SELECT id, username, password_hash, totp_enabled FROM admins WHERE id = ?')
+      .get(req.admin!.id) as
+      | { id: number; username: string; password_hash: string; totp_enabled: number }
+      | undefined;
+
+    if (!adminRow) {
+      res.status(404).json({ error: 'Administrator account not found.' });
+      return;
+    }
+
+    const validCurrent = await bcrypt.compare(currentPassword, adminRow.password_hash);
+    if (!validCurrent) {
+      res.status(403).json({ error: 'Current administrator password is incorrect.' });
+      return;
+    }
+
+    if (adminRow.totp_enabled === 1) {
+      const check = verifyAdminTotpOrRecovery(db, adminRow.id, code);
+      if (!check.ok) {
+        res.status(403).json({ error: 'Invalid 2FA or recovery code.' });
+        return;
+      }
+    }
+
+    disableAdminTwoFactor(db, adminRow.id);
+    logAdminAudit(db, {
+      adminId: adminRow.id,
+      adminUsername: adminRow.username,
+      action: 'ADMIN_2FA_DISABLED',
+      details: 'Two-factor authentication disabled for administrator account.',
+      req,
+    });
+
+    res.json({ ok: true, totpEnabled: false });
+  } catch {
+    res.status(500).json({ error: 'Failed to disable two-factor authentication.' });
+  }
+});
+
+router.get('/security-logs', (_req, res) => {
+  const db = getDb();
+  const auditLogs = listAdminAuditLogs(db, 100);
+  const securityEvents = listSecurityEvents(db, 100);
+  res.json({ ok: true, auditLogs, securityEvents });
+});
+
+router.put('/account', async (req, res) => {
+  try {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newUsernameRaw =
+      typeof req.body?.newUsername === 'string' ? req.body.newUsername.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const totpCode = typeof req.body?.totpCode === 'string' ? req.body.totpCode.trim() : '';
+
+    if (!currentPassword) {
+      res.status(400).json({ error: 'Current password is required before changing credentials.' });
+      return;
+    }
+
+    const db = getDb();
+    const adminRow = db
+      .prepare('SELECT id, username, password_hash, totp_enabled FROM admins WHERE id = ?')
+      .get(req.admin!.id) as
+      | { id: number; username: string; password_hash: string; totp_enabled: number }
+      | undefined;
+
+    if (!adminRow) {
+      res.status(404).json({ error: 'Administrator account not found.' });
+      return;
+    }
+
     // Verify current password (case-sensitive bcrypt compare)
     const validCurrent = await bcrypt.compare(currentPassword, adminRow.password_hash);
     if (!validCurrent) {
+      logSecurityEvent(db, {
+        severity: 'warning',
+        eventType: 'ADMIN_ACCOUNT_CHANGE_FAILED',
+        actorType: 'admin',
+        actorIdentifier: adminRow.username,
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: 'Incorrect current password when attempting to change admin credentials.',
+      });
       res.status(403).json({ error: 'Current password is incorrect.' });
       return;
+    }
+
+    if (adminRow.totp_enabled === 1 && newPassword) {
+      const check = verifyAdminTotpOrRecovery(db, adminRow.id, totpCode);
+      if (!check.ok) {
+        res.status(403).json({
+          totpRequired: true,
+          error: 'A valid 6-digit 2FA authenticator code is required to change password.',
+        });
+        return;
+      }
     }
 
     const finalUsername = newUsernameRaw || adminRow.username;
@@ -264,11 +764,30 @@ router.put('/account', async (req, res) => {
       'UPDATE admins SET username = ?, password_hash = ?, failed_attempts = 0, lockout_until = NULL WHERE id = ?'
     ).run(finalUsername, finalPasswordHash, adminRow.id);
 
+    if (newPassword) {
+      revokeAllSubjectSessions('admin', adminRow.id);
+      const { token } = createSession('admin', adminRow.id, SESSION_TTL_MS, getClientIp(req));
+      setSessionCookie(res, req, ADMIN_COOKIE_NAME, token, SESSION_TTL_MS);
+    } else if (req.admin?.session_token_hash) {
+      markSessionReauthenticated(db, req.admin.session_token_hash);
+    }
+
+    logAdminAudit(db, {
+      adminId: adminRow.id,
+      adminUsername: finalUsername,
+      action: 'ADMIN_CREDENTIALS_UPDATED',
+      details: newPassword
+        ? 'Administrator username/password updated and prior sessions rotated.'
+        : 'Administrator username updated.',
+      req,
+    });
+
     res.json({
       ok: true,
       admin: {
         id: adminRow.id,
         username: finalUsername,
+        totpEnabled: adminRow.totp_enabled === 1,
       },
     });
   } catch {
@@ -842,7 +1361,7 @@ router.post('/categories', async (req, res) => {
       return;
     }
 
-    const samplePasswordHash = await bcrypt.hash(samplePassword, 10);
+    const samplePasswordHash = await bcrypt.hash(samplePassword, 12);
     const db = getDb();
     const inserted = db
       .prepare(
@@ -889,7 +1408,7 @@ router.put('/categories/:id', async (req, res) => {
       typeof req.body?.samplePassword === 'string' ? req.body.samplePassword.trim() : '';
 
     if (samplePassword) {
-      const sampleHash = await bcrypt.hash(samplePassword, 10);
+      const sampleHash = await bcrypt.hash(samplePassword, 12);
       db.prepare(
         `UPDATE categories
          SET name = ?, sample_password_hash = ?, sample_password_display = ?, sort_order = ?
@@ -1048,7 +1567,7 @@ router.post('/files', async (req, res) => {
       return;
     }
 
-    const downloadCodeHash = await bcrypt.hash(downloadCode, 10);
+    const downloadCodeHash = await bcrypt.hash(downloadCode, 12);
     const inserted = db
       .prepare(
         `INSERT INTO files (category_id, name, price, download_code_hash, download_link, buy_link)
@@ -1134,7 +1653,7 @@ router.put('/files/:id', async (req, res) => {
         res.status(400).json({ error: 'Download code must be 3-100 characters.' });
         return;
       }
-      const codeHash = await bcrypt.hash(downloadCode, 10);
+      const codeHash = await bcrypt.hash(downloadCode, 12);
       db.prepare(
         `UPDATE files
          SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?, buy_link = ?
@@ -1465,6 +1984,7 @@ router.put('/settings', (req, res) => {
     'telegram_link',
     'whatsapp_link',
     'support_link',
+    'vip_support_contact_url',
     'payment_url',
     'instagram_link',
     'twitter_link',
@@ -1515,6 +2035,16 @@ router.put('/settings', (req, res) => {
     }
   });
   tx();
+
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'STORE_SETTINGS_UPDATED',
+    targetType: 'settings',
+    targetId: 1,
+    details: `Updated store settings keys: ${updates.map(([k]) => k).join(', ') || 'none'}.`,
+    req,
+  });
 
   res.json({ ok: true, settings: getSettingsMap(db) });
 });

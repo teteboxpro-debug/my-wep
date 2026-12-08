@@ -1,15 +1,27 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, KeyRound, Send, Sparkles, X } from 'lucide-react';
+import { ExternalLink, KeyRound, Sparkles, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
+import type { Language } from '../types';
+
+export interface CloudStorageButtonItem {
+  slot: number;
+  label: string;
+  url: string;
+}
 
 export interface GetFreeSession {
   token: string;
   telegramChannelUrl: string;
   freeStorageUrl: string;
+  supportContactUrl?: string;
+  requestAccessEnabled?: boolean;
+  cloudButtons: CloudStorageButtonItem[];
 }
 
 interface GetFreeEntrySectionProps {
+  lang?: Language;
   fallbackTelegramUrl?: string;
+  variant?: 'card-divider' | 'store-button';
   onUnlocked: (session: GetFreeSession) => void;
 }
 
@@ -28,38 +40,72 @@ function getSafeHttpUrl(raw?: string): string {
 }
 
 export function GetFreeEntrySection({
+  lang = 'en',
   fallbackTelegramUrl = '',
+  variant = 'store-button',
   onUnlocked,
 }: GetFreeEntrySectionProps) {
-  const [telegramChannelUrl, setTelegramChannelUrl] = useState<string>(
-    getSafeHttpUrl(fallbackTelegramUrl)
-  );
   const [modalOpen, setModalOpen] = useState(false);
   const [accessCode, setAccessCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [getCodeEnabled, setGetCodeEnabled] = useState(false);
+  const [getCodeUrl, setGetCodeUrl] = useState('');
 
   useEffect(() => {
+    if (!modalOpen) return;
     let active = true;
-    apiRequest<{ telegram_channel_url?: string }>('/api/get-free/public')
+    void apiRequest<{ ok: boolean; get_code_enabled?: boolean; get_code_url?: string }>(
+      '/api/get-free/public'
+    )
       .then((res) => {
         if (!active) return;
-        const safe = getSafeHttpUrl(res.telegram_channel_url);
-        if (safe) {
-          setTelegramChannelUrl(safe);
-        } else {
-          setTelegramChannelUrl(getSafeHttpUrl(fallbackTelegramUrl));
-        }
+        const safeUrl = getSafeHttpUrl(res.get_code_url);
+        setGetCodeEnabled(Boolean(res.get_code_enabled && safeUrl));
+        setGetCodeUrl(safeUrl);
       })
       .catch(() => {
         if (!active) return;
-        setTelegramChannelUrl(getSafeHttpUrl(fallbackTelegramUrl));
+        setGetCodeEnabled(false);
+        setGetCodeUrl('');
       });
-
     return () => {
       active = false;
     };
-  }, [fallbackTelegramUrl]);
+  }, [modalOpen]);
+
+  const buttonLabel =
+    lang === 'ar' ? 'المتجر المجاني · FREE STORE' : lang === 'ru' ? 'БЕСПЛАТНЫЙ МАГАЗИН · FREE STORE' : 'FREE STORE';
+
+  const modalTitle =
+    lang === 'ar'
+      ? 'أدخل رمز الدخول'
+      : lang === 'ru'
+      ? 'Введите код доступа'
+      : 'Enter Access Code';
+
+  const modalSubtitle =
+    lang === 'ar'
+      ? 'بوابة المتجر المجاني'
+      : lang === 'ru'
+      ? 'Доступ в Бесплатный магазин'
+      : 'FREE STORE Access';
+
+  const accessCodeLabel =
+    lang === 'ar' ? 'رمز الدخول' : lang === 'ru' ? 'Код доступа' : 'Access Code';
+
+  const accessCodePlaceholder =
+    lang === 'ar'
+      ? 'أدخل رمز الدخول الخاص بك'
+      : lang === 'ru'
+      ? 'Введите код доступа'
+      : 'Enter access code';
+
+  const enterLabel =
+    lang === 'ar' ? 'دخول' : lang === 'ru' ? 'ВОЙТИ' : 'ENTER';
+
+  const verifyingLabel =
+    lang === 'ar' ? 'جارٍ التحقق...' : lang === 'ru' ? 'ПРОВЕРКА...' : 'VERIFYING...';
 
   async function handleVerifyAccessCode(e: React.FormEvent) {
     e.preventDefault();
@@ -67,7 +113,13 @@ export function GetFreeEntrySection({
 
     const trimmed = accessCode.trim();
     if (!trimmed) {
-      setError('Please enter the access code.');
+      setError(
+        lang === 'ar'
+          ? 'يرجى إدخال رمز الدخول.'
+          : lang === 'ru'
+          ? 'Пожалуйста, введите код доступа.'
+          : 'Please enter the access code.'
+      );
       return;
     }
 
@@ -79,6 +131,9 @@ export function GetFreeEntrySection({
         content: {
           telegram_channel_url: string;
           free_storage_url: string;
+          support_contact_url?: string;
+          request_access_enabled?: number;
+          cloud_buttons?: CloudStorageButtonItem[];
         };
       }>('/api/get-free/verify-access', {
         method: 'POST',
@@ -86,8 +141,19 @@ export function GetFreeEntrySection({
       });
 
       const verifiedTelegramUrl =
-        getSafeHttpUrl(res.content?.telegram_channel_url) || telegramChannelUrl;
+        getSafeHttpUrl(res.content?.telegram_channel_url) ||
+        getSafeHttpUrl(fallbackTelegramUrl);
       const verifiedStorageUrl = getSafeHttpUrl(res.content?.free_storage_url);
+      const verifiedSupportUrl = getSafeHttpUrl(res.content?.support_contact_url);
+      const verifiedCloudButtons = Array.isArray(res.content?.cloud_buttons)
+        ? res.content.cloud_buttons
+            .map((btn) => ({
+              slot: Number(btn.slot),
+              label: String(btn.label || '').trim(),
+              url: getSafeHttpUrl(btn.url),
+            }))
+            .filter((btn) => Boolean(btn.label && btn.url))
+        : [];
 
       setModalOpen(false);
       setAccessCode('');
@@ -97,12 +163,21 @@ export function GetFreeEntrySection({
         token: res.token,
         telegramChannelUrl: verifiedTelegramUrl,
         freeStorageUrl: verifiedStorageUrl,
+        supportContactUrl: verifiedSupportUrl,
+        requestAccessEnabled: res.content?.request_access_enabled === 1,
+        cloudButtons: verifiedCloudButtons,
       });
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Incorrect access code. Please try again.');
+        setError(
+          lang === 'ar'
+            ? 'رمز الدخول غير صحيح. يرجى التحقق والمحاولة مرة أخرى.'
+            : lang === 'ru'
+            ? 'Неверный код доступа. Проверьте код и повторите попытку.'
+            : 'Incorrect access code. Please check your code and try again.'
+        );
       }
     } finally {
       setSubmitting(false);
@@ -111,7 +186,11 @@ export function GetFreeEntrySection({
 
   return (
     <>
-      <div className="mt-4 pt-4 border-t border-[#EFE7D4] space-y-3">
+      <div
+        className={
+          variant === 'card-divider' ? 'mt-4 pt-4 border-t border-[#EFE7D4]' : ''
+        }
+      >
         <button
           type="button"
           onClick={() => {
@@ -119,41 +198,14 @@ export function GetFreeEntrySection({
             setAccessCode('');
             setModalOpen(true);
           }}
-          className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-sm sm:text-base font-bold tracking-wider uppercase border border-[#D4AF37] shadow-md hover:shadow-lg transition-all cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-2.5 py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-sm sm:text-base font-bold tracking-wider uppercase border border-[#D4AF37] shadow-md hover:shadow-lg transition-all cursor-pointer"
         >
           <Sparkles className="w-4 h-4 shrink-0" />
-          <span>GET FREE</span>
+          <span>{buttonLabel}</span>
         </button>
-
-        <div className="flex flex-col items-center justify-center gap-2 text-center pt-1">
-          <p className="text-xs font-medium text-[#8C6D1F]">
-            Don&apos;t have an access code?
-          </p>
-          {telegramChannelUrl ? (
-            <a
-              href={telegramChannelUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full inline-flex items-center justify-center gap-2 py-2 px-3.5 rounded-lg border border-[#D9C590] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-semibold transition-colors"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0 text-[#B48410]" />
-              <span>Get the code from our Telegram channel</span>
-              <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-75" />
-            </a>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className="w-full inline-flex items-center justify-center gap-2 py-2 px-3.5 rounded-lg border border-[#E8DFC8] bg-[#FCFBF7] text-[#B59B5C] text-xs font-semibold opacity-70 cursor-not-allowed"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>Get the code from our Telegram channel</span>
-            </button>
-          )}
-        </div>
       </div>
 
-      {/* GET FREE Access Code Popup Modal */}
+      {/* FREE STORE Shared Entry Code Verification Modal */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
@@ -172,9 +224,9 @@ export function GetFreeEntrySection({
                     id="get-free-modal-title"
                     className="font-display text-lg font-bold text-[#7A5B11]"
                   >
-                    Enter the access code
+                    {modalTitle}
                   </h3>
-                  <p className="text-xs text-[#9A7B2C]">GET FREE Portal</p>
+                  <p className="text-xs text-[#9A7B2C]">{modalSubtitle}</p>
                 </div>
               </div>
               <button
@@ -191,12 +243,30 @@ export function GetFreeEntrySection({
             </div>
 
             <form onSubmit={handleVerifyAccessCode} className="space-y-4">
+              {getCodeEnabled && getCodeUrl && (
+                <div className="p-3.5 rounded-xl border border-[#DFD2B2] bg-[#FAF6EA] space-y-2.5">
+                  <div className="text-[11px] font-bold tracking-wider uppercase text-[#7A5B11]">
+                    GET FREE STORE ACCESS CODE
+                  </div>
+                  <a
+                    href={getCodeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow transition-all"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>GET ACCESS CODE</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="get-free-access-code-input"
                   className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
                 >
-                  Access Code
+                  {accessCodeLabel}
                 </label>
                 <input
                   id="get-free-access-code-input"
@@ -212,7 +282,7 @@ export function GetFreeEntrySection({
                     setAccessCode(e.target.value);
                     if (error) setError(null);
                   }}
-                  placeholder="Enter access code"
+                  placeholder={accessCodePlaceholder}
                   className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37] focus:border-[#D4AF37]"
                 />
               </div>
@@ -228,31 +298,9 @@ export function GetFreeEntrySection({
                 disabled={submitting}
                 className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
               >
-                {submitting ? 'VERIFYING...' : 'ENTER'}
+                {submitting ? verifyingLabel : enterLabel}
               </button>
             </form>
-
-            <div className="mt-5 pt-4 border-t border-[#EFE7D4] space-y-2.5 text-center">
-              <p className="text-xs text-[#8C6D1F]">
-                If you don&apos;t have a code, you can get one from our channel.
-              </p>
-              {telegramChannelUrl ? (
-                <a
-                  href={telegramChannelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] text-xs font-bold transition-all"
-                >
-                  <Send className="w-3.5 h-3.5 shrink-0" />
-                  <span>Open Telegram Channel</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                </a>
-              ) : (
-                <p className="text-xs text-[#B59B5C]">
-                  Telegram channel link is not configured yet.
-                </p>
-              )}
-            </div>
           </div>
         </div>
       )}

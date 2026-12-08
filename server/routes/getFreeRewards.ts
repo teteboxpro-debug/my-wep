@@ -6,7 +6,10 @@ import multer from 'multer';
 import { getDb } from '../db.ts';
 import {
   adjustUserPointsByAdmin,
+  authenticateFreeStoreUser,
+  createFreeStoreActivationCode,
   createPointsProduct,
+  deleteFreeStoreActivationCode,
   deletePointsProduct,
   getAdminGetFreeRewardsDashboard,
   getAdminUserRewardsDetail,
@@ -15,23 +18,44 @@ import {
   getUserRewardsOverview,
   hashSignal,
   isPointsProductSampleReferenced,
+  listFreeStoreActivationCodes,
   listPointsProducts,
   purchasePointsProduct,
+  registerFreeStoreUser,
+  setFreeStoreUserStatusByAdmin,
   setPointsProductSampleImage,
   startVideoAdWatchSession,
+  toggleFreeStoreActivationCode,
   updateAdSettingsFromAdmin,
   updateGetFreeAdSlot,
   updatePointsProduct,
   verifyAndCreditAdPostback,
 } from '../getFreeRewardsDb.ts';
-import { requireAdmin, requireAuthenticatedUser } from '../middleware.ts';
+import { getGetFreeSettings } from '../getFreeDb.ts';
 import {
+  createFreeStoreSession,
+  FREE_STORE_COOKIE_NAME,
+  FREE_STORE_SESSION_TTL_MS,
+  requireAdmin,
+  requireAuthenticatedFreeUser,
+  revokeFreeStoreSessionToken,
+} from '../middleware.ts';
+import {
+  clearSessionCookie,
   createRateLimiter,
+  getClientIp,
+  hashToken,
   resolveSafeStoragePath,
+  setSessionCookie,
   STORAGE_DIR,
   validateImageMagicBytes,
   validateSafeUrl,
 } from '../security.ts';
+import {
+  logAdminAudit,
+  logSecurityEvent,
+  verifyAdminReauthOrRespond,
+} from '../securityDb.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -39,6 +63,18 @@ const upload = multer({
     fileSize: 5 * 1024 * 1024, // 5 MB max per sample image
     files: 3, // Up to 3 sample images per product
   },
+});
+
+const freeAuthLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 25,
+  keyPrefix: 'fs_user_auth',
+});
+
+const freeRegisterLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 12,
+  keyPrefix: 'fs_user_register',
 });
 
 const adStartLimiter = createRateLimiter({
@@ -65,14 +101,6 @@ function parsePositiveId(raw: string): number | null {
   return num;
 }
 
-function getClientIp(req: import('express').Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
-  }
-  return req.ip || 'unknown';
-}
-
 function getClientCountry(req: import('express').Request): string | null {
   const raw =
     req.headers['cf-ipcountry'] ||
@@ -88,6 +116,157 @@ function getClientCountry(req: import('express').Request): string | null {
 // Mount at: /api/get-free
 // ============================================================
 export const getFreeRewardsRouter = Router();
+
+// ================= ISOLATED FREE STORE AUTH ROUTES =================
+
+getFreeRewardsRouter.get('/auth/me', requireAuthenticatedFreeUser, (req, res) => {
+  res.json({ user: req.freeUser });
+});
+
+getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res) => {
+  try {
+    const activationCode =
+      typeof req.body?.activationCode === 'string' ? req.body.activationCode : '';
+    const contactType =
+      typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
+    const contactValue =
+      typeof req.body?.contactValue === 'string' ? req.body.contactValue : '';
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+    const rawReferralCode =
+      typeof req.body?.referralCode === 'string' ? req.body.referralCode : '';
+
+    let actorFreeSessionUserId: number | null = null;
+    const existingFreeToken = req.cookies?.[FREE_STORE_COOKIE_NAME] as string | undefined;
+    if (existingFreeToken) {
+      try {
+        const sess = getDb()
+          .prepare(
+            `SELECT free_user_id FROM free_store_sessions
+             WHERE token_hash = ? AND expires_at > ?`
+          )
+          .get(hashToken(existingFreeToken), new Date().toISOString()) as
+          | { free_user_id: number }
+          | undefined;
+        if (sess) actorFreeSessionUserId = sess.free_user_id;
+      } catch {
+        // ignore
+      }
+    }
+
+    const result = await registerFreeStoreUser({
+      activationCode,
+      contactType,
+      contactValue,
+      username,
+      password,
+      confirmPassword,
+      rawReferralCode,
+      actorFreeSessionUserId,
+      ipHash: hashSignal(getClientIp(req)),
+      uaHash: hashSignal(String(req.headers['user-agent'] || '')),
+    });
+
+    const { token, expiresAt } = createFreeStoreSession(
+      result.user.id,
+      FREE_STORE_SESSION_TTL_MS,
+      getClientIp(req)
+    );
+    setSessionCookie(res, req, FREE_STORE_COOKIE_NAME, token, FREE_STORE_SESSION_TTL_MS);
+
+    res.status(201).json({
+      ok: true,
+      referralApplied: result.referralResult.applied,
+      referralStatus: result.referralResult.status,
+      pointsAwarded: result.referralResult.pointsAwarded,
+      user: {
+        id: result.user.id,
+        user_code: result.user.user_code,
+        username: result.user.username,
+        contact_type: result.user.contact_type,
+        contact_value: result.user.contact_value,
+        referral_code: result.user.referral_code,
+        points_balance: result.user.points_balance,
+        status: result.user.status,
+        last_login: result.user.last_login,
+        created_at: result.user.created_at,
+        session_expires_at: expiresAt,
+      },
+    });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('UNIQUE')) {
+      res.status(409).json({
+        duplicate: true,
+        error: 'An account with this contact already exists in FREE STORE.',
+      });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to complete FREE STORE registration.' });
+  }
+});
+
+getFreeRewardsRouter.post('/auth/login', freeAuthLimiter, async (req, res) => {
+  try {
+    const identifier =
+      typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Login identifier and password are required.' });
+      return;
+    }
+
+    const authRes = await authenticateFreeStoreUser({ identifier, password });
+    if (!authRes.ok) {
+      res.status(authRes.statusCode).json({
+        ok: false,
+        blocked: Boolean(authRes.blocked),
+        error: authRes.error,
+      });
+      return;
+    }
+
+    const { token, expiresAt } = createFreeStoreSession(
+      authRes.user.id,
+      FREE_STORE_SESSION_TTL_MS,
+      getClientIp(req)
+    );
+    setSessionCookie(res, req, FREE_STORE_COOKIE_NAME, token, FREE_STORE_SESSION_TTL_MS);
+
+    res.json({
+      ok: true,
+      user: {
+        id: authRes.user.id,
+        user_code: authRes.user.user_code,
+        username: authRes.user.username,
+        contact_type: authRes.user.contact_type,
+        contact_value: authRes.user.contact_value,
+        referral_code: authRes.user.referral_code,
+        points_balance: authRes.user.points_balance,
+        status: authRes.user.status,
+        last_login: authRes.user.last_login,
+        created_at: authRes.user.created_at,
+        session_expires_at: expiresAt,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to sign in to FREE STORE right now.' });
+  }
+});
+
+getFreeRewardsRouter.post('/auth/logout', (req, res) => {
+  const rawToken = req.cookies?.[FREE_STORE_COOKIE_NAME] as string | undefined;
+  revokeFreeStoreSessionToken(rawToken);
+  clearSessionCookie(res, req, FREE_STORE_COOKIE_NAME);
+  res.json({ ok: true });
+});
 
 /**
  * Trusted server-to-server video ad completion callback/postback.
@@ -139,6 +318,17 @@ getFreeRewardsRouter.all('/ads/postback', postbackLimiter, (req, res) => {
   });
 
   if (!result.ok) {
+    if (result.status === 'INVALID_SIGNATURE' || result.status === 'REJECTED_NON_VIDEO') {
+      logSecurityEvent(getDb(), {
+        severity: 'warning',
+        eventType: `AD_POSTBACK_${result.status}`,
+        actorType: 'postback',
+        actorIdentifier: userIdentifier || 'unknown',
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: result.error || result.status,
+      });
+    }
     const code =
       result.status === 'INVALID_SIGNATURE' || result.status === 'SECRET_NOT_CONFIGURED'
         ? 401
@@ -195,19 +385,30 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
     return;
   }
 
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=300');
   res.sendFile(resolved);
 });
 
 /**
- * User rewards overview (balance, referral ID & link, ad window state, transactions, purchases).
- * Requires authenticated user session (works for both GET FREE registered users & VIP store users).
+ * User rewards overview (balance, referral ID & link, ad window state, transactions, purchases, and support request link).
+ * Strictly requires an authenticated FREE STORE user session.
  */
-getFreeRewardsRouter.get('/rewards/overview', requireAuthenticatedUser, (req, res) => {
+getFreeRewardsRouter.get('/rewards/overview', requireAuthenticatedFreeUser, (req, res) => {
   try {
-    const overview = getUserRewardsOverview(req.user!.id);
+    const overview = getUserRewardsOverview(req.freeUser!.id);
     const products = listPointsProducts(false);
-    res.json({ ok: true, ...overview, products });
+    const gfSettings = getGetFreeSettings();
+    const safeSupportUrl = validateSafeUrl(gfSettings.support_contact_url, true) || '';
+    res.json({
+      ok: true,
+      ...overview,
+      products,
+      requestAccessSupport: {
+        enabled: gfSettings.request_access_enabled === 1 && Boolean(safeSupportUrl),
+        supportContactUrl: safeSupportUrl,
+      },
+    });
   } catch (err) {
     if (err instanceof GetFreeRewardsError) {
       res.status(err.statusCode).json({ error: err.message, code: err.code });
@@ -222,10 +423,10 @@ getFreeRewardsRouter.get('/rewards/overview', requireAuthenticatedUser, (req, re
  * enabled, and the user has remaining ads inside their rolling 12-hour window.
  * Does NOT award points — points are only awarded upon verified S2S postback.
  */
-getFreeRewardsRouter.post('/ads/start', requireAuthenticatedUser, adStartLimiter, (req, res) => {
+getFreeRewardsRouter.post('/ads/start', requireAuthenticatedFreeUser, adStartLimiter, (req, res) => {
   try {
     const result = startVideoAdWatchSession({
-      userId: req.user!.id,
+      freeUserId: req.freeUser!.id,
       countryCode: getClientCountry(req),
       ipHash: hashSignal(getClientIp(req)),
     });
@@ -242,7 +443,11 @@ getFreeRewardsRouter.post('/ads/start', requireAuthenticatedUser, adStartLimiter
     }
 
     res.json({ ok: true, ...result });
-  } catch {
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     res.status(500).json({ error: 'Unable to start advertisement session.' });
   }
 });
@@ -252,7 +457,7 @@ getFreeRewardsRouter.post('/ads/start', requireAuthenticatedUser, adStartLimiter
  */
 getFreeRewardsRouter.post(
   '/points-store/purchase',
-  requireAuthenticatedUser,
+  requireAuthenticatedFreeUser,
   purchaseLimiter,
   (req, res) => {
     try {
@@ -266,7 +471,7 @@ getFreeRewardsRouter.post(
         typeof req.body?.clientRequestId === 'string' ? req.body.clientRequestId.trim() : undefined;
 
       const result = purchasePointsProduct({
-        userId: req.user!.id,
+        freeUserId: req.freeUser!.id,
         productId,
         clientRequestId,
       });
@@ -285,13 +490,21 @@ getFreeRewardsRouter.post(
   }
 );
 
-getFreeRewardsRouter.get('/points-store/my-purchases', requireAuthenticatedUser, (req, res) => {
-  const overview = getUserRewardsOverview(req.user!.id);
-  res.json({
-    ok: true,
-    purchases: overview.purchases,
-    pointsBalance: overview.profile.points_balance,
-  });
+getFreeRewardsRouter.get('/points-store/my-purchases', requireAuthenticatedFreeUser, (req, res) => {
+  try {
+    const overview = getUserRewardsOverview(req.freeUser!.id);
+    res.json({
+      ok: true,
+      purchases: overview.purchases,
+      pointsBalance: overview.profile.points_balance,
+    });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load purchases.' });
+  }
 });
 
 // ============================================================
@@ -538,8 +751,10 @@ getFreeRewardsAdminRouter.delete('/products/:id/sample-image', (req, res) => {
   }
 });
 
-getFreeRewardsAdminRouter.put('/ad-settings', (req, res) => {
+getFreeRewardsAdminRouter.put('/ad-settings', async (req, res) => {
   try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+
     const providerName = String(req.body?.provider_name || 'none').trim();
     if (!['none', 'lootably', 'custom_video_postback'].includes(providerName)) {
       res.status(400).json({ error: 'Unsupported advertising provider selection.' });
@@ -572,6 +787,16 @@ getFreeRewardsAdminRouter.put('/ad-settings', (req, res) => {
         typeof req.body?.provider_api_key === 'string' ? req.body.provider_api_key : undefined,
       postback_secret:
         typeof req.body?.postback_secret === 'string' ? req.body.postback_secret : undefined,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'GET_FREE_AD_SETTINGS_UPDATED',
+      targetType: 'ad_settings',
+      targetId: providerName,
+      details: `Updated video ad provider settings (enabled=${updated.ads_enabled}).`,
+      req,
     });
 
     res.json({ ok: true, adSettings: updated });
@@ -630,8 +855,10 @@ getFreeRewardsAdminRouter.get('/users/:id', (req, res) => {
   }
 });
 
-getFreeRewardsAdminRouter.post('/users/:id/adjust-points', (req, res) => {
+getFreeRewardsAdminRouter.post('/users/:id/adjust-points', async (req, res) => {
   try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+
     const userId = parsePositiveId(req.params.id);
     if (!userId) {
       res.status(400).json({ error: 'Invalid user ID.' });
@@ -649,6 +876,16 @@ getFreeRewardsAdminRouter.post('/users/:id/adjust-points', (req, res) => {
       adminUsername: req.admin!.username,
     });
 
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'GET_FREE_POINTS_ADJUSTED',
+      targetType: 'free_store_user',
+      targetId: userId,
+      details: `Adjusted points by ${delta}${reason ? ` (${reason.slice(0, 80)})` : ''}`,
+      req,
+    });
+
     res.json({ ok: true, ...result });
   } catch (err) {
     if (err instanceof GetFreeRewardsError) {
@@ -656,5 +893,159 @@ getFreeRewardsAdminRouter.post('/users/:id/adjust-points', (req, res) => {
       return;
     }
     res.status(500).json({ error: 'Failed to adjust user points.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/users/:id/status', (req, res) => {
+  try {
+    const userId = parsePositiveId(req.params.id);
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    if (status !== 'active' && status !== 'blocked') {
+      res.status(400).json({ error: 'Status must be "active" or "blocked".' });
+      return;
+    }
+
+    const updated = setFreeStoreUserStatusByAdmin({
+      targetUserId: userId,
+      status,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FREE_STORE_USER_STATUS_UPDATED',
+      targetType: 'free_store_user',
+      targetId: userId,
+      details: `Updated FREE STORE user ${updated.user_code} status to ${status}`,
+      req,
+    });
+
+    res.json({
+      ok: true,
+      user: {
+        id: updated.id,
+        user_code: updated.user_code,
+        status: updated.status,
+      },
+    });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update FREE STORE user status.' });
+  }
+});
+
+// ================= ADMIN FREE STORE ACTIVATION CODES =================
+
+getFreeRewardsAdminRouter.get('/activation-codes', (_req, res) => {
+  try {
+    const codes = listFreeStoreActivationCodes();
+    res.json({ ok: true, codes });
+  } catch {
+    res.status(500).json({ error: 'Failed to load FREE STORE activation codes.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/activation-codes', (req, res) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!code) {
+      res.status(400).json({ error: 'Activation code text is required.' });
+      return;
+    }
+    const singleUse = req.body?.single_use === false || req.body?.single_use === 0 ? 0 : 1;
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+    const expiresAt = typeof req.body?.expires_at === 'string' ? req.body.expires_at : null;
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+
+    const created = createFreeStoreActivationCode({
+      code,
+      single_use: singleUse,
+      is_active: isActive,
+      expires_at: expiresAt,
+      note,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FREE_STORE_ACTIVATION_CODE_CREATED',
+      targetType: 'free_store_activation_code',
+      targetId: created.id,
+      details: `Created FREE STORE activation code (single_use=${created.single_use})`,
+      req,
+    });
+
+    res.status(201).json({ ok: true, code: created });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create FREE STORE activation code.' });
+  }
+});
+
+getFreeRewardsAdminRouter.patch('/activation-codes/:id/toggle', (req, res) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid activation code ID.' });
+      return;
+    }
+    const updated = toggleFreeStoreActivationCode(id);
+    if (!updated) {
+      res.status(404).json({ error: 'Activation code not found.' });
+      return;
+    }
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FREE_STORE_ACTIVATION_CODE_TOGGLED',
+      targetType: 'free_store_activation_code',
+      targetId: id,
+      details: `Toggled activation code active=${updated.is_active}`,
+      req,
+    });
+
+    res.json({ ok: true, code: updated });
+  } catch {
+    res.status(500).json({ error: 'Failed to update FREE STORE activation code.' });
+  }
+});
+
+getFreeRewardsAdminRouter.delete('/activation-codes/:id', (req, res) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid activation code ID.' });
+      return;
+    }
+    const deleted = deleteFreeStoreActivationCode(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Activation code not found.' });
+      return;
+    }
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FREE_STORE_ACTIVATION_CODE_DELETED',
+      targetType: 'free_store_activation_code',
+      targetId: id,
+      details: `Deleted FREE STORE activation code #${id}`,
+      req,
+    });
+
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'Failed to delete FREE STORE activation code.' });
   }
 });

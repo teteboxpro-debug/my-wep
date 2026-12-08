@@ -15,11 +15,13 @@ export async function apiRequest<T>(
     method?: string;
     body?: unknown;
     formData?: FormData;
+    headers?: Record<string, string>;
   } = {}
 ): Promise<T> {
   const method = options.method || 'GET';
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
+    ...(options.headers || {}),
   };
 
   let body: BodyInit | undefined;

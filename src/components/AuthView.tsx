@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
+  Crown,
   ExternalLink,
   Eye,
   EyeOff,
@@ -67,6 +69,17 @@ export function AuthView({
   const [loginShowSupport, setLoginShowSupport] = useState(false);
   const [loginSupportLink, setLoginSupportLink] = useState('');
 
+  // Two-store homepage toggle (false = show VIP STORE & FREE STORE selector buttons; true = open VIP login/registration panel)
+  const [vipPanelOpen, setVipPanelOpen] = useState<boolean>(() =>
+    Boolean(blockedNotice || sessionNotice)
+  );
+
+  useEffect(() => {
+    if (blockedNotice || sessionNotice) {
+      setVipPanelOpen(true);
+    }
+  }, [blockedNotice, sessionNotice]);
+
   // Modal selector
   const [activeModal, setActiveModal] = useState<'none' | 'register' | 'request' | 'forgot'>(
     'none'
@@ -99,7 +112,12 @@ export function AuthView({
   const [forgotError, setForgotError] = useState<string | null>(null);
   const [forgotDone, setForgotDone] = useState(false);
 
-  const supportHref = loginSupportLink || settings.support_link || settings.telegram_link || '';
+  const supportHref =
+    loginSupportLink ||
+    settings.vip_support_contact_url ||
+    settings.support_link ||
+    settings.telegram_link ||
+    '';
 
   const loginIdentifierLabel =
     lang === 'ar'
@@ -289,7 +307,6 @@ export function AuthView({
           username: regUsername.trim(),
           password: regPassword,
           confirmPassword: regConfirmPassword,
-          ...(pendingReferralCode ? { referralCode: pendingReferralCode } : {}),
         },
       });
       setActiveModal('none');
@@ -473,144 +490,189 @@ export function AuthView({
             </div>
           )}
 
-          <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-sm">
-            <h2 className="text-lg font-bold text-[#7A5B11] mb-6">{t.memberSignIn}</h2>
-
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="login-identifier"
-                  className="block text-sm font-semibold text-[#7A5B11] mb-1.5"
+          {!vipPanelOpen ? (
+            <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-sm space-y-4">
+              <div className="space-y-3">
+                {/* 1. VIP STORE Main Button */}
+                <button
+                  type="button"
+                  onClick={() => setVipPanelOpen(true)}
+                  className="w-full inline-flex items-center justify-center gap-2.5 py-3.5 px-5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-display text-sm sm:text-base font-bold tracking-wider uppercase shadow-md hover:shadow-lg transition-all cursor-pointer"
                 >
-                  {loginIdentifierLabel}
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    required
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={loginIdentifierPlaceholder}
-                    className="w-full ps-10 pe-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]"
-                  />
-                </div>
+                  <Crown className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'متجر VIP · VIP STORE'
+                      : lang === 'ru'
+                      ? 'VIP МАГАЗИН · VIP STORE'
+                      : 'VIP STORE'}
+                  </span>
+                </button>
+
+                {/* 2. FREE STORE Main Button */}
+                <GetFreeEntrySection
+                  lang={lang}
+                  fallbackTelegramUrl={settings.telegram_link}
+                  variant="store-button"
+                  onUnlocked={onOpenGetFree}
+                />
+              </div>
+            </section>
+          ) : (
+            <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-sm">
+              <div className="flex items-center justify-between gap-3 mb-5">
+                <h2 className="text-lg font-bold text-[#7A5B11]">{t.memberSignIn}</h2>
+                <button
+                  type="button"
+                  onClick={() => setVipPanelOpen(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'ar' ? 'العودة' : lang === 'ru' ? 'Назад' : 'Back'}
+                  </span>
+                </button>
               </div>
 
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-sm font-semibold text-[#7A5B11] mb-1.5"
-                >
-                  {t.password}
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
-                  <input
-                    id="login-password"
-                    type={showLoginPwd ? 'text' : 'password'}
-                    required
-                    autoComplete="current-password"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t.passwordPlaceholder}
-                    className="w-full ps-10 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]"
-                  />
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="login-identifier"
+                    className="block text-sm font-semibold text-[#7A5B11] mb-1.5"
+                  >
+                    {loginIdentifierLabel}
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+                    <input
+                      id="login-identifier"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder={loginIdentifierPlaceholder}
+                      className="w-full ps-10 pe-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="login-password"
+                    className="block text-sm font-semibold text-[#7A5B11] mb-1.5"
+                  >
+                    {t.password}
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+                    <input
+                      id="login-password"
+                      type={showLoginPwd ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={t.passwordPlaceholder}
+                      className="w-full ps-10 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPwd((v) => !v)}
+                      aria-label={showLoginPwd ? 'Hide password' : 'Show password'}
+                      className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
+                    >
+                      {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {loginError && !loginBlocked && (
+                  <div className="p-3.5 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium space-y-2.5">
+                    <p>{loginError}</p>
+                    {loginShowSupport && supportHref && (
+                      <a
+                        href={supportHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold transition-colors"
+                      >
+                        <span>{t.contactSupport}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="submit"
+                    disabled={loginLoading}
+                    className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    {loginLoading ? t.signingIn : t.login}
+                  </button>
                   <button
                     type="button"
-                    onClick={() => setShowLoginPwd((v) => !v)}
-                    aria-label={showLoginPwd ? 'Hide password' : 'Show password'}
-                    className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
+                    onClick={() => {
+                      setRegError(null);
+                      setRegContactValue('');
+                      setRegUsername('');
+                      setRegPassword('');
+                      setRegConfirmPassword('');
+                      setActiveModal('register');
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-black hover:bg-[#1E1A10] text-[#E5B83B] border border-[#D4AF37] text-sm font-semibold transition-colors cursor-pointer"
                   >
-                    {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <UserPlus className="w-4 h-4 shrink-0" />
+                    <span>{createAccountLabel}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Preserved Existing Access & Forgot Password options */}
+              <div className="mt-5 pt-5 border-t border-[#EFE7D4]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReqError(null);
+                      setPendingAccess(null);
+                      setActiveModal('request');
+                    }}
+                    className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {t.requestAccessCode}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotError(null);
+                      setForgotDone(false);
+                      setActiveModal('forgot');
+                    }}
+                    className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {t.forgotPassword}
                   </button>
                 </div>
               </div>
 
-              {loginError && !loginBlocked && (
-                <div className="p-3.5 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium space-y-2.5">
-                  <p>{loginError}</p>
-                  {loginShowSupport && supportHref && (
-                    <a
-                      href={supportHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold transition-colors"
-                    >
-                      <span>{t.contactSupport}</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loginLoading}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                {loginLoading ? t.signingIn : t.login}
-              </button>
-            </form>
-
-            {/* Primary Registration CTA + Existing Access & Forgot Password buttons */}
-            <div className="mt-6 pt-6 border-t border-[#EFE7D4] space-y-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setRegError(null);
-                  setRegContactValue('');
-                  setRegUsername('');
-                  setRegPassword('');
-                  setRegConfirmPassword('');
-                  setActiveModal('register');
-                }}
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{createAccountLabel}</span>
-              </button>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReqError(null);
-                    setPendingAccess(null);
-                    setActiveModal('request');
-                  }}
-                  className="w-full py-2.5 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {t.requestAccessCode}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForgotError(null);
-                    setForgotDone(false);
-                    setActiveModal('forgot');
-                  }}
-                  className="w-full py-2.5 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {t.forgotPassword}
-                </button>
-              </div>
-            </div>
-
-            {/* Independent GET FREE Feature Entry */}
-            <GetFreeEntrySection
-              fallbackTelegramUrl={settings.telegram_link}
-              onUnlocked={onOpenGetFree}
-            />
-          </section>
+              {/* Permanent FREE STORE Entry Button */}
+              <GetFreeEntrySection
+                lang={lang}
+                fallbackTelegramUrl={settings.telegram_link}
+                variant="card-divider"
+                onUnlocked={onOpenGetFree}
+              />
+            </section>
+          )}
         </div>
       </main>
 

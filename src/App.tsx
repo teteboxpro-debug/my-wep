@@ -7,12 +7,13 @@ import { AuthView } from './components/AuthView';
 import { GetFreeContentPage } from './components/GetFreeContentPage';
 import type { GetFreeSession } from './components/GetFreeEntrySection';
 import { StoreView } from './components/StoreView';
-import type { AdminUser, Language, PublicSettings, User } from './types';
+import type { AdminUser, FreeStoreUser, Language, PublicSettings, User } from './types';
 
 const EMPTY_SETTINGS: PublicSettings = {
   telegram_link: '',
   whatsapp_link: '',
   support_link: '',
+  vip_support_contact_url: '',
   payment_url: '',
   instagram_link: '',
   twitter_link: '',
@@ -34,6 +35,7 @@ export default function App() {
   const [mode, setMode] = useState<'store' | 'admin'>('store');
   const [initializing, setInitializing] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [freeStoreUser, setFreeStoreUser] = useState<FreeStoreUser | null>(null);
   const [admin, setAdmin] = useState<AdminUser | null>(null);
   const [settings, setSettings] = useState<PublicSettings>(EMPTY_SETTINGS);
   const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
@@ -82,6 +84,13 @@ export default function App() {
     }
 
     try {
+      const freeRes = await apiRequest<{ user: FreeStoreUser }>('/api/get-free/auth/me');
+      setFreeStoreUser(freeRes.user);
+    } catch {
+      setFreeStoreUser(null);
+    }
+
+    try {
       const adminRes = await apiRequest<{ admin: AdminUser }>('/api/admin/me');
       setAdmin(adminRes.admin);
     } catch {
@@ -89,7 +98,7 @@ export default function App() {
     }
 
     setInitializing(false);
-  }, []);
+  }, [refreshPublicSettings]);
 
   useEffect(() => {
     loadInitialState();
@@ -123,6 +132,29 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [user?.session_expires_at, handleSessionExpired]);
 
+  const handleFreeSessionExpired = useCallback(() => {
+    void apiRequest('/api/get-free/auth/logout', { method: 'POST' }).catch(() => undefined);
+    setFreeStoreUser(null);
+  }, []);
+
+  useEffect(() => {
+    if (!freeStoreUser?.session_expires_at) return;
+    const expiresMs = Date.parse(freeStoreUser.session_expires_at);
+    if (Number.isNaN(expiresMs)) return;
+
+    const remainingMs = expiresMs - Date.now();
+    if (remainingMs <= 0) {
+      handleFreeSessionExpired();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      handleFreeSessionExpired();
+    }, remainingMs);
+
+    return () => window.clearTimeout(timer);
+  }, [freeStoreUser?.session_expires_at, handleFreeSessionExpired]);
+
   async function handleUserLogout() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -130,6 +162,15 @@ export default function App() {
       // ignore
     }
     setUser(null);
+  }
+
+  async function handleFreeUserLogout() {
+    try {
+      await apiRequest('/api/get-free/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setFreeStoreUser(null);
   }
 
   async function handleAdminLogout() {
@@ -201,15 +242,13 @@ export default function App() {
         lang={lang}
         onLangChange={setLang}
         session={getFreeSession}
-        currentUser={user}
+        currentFreeUser={freeStoreUser}
         pendingReferralCode={pendingReferralCode}
-        onUserAuthenticated={(loggedUser) => {
-          setBlockedNotice(null);
-          setSessionNotice(null);
+        onFreeUserAuthenticated={(loggedFreeUser) => {
           handleClearPendingReferral();
-          setUser(loggedUser);
+          setFreeStoreUser(loggedFreeUser);
         }}
-        onUserLogout={handleUserLogout}
+        onFreeUserLogout={handleFreeUserLogout}
         onBack={() => setGetFreeSession(null)}
       />
     );

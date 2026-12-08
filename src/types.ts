@@ -22,15 +22,32 @@ export interface User {
   session_expires_at?: string;
 }
 
+export interface FreeStoreUser {
+  id: number;
+  user_code: string;
+  username: string;
+  contact_type: ContactType;
+  contact_value: string;
+  referral_code: string;
+  points_balance: number;
+  status: 'active' | 'blocked';
+  last_login: string | null;
+  created_at: string;
+  session_expires_at?: string;
+}
+
 export interface AdminUser {
   id: number;
   username: string;
+  totpEnabled?: boolean;
+  recoveryCodesRemaining?: number;
 }
 
 export interface PublicSettings {
   telegram_link: string;
   whatsapp_link: string;
   support_link: string;
+  vip_support_contact_url?: string;
   payment_url: string;
   instagram_link: string;
   twitter_link: string;

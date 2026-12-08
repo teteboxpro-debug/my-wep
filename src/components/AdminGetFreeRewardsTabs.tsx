@@ -112,14 +112,15 @@ interface AdminRewardUserRow {
   username: string;
   contact_type: string;
   contact_value: string;
-  status: string;
-  account_stage: string;
+  status: 'active' | 'blocked';
+  activation_code_used: string | null;
   points_balance: number;
   total_referral_count: number;
   total_referral_points: number;
   total_ads_watched: number;
   total_ad_points: number;
   referral_code: string | null;
+  last_login: string | null;
   created_at: string;
 }
 
@@ -130,8 +131,9 @@ interface AdminUserDetail {
     username: string;
     contact_type: string;
     contact_value: string;
-    status: string;
-    account_stage: string;
+    status: 'active' | 'blocked';
+    activation_code_used: string | null;
+    last_login: string | null;
     created_at: string;
   };
   profile: {
@@ -460,6 +462,31 @@ export function AdminGetFreeRewardsTabs({
       notify('err', err instanceof Error ? err.message : 'Failed to adjust user points.');
     } finally {
       setAdjusting(false);
+    }
+  }
+
+  async function handleToggleFreeUserStatus(userId: number, currentStatus: 'active' | 'blocked') {
+    const nextStatus = currentStatus === 'blocked' ? 'active' : 'blocked';
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        user: { id: number; user_code: string; status: 'active' | 'blocked' };
+      }>(`/api/admin/get-free/rewards/users/${userId}/status`, {
+        method: 'POST',
+        body: { status: nextStatus },
+      });
+      notify(
+        'ok',
+        `FREE STORE User ${res.user.user_code} is now ${
+          res.user.status === 'blocked' ? 'Blocked' : 'Active'
+        }.`
+      );
+      await loadOverview();
+      if (selectedUserDetail && selectedUserDetail.user.id === userId) {
+        await openUserDetail(userId);
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to update FREE STORE user status.');
     }
   }
 
@@ -1067,14 +1094,19 @@ export function AdminGetFreeRewardsTabs({
         </div>
       )}
 
-      {/* USER & POINTS MANAGEMENT */}
+      {/* FREE STORE USERS MANAGEMENT */}
       {activeTab === 'users' && (
         <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
-              <Coins className="w-4 h-4 text-[#C69316]" />
-              <span>User &amp; Points Management</span>
-            </h2>
+            <div>
+              <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
+                <Coins className="w-4 h-4 text-[#C69316]" />
+                <span>FREE STORE USERS ({data.users.length})</span>
+              </h2>
+              <p className="text-[11px] text-[#9A7B2C] mt-0.5">
+                Isolated FREE STORE accounts (FS User IDs). Completely separate from VIP USERS.
+              </p>
+            </div>
             <div className="flex items-center gap-2">
               <div className="relative">
                 <Search className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
@@ -1082,7 +1114,7 @@ export function AdminGetFreeRewardsTabs({
                   type="text"
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="Search User ID, name, contact..."
+                  placeholder="Search FS User ID, name, contact..."
                   className="ps-9 pe-3 py-2 text-xs border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
               </div>
@@ -1100,45 +1132,82 @@ export function AdminGetFreeRewardsTabs({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                  <th className="py-2.5 px-3">User ID</th>
+                  <th className="py-2.5 px-3">FREE STORE ID</th>
                   <th className="py-2.5 px-3">Username / Contact</th>
+                  <th className="py-2.5 px-3">Activation Code</th>
+                  <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3">Balance</th>
                   <th className="py-2.5 px-3">Referrals</th>
                   <th className="py-2.5 px-3">Ads</th>
-                  <th className="py-2.5 px-3 text-right">Inspect / Adjust</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
-                {filteredUsers.map((u) => (
-                  <tr key={u.user_id}>
-                    <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#5F4509]">
-                      {u.user_code}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-semibold">{u.username}</div>
-                      <div className="text-[11px] text-[#8C6D1F]">{u.contact_value}</div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#1D4ED8]">
-                      {u.points_balance} pts
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-tabular">
-                      {u.total_referral_count} (+{u.total_referral_points})
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-tabular">
-                      {u.total_ads_watched} (+{u.total_ad_points})
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void openUserDetail(u.user_id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Manage</span>
-                      </button>
+                {filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-[#9A7B2C]">
+                      No FREE STORE accounts registered yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredUsers.map((u) => (
+                    <tr key={u.user_id}>
+                      <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#5F4509]">
+                        {u.user_code}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold">{u.username}</div>
+                        <div className="text-[11px] text-[#8C6D1F]">{u.contact_value}</div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-tabular text-[#7A5B11]">
+                        {u.activation_code_used || '—'}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded font-bold ${
+                            u.status === 'blocked'
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {u.status === 'blocked' ? 'Blocked' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#1D4ED8]">
+                        {u.points_balance} pts
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-tabular">
+                        {u.total_referral_count} (+{u.total_referral_points})
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-tabular">
+                        {u.total_ads_watched} (+{u.total_ad_points})
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFreeUserStatus(u.user_id, u.status)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                              u.status === 'blocked'
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                            }`}
+                          >
+                            {u.status === 'blocked' ? 'Unblock' : 'Block'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openUserDetail(u.user_id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Manage</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -1448,22 +1517,46 @@ export function AdminGetFreeRewardsTabs({
                 <div className="flex items-start justify-between gap-4 border-b border-[#EFE7D4] pb-3">
                   <div>
                     <h3 className="text-lg font-bold text-[#7A5B11]">
-                      User ID {selectedUserDetail.user.user_code} ({selectedUserDetail.user.username})
+                      FREE STORE ID {selectedUserDetail.user.user_code} ({selectedUserDetail.user.username})
                     </h3>
                     <p className="text-xs text-[#8C6D1F]">
                       {selectedUserDetail.user.contact_value} &bull; Referral Code:{' '}
                       <span className="font-mono-tabular font-bold">
                         {selectedUserDetail.profile.referral_code}
+                      </span>{' '}
+                      &bull; Activation Code:{' '}
+                      <span className="font-mono-tabular font-bold">
+                        {selectedUserDetail.user.activation_code_used || '—'}
                       </span>
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedUserDetail(null)}
-                    className="p-1 rounded-lg text-[#8C6D1F] hover:bg-[#FAF7F0] cursor-pointer"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleToggleFreeUserStatus(
+                          selectedUserDetail.user.id,
+                          selectedUserDetail.user.status
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                        selectedUserDetail.user.status === 'blocked'
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                      }`}
+                    >
+                      {selectedUserDetail.user.status === 'blocked'
+                        ? 'Unblock Account'
+                        : 'Block Account'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedUserDetail(null)}
+                      className="p-1 rounded-lg text-[#8C6D1F] hover:bg-[#FAF7F0] cursor-pointer"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-3 text-xs">

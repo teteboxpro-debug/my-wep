@@ -3,8 +3,10 @@ import { getDb, getSettingsMap } from './db.ts';
 import { clearSessionCookie, generateRandomToken, hashToken } from './security.ts';
 
 export const USER_COOKIE_NAME = 'etebox_user_session';
+export const FREE_STORE_COOKIE_NAME = 'etebox_free_store_session';
 export const ADMIN_COOKIE_NAME = 'etebox_admin_session';
 export const USER_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Exact 3-hour user session
+export const FREE_STORE_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Exact 3-hour FREE STORE session
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Admin session TTL
 
 export interface AuthenticatedUser {
@@ -25,15 +27,32 @@ export interface AuthenticatedUser {
   session_expires_at?: string;
 }
 
+export interface AuthenticatedFreeUser {
+  id: number;
+  user_code: string;
+  username: string;
+  contact_type: 'telegram' | 'whatsapp' | 'email';
+  contact_value: string;
+  referral_code: string;
+  points_balance: number;
+  status: 'active' | 'blocked';
+  last_login: string | null;
+  created_at: string;
+  session_expires_at?: string;
+}
+
 export interface AuthenticatedAdmin {
   id: number;
   username: string;
+  reauth_at?: string | null;
+  session_token_hash?: string;
 }
 
 declare global {
   namespace Express {
     interface Request {
       user?: AuthenticatedUser;
+      freeUser?: AuthenticatedFreeUser;
       admin?: AuthenticatedAdmin;
     }
   }
@@ -42,21 +61,23 @@ declare global {
 export function createSession(
   role: 'user' | 'admin',
   subjectId: number,
-  ttlMs = role === 'user' ? USER_SESSION_TTL_MS : SESSION_TTL_MS
-): { token: string; expiresAt: string } {
+  ttlMs = role === 'user' ? USER_SESSION_TTL_MS : SESSION_TTL_MS,
+  ipAddress?: string | null
+): { token: string; tokenHash: string; expiresAt: string } {
   const db = getDb();
   const rawToken = generateRandomToken(32);
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const reauthAt = role === 'admin' ? new Date().toISOString() : null;
 
   // Prune expired sessions opportunistically
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
 
   db.prepare(
-    'INSERT INTO sessions (token_hash, role, subject_id, expires_at) VALUES (?, ?, ?, ?)'
-  ).run(tokenHash, role, subjectId, expiresAt);
+    'INSERT INTO sessions (token_hash, role, subject_id, expires_at, reauth_at, ip_address) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(tokenHash, role, subjectId, expiresAt, reauthAt, ipAddress || null);
 
-  return { token: rawToken, expiresAt };
+  return { token: rawToken, tokenHash, expiresAt };
 }
 
 export function revokeSessionToken(rawToken: string | undefined): void {
@@ -71,6 +92,43 @@ export function revokeAllSubjectSessions(role: 'user' | 'admin', subjectId: numb
     role,
     subjectId
   );
+}
+
+export function createFreeStoreSession(
+  freeUserId: number,
+  ttlMs = FREE_STORE_SESSION_TTL_MS,
+  ipAddress?: string | null
+): { token: string; tokenHash: string; expiresAt: string } {
+  const db = getDb();
+  const rawToken = generateRandomToken(32);
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+
+  db.prepare('DELETE FROM free_store_sessions WHERE expires_at <= ?').run(new Date().toISOString());
+  db.prepare(
+    'INSERT INTO free_store_sessions (token_hash, free_user_id, expires_at, ip_address) VALUES (?, ?, ?, ?)'
+  ).run(tokenHash, freeUserId, expiresAt, ipAddress || null);
+
+  return { token: rawToken, tokenHash, expiresAt };
+}
+
+export function revokeFreeStoreSessionToken(rawToken: string | undefined): void {
+  if (!rawToken) return;
+  const db = getDb();
+  try {
+    db.prepare('DELETE FROM free_store_sessions WHERE token_hash = ?').run(hashToken(rawToken));
+  } catch {
+    // ignore if table not initialized yet
+  }
+}
+
+export function revokeAllFreeUserSessions(freeUserId: number): void {
+  const db = getDb();
+  try {
+    db.prepare('DELETE FROM free_store_sessions WHERE free_user_id = ?').run(freeUserId);
+  } catch {
+    // ignore if table not initialized yet
+  }
 }
 
 /**
@@ -163,6 +221,85 @@ export function requireUser(req: Request, res: Response, next: NextFunction): vo
   });
 }
 
+/**
+ * Verifies a valid, unexpired 3-hour FREE STORE session strictly against
+ * free_store_sessions + free_store_users. Never reads VIP users or VIP cookies.
+ */
+export function requireAuthenticatedFreeUser(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  const rawToken = req.cookies?.[FREE_STORE_COOKIE_NAME] as string | undefined;
+  if (!rawToken) {
+    res.status(401).json({ error: 'FREE STORE authentication required.' });
+    return;
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  let session: { free_user_id: number; expires_at: string } | undefined;
+  try {
+    session = db
+      .prepare(
+        `SELECT free_user_id, expires_at FROM free_store_sessions
+         WHERE token_hash = ? AND expires_at > ?`
+      )
+      .get(hashToken(rawToken), now) as
+      | { free_user_id: number; expires_at: string }
+      | undefined;
+  } catch {
+    clearSessionCookie(res, req, FREE_STORE_COOKIE_NAME);
+    res.status(401).json({ error: 'FREE STORE authentication required.' });
+    return;
+  }
+
+  if (!session) {
+    try {
+      db.prepare('DELETE FROM free_store_sessions WHERE token_hash = ?').run(hashToken(rawToken));
+    } catch {
+      // ignore
+    }
+    clearSessionCookie(res, req, FREE_STORE_COOKIE_NAME);
+    res.status(401).json({
+      sessionExpired: true,
+      error: 'Your FREE STORE session has expired. Please sign in again.',
+    });
+    return;
+  }
+
+  const freeUser = db
+    .prepare(
+      `SELECT id, user_code, username, contact_type, contact_value, referral_code,
+              points_balance, status, last_login, created_at
+       FROM free_store_users WHERE id = ?`
+    )
+    .get(session.free_user_id) as AuthenticatedFreeUser | undefined;
+
+  if (!freeUser) {
+    revokeFreeStoreSessionToken(rawToken);
+    clearSessionCookie(res, req, FREE_STORE_COOKIE_NAME);
+    res.status(401).json({ error: 'FREE STORE account not found.' });
+    return;
+  }
+
+  if (freeUser.status === 'blocked') {
+    revokeAllFreeUserSessions(freeUser.id);
+    clearSessionCookie(res, req, FREE_STORE_COOKIE_NAME);
+    res.status(403).json({
+      blocked: true,
+      error: 'YOUR FREE STORE ACCOUNT HAS BEEN BLOCKED. Please contact support.',
+    });
+    return;
+  }
+
+  req.freeUser = {
+    ...freeUser,
+    session_expires_at: session.expires_at,
+  };
+  next();
+}
+
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const rawToken = req.cookies?.[ADMIN_COOKIE_NAME] as string | undefined;
   if (!rawToken) {
@@ -172,12 +309,13 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 
   const db = getDb();
   const now = new Date().toISOString();
+  const tokenHash = hashToken(rawToken);
   const session = db
     .prepare(
-      `SELECT subject_id FROM sessions
+      `SELECT subject_id, reauth_at FROM sessions
        WHERE token_hash = ? AND role = 'admin' AND expires_at > ?`
     )
-    .get(hashToken(rawToken), now) as { subject_id: number } | undefined;
+    .get(tokenHash, now) as { subject_id: number; reauth_at: string | null } | undefined;
 
   if (!session) {
     clearSessionCookie(res, req, ADMIN_COOKIE_NAME);
@@ -187,7 +325,7 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 
   const admin = db
     .prepare('SELECT id, username FROM admins WHERE id = ?')
-    .get(session.subject_id) as AuthenticatedAdmin | undefined;
+    .get(session.subject_id) as { id: number; username: string } | undefined;
 
   if (!admin) {
     revokeSessionToken(rawToken);
@@ -196,6 +334,20 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
     return;
   }
 
-  req.admin = admin;
+  req.admin = {
+    ...admin,
+    reauth_at: session.reauth_at,
+    session_token_hash: tokenHash,
+  };
   next();
 }
+
+export function isAdminRecentlyReauthenticated(
+  admin: AuthenticatedAdmin | undefined,
+  maxAgeMs = 15 * 60 * 1000
+): boolean {
+  if (!admin?.reauth_at) return false;
+  const ts = Date.parse(admin.reauth_at);
+  return !Number.isNaN(ts) && Date.now() - ts <= maxAgeMs;
+}
+

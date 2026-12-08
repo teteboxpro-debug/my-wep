@@ -6,17 +6,25 @@ import {
   findGetFreeVideoCodeByCode,
   findGetFreeVideoCodeById,
   getGetFreeSettings,
+  listCloudStorageButtons,
   listGetFreeVideoCodes,
   toggleGetFreeVideoCode,
+  updateCloudStorageButtons,
   updateGetFreeSettings,
   updateGetFreeVideoCode,
 } from '../getFreeDb.ts';
+import { getDb } from '../db.ts';
 import { requireAdmin } from '../middleware.ts';
-import { createRateLimiter, validateSafeUrl } from '../security.ts';
+import {
+  createRateLimiter,
+  derivePurposeSecret,
+  validateSafeUrl,
+} from '../security.ts';
+import { logAdminAudit } from '../securityDb.ts';
 
 const TOKEN_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
-const TOKEN_SIGNING_KEY =
-  process.env.GET_FREE_TOKEN_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const TOKEN_SIGNING_KEY: string | Buffer =
+  process.env.GET_FREE_TOKEN_SECRET?.trim() || derivePurposeSecret('get_free_token');
 
 interface GetFreeTokenPayload {
   scope: 'get_free';
@@ -117,19 +125,25 @@ const verifyVideoLimiter = createRateLimiter({
 export const getFreePublicRouter = express.Router();
 
 /**
- * Returns ONLY the public Telegram channel link for obtaining codes.
- * Never exposes the general access code, storage URL, or video links.
+ * Public FREE STORE health check & entry GET ACCESS CODE button configuration.
+ * Never exposes the general entry access password, storage URLs, or video links.
  */
 getFreePublicRouter.get('/public', (_req, res) => {
   const settings = getGetFreeSettings();
-  const safeTelegramUrl = validateSafeUrl(settings.telegram_channel_url, true) || '';
+  const safeGetCodeUrl =
+    settings.entry_get_code_enabled === 1
+      ? validateSafeUrl(settings.entry_get_code_url, false) || ''
+      : '';
+  const getCodeEnabled = settings.entry_get_code_enabled === 1 && Boolean(safeGetCodeUrl);
   res.json({
-    telegram_channel_url: safeTelegramUrl,
+    ok: true,
+    get_code_enabled: getCodeEnabled,
+    get_code_url: getCodeEnabled ? safeGetCodeUrl : '',
   });
 });
 
 /**
- * Verifies the general GET FREE access code on the server.
+ * Verifies the general FREE STORE access code on the server.
  * Issues a signed session token and returns the free content metadata only after verification.
  */
 getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
@@ -147,7 +161,7 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
   if (!expectedCode || !timingSafeCompareCode(providedCode, expectedCode)) {
     res.status(401).json({
       ok: false,
-      error: 'Incorrect access code. Please get the latest code from our Telegram channel.',
+      error: 'Incorrect access code. Please check your code and try again.',
     });
     return;
   }
@@ -155,6 +169,12 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
   const token = signGetFreeToken(expectedCode);
   const safeTelegramUrl = validateSafeUrl(settings.telegram_channel_url, true) || '';
   const safeStorageUrl = validateSafeUrl(settings.free_storage_url, true) || '';
+  const safeSupportUrl = validateSafeUrl(settings.support_contact_url, true) || '';
+  const cloudButtons = listCloudStorageButtons(false).map((btn) => ({
+    slot: btn.slot,
+    label: btn.label,
+    url: validateSafeUrl(btn.url, false) || '',
+  })).filter((btn) => Boolean(btn.url));
 
   res.json({
     ok: true,
@@ -162,8 +182,39 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
     content: {
       telegram_channel_url: safeTelegramUrl,
       free_storage_url: safeStorageUrl,
+      support_contact_url: safeSupportUrl,
+      request_access_enabled: settings.request_access_enabled === 1 ? 1 : 0,
+      cloud_buttons: cloudButtons,
     },
   });
+});
+
+/**
+ * Returns active Cloud Storage buttons ONLY for a valid signed FREE STORE session token.
+ */
+getFreePublicRouter.get('/cloud-buttons', (req, res) => {
+  const settings = getGetFreeSettings();
+  const token =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  if (!verifyGetFreeToken(token, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const cloudButtons = listCloudStorageButtons(false)
+    .map((btn) => ({
+      slot: btn.slot,
+      label: btn.label,
+      url: validateSafeUrl(btn.url, false) || '',
+    }))
+    .filter((btn) => Boolean(btn.url));
+
+  res.json({ ok: true, cloud_buttons: cloudButtons });
 });
 
 /**
@@ -258,10 +309,80 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     return;
   }
 
+  let supportContactUrl: string | undefined;
+  if (req.body?.support_contact_url !== undefined) {
+    const validatedSupport = validateSafeUrl(
+      String(req.body.support_contact_url ?? ''),
+      true
+    );
+    if (validatedSupport === null) {
+      res.status(400).json({
+        error: 'GET FREE Support Contact URL must be a valid http:// or https:// URL.',
+      });
+      return;
+    }
+    supportContactUrl = validatedSupport;
+  }
+
+  let requestAccessEnabled: number | undefined;
+  if (req.body?.request_access_enabled !== undefined) {
+    const raw = req.body.request_access_enabled;
+    requestAccessEnabled =
+      raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
+  }
+
+  let entryGetCodeEnabled: number | undefined;
+  if (req.body?.entry_get_code_enabled !== undefined) {
+    const raw = req.body.entry_get_code_enabled;
+    entryGetCodeEnabled =
+      raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
+  }
+
+  let entryGetCodeUrl: string | undefined;
+  if (req.body?.entry_get_code_url !== undefined) {
+    const validatedGetCode = validateSafeUrl(String(req.body.entry_get_code_url ?? ''), true);
+    if (validatedGetCode === null) {
+      res.status(400).json({
+        error: 'GET ACCESS CODE URL must be a valid http:// or https:// URL.',
+      });
+      return;
+    }
+    entryGetCodeUrl = validatedGetCode;
+  }
+
+  const currentSettings = getGetFreeSettings();
+  const finalGetCodeEnabled =
+    entryGetCodeEnabled !== undefined
+      ? entryGetCodeEnabled
+      : currentSettings.entry_get_code_enabled;
+  const finalGetCodeUrl =
+    entryGetCodeUrl !== undefined ? entryGetCodeUrl : currentSettings.entry_get_code_url;
+
+  if (finalGetCodeEnabled === 1 && !validateSafeUrl(finalGetCodeUrl, false)) {
+    res.status(400).json({
+      error: 'GET ACCESS CODE button is enabled and requires a valid http:// or https:// URL.',
+    });
+    return;
+  }
+
   const updated = updateGetFreeSettings({
     access_code: accessCode,
     telegram_channel_url: telegramChannelUrl,
     free_storage_url: freeStorageUrl,
+    support_contact_url: supportContactUrl,
+    request_access_enabled: requestAccessEnabled,
+    entry_get_code_enabled: entryGetCodeEnabled,
+    entry_get_code_url: entryGetCodeUrl,
+  });
+
+  logAdminAudit(getDb(), {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'GET_FREE_SETTINGS_UPDATED',
+    targetType: 'get_free_settings',
+    targetId: 1,
+    details: 'Updated GET FREE general settings, support contact, and entry GET ACCESS CODE configuration.',
+    req,
   });
 
   res.json({ ok: true, settings: updated });
@@ -391,3 +512,82 @@ getFreeAdminRouter.delete('/video-codes/:id', (req, res) => {
 
   res.json({ ok: true });
 });
+
+getFreeAdminRouter.get('/cloud-buttons', (_req, res) => {
+  const buttons = listCloudStorageButtons(true);
+  res.json({ buttons });
+});
+
+getFreeAdminRouter.put('/cloud-buttons', (req, res) => {
+  const rawButtons = req.body?.buttons;
+  if (!Array.isArray(rawButtons) || rawButtons.length !== 5) {
+    res.status(400).json({
+      error: 'Exactly 5 Cloud Storage button entries (slots 1 to 5) are required.',
+    });
+    return;
+  }
+
+  const seenSlots = new Set<number>();
+  const sanitized: Array<{ slot: number; label: string; url: string; is_enabled: number }> = [];
+
+  for (const item of rawButtons) {
+    const slot = Number(item?.slot);
+    if (!Number.isInteger(slot) || slot < 1 || slot > 5 || seenSlots.has(slot)) {
+      res.status(400).json({ error: 'Invalid Cloud Storage slot number (must be 1 to 5).' });
+      return;
+    }
+    seenSlots.add(slot);
+
+    const label = String(item?.label ?? '')
+      .replace(/[\r\n\t\x00-\x1f]/g, ' ')
+      .trim()
+      .slice(0, 60);
+    const isEnabled =
+      item?.is_enabled === true || item?.is_enabled === 1 || item?.is_enabled === '1' ? 1 : 0;
+
+    if (!label) {
+      res.status(400).json({
+        error: `Cloud Storage Button ${slot} name cannot be empty.`,
+      });
+      return;
+    }
+
+    const validatedUrl = validateSafeUrl(String(item?.url ?? ''), true);
+    if (validatedUrl === null) {
+      res.status(400).json({
+        error: `Cloud Storage Button ${slot} URL must be a valid http:// or https:// URL.`,
+      });
+      return;
+    }
+
+    if (isEnabled === 1 && !validatedUrl) {
+      res.status(400).json({
+        error: `Cloud Storage Button ${slot} is enabled and requires a valid destination URL.`,
+      });
+      return;
+    }
+
+    sanitized.push({
+      slot,
+      label,
+      url: validatedUrl,
+      is_enabled: isEnabled,
+    });
+  }
+
+  sanitized.sort((a, b) => a.slot - b.slot);
+  const updated = updateCloudStorageButtons(sanitized);
+
+  logAdminAudit(getDb(), {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'GET_FREE_CLOUD_BUTTONS_UPDATED',
+    targetType: 'get_free_cloud_buttons',
+    targetId: 1,
+    details: `Updated 5 Cloud Storage buttons (${updated.filter((b) => b.is_enabled === 1).length} enabled).`,
+    req,
+  });
+
+  res.json({ ok: true, buttons: updated });
+});
+

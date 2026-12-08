@@ -35,6 +35,7 @@ router.get('/settings/public', (_req, res) => {
       telegram_link: settings.telegram_link || '',
       whatsapp_link: settings.whatsapp_link || '',
       support_link: settings.support_link || '',
+      vip_support_contact_url: settings.vip_support_contact_url || '',
       payment_url: settings.payment_url || '',
       instagram_link: settings.instagram_link || '',
       twitter_link: settings.twitter_link || '',

@@ -9,20 +9,17 @@ import {
   USER_COOKIE_NAME,
   USER_SESSION_TTL_MS,
 } from '../middleware.ts';
-import {
-  hashSignal,
-  processRegistrationReferral,
-} from '../getFreeRewardsDb.ts';
-import {
-  clearSessionCookie,
+import { clearSessionCookie,
   createRateLimiter,
   generateRandomToken,
   generateSevenDigitUserId,
+  getClientIp,
   hashToken,
   normalizeContact,
   parseLoginIdentifier,
   setSessionCookie,
 } from '../security.ts';
+import { logSecurityEvent } from '../securityDb.ts';
 import {
   ACCESS_FEE_STARS,
   createTelegramStarsInvoiceLink,
@@ -42,14 +39,6 @@ const registerLimiter = createRateLimiter({
   max: 12,
   keyPrefix: 'user_register',
 });
-
-function getClientIp(req: import('express').Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
-  }
-  return req.ip || 'unknown';
-}
 
 function getLoginFailureMessage(attemptNumber: number): string {
   if (attemptNumber === 1) {
@@ -138,30 +127,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       return;
     }
 
-    const rawReferralCode =
-      typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim() : '';
-
-    // Detect if the browser currently holds an active user session (used for self-referral anti-abuse)
-    let actorSessionUserId: number | null = null;
-    const existingRawToken = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
-    if (existingRawToken) {
-      const existingSess = db
-        .prepare(
-          `SELECT subject_id FROM sessions
-           WHERE token_hash = ? AND role = 'user' AND expires_at > ?`
-        )
-        .get(hashToken(existingRawToken), new Date().toISOString()) as
-        | { subject_id: number }
-        | undefined;
-      if (existingSess) {
-        actorSessionUserId = existingSess.subject_id;
-      }
-    }
-
-    const clientIpHash = hashSignal(getClientIp(req));
-    const userAgentHash = hashSignal(String(req.headers['user-agent'] || ''));
-
-    // Generate permanent unique 7-digit User ID
+    // Generate permanent unique 7-digit VIP User ID
     let userCode = generateSevenDigitUserId();
     while (db.prepare('SELECT id FROM users WHERE user_code = ?').get(userCode)) {
       userCode = generateSevenDigitUserId();
@@ -193,29 +159,23 @@ router.post('/register', registerLimiter, async (req, res) => {
         `INSERT INTO notifications (type, message, is_read)
          VALUES ('access_request', ?, 0)`
       ).run(
-        `New user registered: ID ${userCode} (${normalized.type.toUpperCase()}: ${normalized.value}). Awaiting access code.`
+        `New VIP user registered: ID ${userCode} (${normalized.type.toUpperCase()}: ${normalized.value}). Awaiting access code.`
       );
 
-      const referralResult = processRegistrationReferral(db, {
-        newUserId: userId,
-        newContactType: normalized.type,
-        newContactValue: normalized.value,
-        rawReferralCode,
-        actorSessionUserId,
-        ipHash: clientIpHash,
-        uaHash: userAgentHash,
-      });
-
-      return { userId, referralResult };
+      return { userId };
     });
 
-    const { userId, referralResult } = tx();
-    const { token, expiresAt } = createSession('user', userId, USER_SESSION_TTL_MS);
+    const { userId } = tx();
+    const { token, expiresAt } = createSession(
+      'user',
+      userId,
+      USER_SESSION_TTL_MS,
+      getClientIp(req)
+    );
     setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
 
     res.status(201).json({
       ok: true,
-      referral: referralResult,
       user: {
         id: userId,
         user_code: userCode,
@@ -425,6 +385,15 @@ router.post('/login', authLimiter, async (req, res) => {
       if (willBlock) {
         revokeAllSubjectSessions('user', user.id);
         clearSessionCookie(res, req, USER_COOKIE_NAME);
+        logSecurityEvent(db, {
+          severity: 'warning',
+          eventType: 'USER_ACCOUNT_LOCKED_FAILED_LOGINS',
+          actorType: 'user',
+          actorIdentifier: user.user_code,
+          ipAddress: clientIp,
+          path: req.originalUrl,
+          details: 'User account blocked automatically after 5 failed password attempts.',
+        });
       }
 
       res.status(willBlock ? 403 : 401).json({
@@ -445,7 +414,12 @@ router.post('/login', authLimiter, async (req, res) => {
       'UPDATE users SET login_failed_attempts = 0, last_login = ? WHERE id = ?'
     ).run(now, user.id);
 
-    const { token, expiresAt } = createSession('user', user.id, USER_SESSION_TTL_MS);
+    const { token, expiresAt } = createSession(
+      'user',
+      user.id,
+      USER_SESSION_TTL_MS,
+      getClientIp(req)
+    );
     setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
 
     res.json({

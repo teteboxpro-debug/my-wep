@@ -258,6 +258,99 @@ export function clearSessionCookie(res: Response, req: Request, name: string): v
   }
 }
 
+export function parseTrustProxy(): boolean | number | string {
+  const raw = (process.env.TRUST_PROXY ?? '1').trim();
+  if (!raw || raw.toLowerCase() === 'false' || raw === '0') return false;
+  if (raw.toLowerCase() === 'true') return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw;
+}
+
+export function getClientIp(req: Request): string {
+  return (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+}
+
+export function getAllowedOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const rawList = [
+    process.env.ALLOWED_ORIGINS || '',
+    process.env.APP_URL || '',
+  ]
+    .join(',')
+    .split(',');
+
+  for (const candidate of rawList) {
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed === 'MY_APP_URL') continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed env entries safely
+    }
+  }
+  return allowed;
+}
+
+export function isOriginAllowed(
+  rawOriginOrReferer: string | undefined,
+  hostHeader: string
+): boolean {
+  if (!rawOriginOrReferer || typeof rawOriginOrReferer !== 'string') return false;
+  try {
+    const parsed = new URL(rawOriginOrReferer);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (hostHeader && parsed.host === hostHeader) {
+      return true;
+    }
+    const configured = getAllowedOrigins();
+    return configured.has(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
+export function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (!origin) {
+    next();
+    return;
+  }
+
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim();
+
+  if (!isOriginAllowed(origin, host)) {
+    if (req.originalUrl.startsWith('/api')) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    next();
+    return;
+  }
+
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, X-Requested-With, X-Get-Free-Token, X-Telegram-Bot-Api-Secret-Token'
+  );
+
+  if (req.method.toUpperCase() === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+}
+
 export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
@@ -277,28 +370,37 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     return;
   }
 
-  const customHeader = req.headers['x-requested-with'];
-  if (customHeader === 'XMLHttpRequest') {
-    next();
-    return;
-  }
-
-  const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
     .toString()
     .split(',')[0]
     .trim();
 
-  if (origin && host) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === host) {
-        next();
-        return;
-      }
-    } catch {
-      // fall through to 403
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+
+  // Whenever Origin is present, strictly verify it (never bypass via X-Requested-With)
+  if (origin) {
+    if (isOriginAllowed(origin, host)) {
+      next();
+      return;
     }
+    res.status(403).json({ error: 'CSRF validation failed.' });
+    return;
+  }
+
+  if (referer) {
+    if (isOriginAllowed(referer, host)) {
+      next();
+      return;
+    }
+    res.status(403).json({ error: 'CSRF validation failed.' });
+    return;
+  }
+
+  // Fallback for same-origin/privacy-stripped XHR clients that do not attach Origin/Referer
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') {
+    next();
+    return;
   }
 
   res.status(403).json({ error: 'CSRF validation failed.' });
@@ -325,10 +427,7 @@ export function createRateLimiter(options: {
       }
     }
 
-    const ip =
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.ip ||
-      'unknown';
+    const ip = getClientIp(req);
     const key = `${options.keyPrefix}:${ip}`;
     const existing = buckets.get(key);
 
@@ -505,4 +604,173 @@ export function validateDownloadLinkOrRef(rawValue: string): string | null {
   // Format 2: Standard http/https URL
   return validateSafeUrl(trimmed, false);
 }
+
+// ============================================================
+// SIGNED SERVER PAYLOADS & RFC 6238 TOTP 2FA HELPERS
+// ============================================================
+
+export function derivePurposeSecret(purpose: string): Buffer {
+  return crypto
+    .createHmac('sha256', getServerEncryptionKey())
+    .update(`purpose:${purpose}`, 'utf8')
+    .digest();
+}
+
+export function signServerPayload(
+  payload: Record<string, unknown>,
+  ttlMs: number
+): string {
+  const now = Date.now();
+  const fullPayload = {
+    ...payload,
+    iat: now,
+    exp: now + ttlMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getServerEncryptionKey())
+    .update(payloadB64, 'utf8')
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+export function verifyServerPayload(
+  token: string,
+  expectedPurpose: string
+): Record<string, unknown> | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, providedSig] = parts;
+  if (!payloadB64 || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getServerEncryptionKey())
+    .update(payloadB64, 'utf8')
+    .digest('base64url');
+
+  if (!timingSafeEqualStr(providedSig, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as Record<string, unknown>;
+    if (parsed.purpose !== expectedPurpose) return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function generateBase32Secret(byteLength = 20): string {
+  const bytes = crypto.randomBytes(byteLength);
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(base32Input: string): Buffer | null {
+  const cleaned = base32Input.replace(/=+$/g, '').replace(/\s+/g, '').toUpperCase();
+  if (!cleaned || !/^[A-Z2-7]+$/.test(cleaned)) return null;
+
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx === -1) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+export function buildOtpAuthUri(params: {
+  issuer: string;
+  accountName: string;
+  secret: string;
+}): string {
+  const issuerEnc = encodeURIComponent(params.issuer);
+  const label = `${issuerEnc}:${encodeURIComponent(params.accountName)}`;
+  return `otpauth://totp/${label}?secret=${encodeURIComponent(params.secret)}&issuer=${issuerEnc}&algorithm=SHA1&digits=6&period=30`;
+}
+
+export function generateTotpCode(
+  base32Secret: string,
+  timestampMs = Date.now(),
+  periodSec = 30
+): string | null {
+  const key = decodeBase32(base32Secret);
+  if (!key || key.length === 0) return null;
+
+  const counter = Math.floor(timestampMs / 1000 / periodSec);
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  counterBuf.writeUInt32BE(counter >>> 0, 4);
+
+  const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+
+  const otp = binary % 1_000_000;
+  return String(otp).padStart(6, '0');
+}
+
+export function verifyTotpCode(
+  base32Secret: string,
+  rawCode: string,
+  windowSteps = 1,
+  nowMs = Date.now()
+): boolean {
+  const cleaned = (rawCode || '').replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(cleaned)) return false;
+
+  for (let offset = -windowSteps; offset <= windowSteps; offset++) {
+    const candidate = generateTotpCode(base32Secret, nowMs + offset * 30_000, 30);
+    if (candidate && timingSafeEqualStr(cleaned, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function generateRecoveryCodes(count = 8): string[] {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const codes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = crypto.randomBytes(8);
+    let raw = '';
+    for (let j = 0; j < 8; j++) {
+      raw += alphabet[bytes[j] % alphabet.length];
+    }
+    codes.push(`${raw.slice(0, 4)}-${raw.slice(4, 8)}`);
+  }
+  return codes;
+}
+
 

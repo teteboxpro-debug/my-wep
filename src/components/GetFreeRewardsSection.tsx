@@ -11,6 +11,7 @@ import {
   EyeOff,
   Gift,
   History,
+  KeyRound,
   LogIn,
   LogOut,
   PackageCheck,
@@ -24,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
-import type { ContactType, Language, User } from '../types';
+import type { ContactType, FreeStoreUser, Language } from '../types';
 
 export interface RewardsProfile {
   user_id: number;
@@ -102,25 +103,33 @@ interface RewardsOverviewResponse {
   transactions: RewardsTxRow[];
   purchases: PointsStorePurchase[];
   products: PointsStoreProduct[];
+  requestAccessSupport?: {
+    enabled: boolean;
+    supportContactUrl: string;
+  };
 }
 
 interface GetFreeRewardsSectionProps {
   lang: Language;
-  currentUser: User | null;
+  currentFreeUser: FreeStoreUser | null;
   pendingReferralCode?: string;
-  onUserAuthenticated: (user: User) => void;
-  onUserLogout: () => Promise<void>;
+  fallbackSupportContactUrl?: string;
+  fallbackRequestAccessEnabled?: boolean;
+  onFreeUserAuthenticated: (user: FreeStoreUser) => void;
+  onFreeUserLogout: () => Promise<void>;
 }
 
 const COPY_MAP = {
   en: {
     portalTitle: 'POINTS, REFERRALS & REWARDS',
     portalSubtitle:
-      'Sign in or create a free account to track your User ID, share your referral link, watch verified video ads, and redeem rewards.',
+      'Sign in or create a FREE STORE account using your activation code to track your FS User ID, share your referral link, watch verified video ads, and redeem rewards.',
     signInTab: 'Sign In',
     createTab: 'Create Free Account',
-    identifierLabel: 'User ID / Telegram / WhatsApp / Email',
-    identifierPlaceholder: 'e.g. 1234567, @username, or name@example.com',
+    identifierLabel: 'FREE STORE ID / Telegram / WhatsApp / Email',
+    identifierPlaceholder: 'e.g. FS1234567, @username, or name@example.com',
+    activationCodeLabel: 'FREE STORE Activation Code',
+    activationCodePlaceholder: 'Enter your FREE STORE activation code',
     contactMethod: 'Contact Method',
     telegram: 'Telegram Username',
     whatsapp: 'WhatsApp Number',
@@ -134,6 +143,9 @@ const COPY_MAP = {
     myBalance: 'MY POINTS BALANCE',
     pts: 'POINTS',
     userId: 'User ID',
+    requestAccessCode: 'REQUEST ACCESS CODE',
+    copyRequestMsg: 'Copy Request Message',
+    copiedRequestMsg: 'Message Copied!',
     payWithPoints: 'PAY WITH POINTS',
     earnTab: 'EARN & HISTORY',
     storeTab: 'PAY WITH POINTS',
@@ -194,11 +206,13 @@ const COPY_MAP = {
   ar: {
     portalTitle: 'النقاط والإحالات والمكافآت',
     portalSubtitle:
-      'سجّل الدخول أو أنشئ حسابًا مجانيًا للحصول على معرّف المستخدم الخاص بك، ورابط الإحالة الدائم، ومشاهدة إعلانات الفيديو واستبدال النقاط.',
+      'سجّل الدخول أو أنشئ حساباً في المتجر المجاني باستخدام رمز التفعيل للحصول على معرّفك الخاص، ورابط الإحالة الدائم، ومشاهدة الإعلانات واستبدال النقاط.',
     signInTab: 'تسجيل الدخول',
     createTab: 'إنشاء حساب مجاني',
-    identifierLabel: 'معرّف المستخدم / تيليجرام / واتساب / البريد الإلكتروني',
-    identifierPlaceholder: 'مثال: 1234567 أو @username أو name@example.com',
+    identifierLabel: 'معرّف المتجر المجاني / تيليجرام / واتساب / البريد الإلكتروني',
+    identifierPlaceholder: 'مثال: FS1234567 أو @username أو name@example.com',
+    activationCodeLabel: 'رمز تفعيل المتجر المجاني',
+    activationCodePlaceholder: 'أدخل رمز تفعيل حساب المتجر المجاني',
     contactMethod: 'وسيلة التواصل',
     telegram: 'معرّف تيليجرام',
     whatsapp: 'رقم واتساب',
@@ -212,6 +226,9 @@ const COPY_MAP = {
     myBalance: 'رصيد نقاطي',
     pts: 'نقطة',
     userId: 'معرّف المستخدم',
+    requestAccessCode: 'طلب رمز الدخول (REQUEST ACCESS CODE)',
+    copyRequestMsg: 'نسخ رسالة الطلب',
+    copiedRequestMsg: 'تم نسخ الرسالة!',
     payWithPoints: 'الدفع بالنقاط',
     earnTab: 'اكسب النقاط والسجل',
     storeTab: 'الدفع بالنقاط',
@@ -271,11 +288,13 @@ const COPY_MAP = {
   ru: {
     portalTitle: 'БАЛЛЫ, РЕФЕРАЛЫ И НАГРАДЫ',
     portalSubtitle:
-      'Войдите или создайте бесплатный аккаунт, чтобы получить личный ID, постоянную реферальную ссылку, смотреть видеорекламу и обменивать баллы.',
+      'Войдите или создайте аккаунт FREE STORE по коду активации, чтобы получить ID, реферальную ссылку, смотреть видеорекламу и обменивать баллы.',
     signInTab: 'Войти',
     createTab: 'Создать аккаунт',
-    identifierLabel: 'ID пользователя / Telegram / WhatsApp / Email',
-    identifierPlaceholder: 'Напр.: 1234567, @username или name@example.com',
+    identifierLabel: 'ID FREE STORE / Telegram / WhatsApp / Email',
+    identifierPlaceholder: 'Напр.: FS1234567, @username или name@example.com',
+    activationCodeLabel: 'Код активации FREE STORE',
+    activationCodePlaceholder: 'Введите код активации FREE STORE',
     contactMethod: 'Способ связи',
     telegram: 'Имя в Telegram',
     whatsapp: 'Номер WhatsApp',
@@ -289,6 +308,9 @@ const COPY_MAP = {
     myBalance: 'МОЙ БАЛАНС БАЛЛОВ',
     pts: 'БАЛЛОВ',
     userId: 'ID пользователя',
+    requestAccessCode: 'ЗАПРОСИТЬ КОД ДОСТУПА',
+    copyRequestMsg: 'Копировать сообщение',
+    copiedRequestMsg: 'Скопировано!',
     payWithPoints: 'ОПЛАТИТЬ БАЛЛАМИ',
     earnTab: 'ЗАРАБОТОК И ИСТОРИЯ',
     storeTab: 'ОПЛАТИТЬ БАЛЛАМИ',
@@ -369,12 +391,41 @@ function makeClientRequestId(): string {
   return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function buildAccessRequestMessage(userCode: string): string {
+  return `Hello, I would like to request a GET FREE access code.\n\nMy User ID: ${userCode}`;
+}
+
+function buildSupportPrefillHref(baseUrl: string, userCode: string): string {
+  const safeBase = getSafeHttpUrl(baseUrl);
+  if (!safeBase) return '';
+  const message = buildAccessRequestMessage(userCode);
+  try {
+    const parsed = new URL(safeBase);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'wa.me' ||
+      host.endsWith('.whatsapp.com') ||
+      host === 'whatsapp.com' ||
+      host === 't.me' ||
+      host === 'telegram.me'
+    ) {
+      parsed.searchParams.set('text', message);
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return safeBase;
+  }
+}
+
 export function GetFreeRewardsSection({
   lang,
-  currentUser,
+  currentFreeUser,
   pendingReferralCode = '',
-  onUserAuthenticated,
-  onUserLogout,
+  fallbackSupportContactUrl = '',
+  fallbackRequestAccessEnabled = false,
+  onFreeUserAuthenticated,
+  onFreeUserLogout,
 }: GetFreeRewardsSectionProps) {
   const t = COPY_MAP[lang];
 
@@ -388,6 +439,7 @@ export function GetFreeRewardsSection({
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const [regActivationCode, setRegActivationCode] = useState('');
   const [regContactType, setRegContactType] = useState<ContactType>('telegram');
   const [regContactValue, setRegContactValue] = useState('');
   const [regUsername, setRegUsername] = useState('');
@@ -403,6 +455,7 @@ export function GetFreeRewardsSection({
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [copiedSupportMsg, setCopiedSupportMsg] = useState(false);
 
   // Video Ads session state
   const [adStarting, setAdStarting] = useState(false);
@@ -424,7 +477,7 @@ export function GetFreeRewardsSection({
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
   const loadRewardsOverview = useCallback(async (silent = false) => {
-    if (!currentUser) return;
+    if (!currentFreeUser) return;
     if (!silent) setLoadingOverview(true);
     setOverviewError(null);
     try {
@@ -440,10 +493,10 @@ export function GetFreeRewardsSection({
     } finally {
       if (!silent) setLoadingOverview(false);
     }
-  }, [currentUser]);
+  }, [currentFreeUser]);
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentFreeUser) {
       void loadRewardsOverview();
     } else {
       setOverview(null);
@@ -454,11 +507,11 @@ export function GetFreeRewardsSection({
         .then((res) => setPublicProducts(res.products || []))
         .catch(() => undefined);
     }
-  }, [currentUser, loadRewardsOverview]);
+  }, [currentFreeUser, loadRewardsOverview]);
 
   // Poll overview periodically while a verified video ad session is open so S2S postback credits show up promptly
   useEffect(() => {
-    if (!activeAdSession || !currentUser) return;
+    if (!activeAdSession || !currentFreeUser) return;
     const prevCount = overview?.ads.completedInWindow ?? 0;
     const interval = window.setInterval(async () => {
       try {
@@ -473,18 +526,18 @@ export function GetFreeRewardsSection({
       }
     }, 5000);
     return () => window.clearInterval(interval);
-  }, [activeAdSession, currentUser, overview?.ads.completedInWindow]);
+  }, [activeAdSession, currentFreeUser, overview?.ads.completedInWindow]);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
     setAuthError(null);
     setAuthLoading(true);
     try {
-      const res = await apiRequest<{ user: User }>('/api/auth/login', {
+      const res = await apiRequest<{ ok: boolean; user: FreeStoreUser }>('/api/get-free/auth/login', {
         method: 'POST',
         body: { identifier: loginId.trim(), password: loginPwd },
       });
-      onUserAuthenticated(res.user);
+      onFreeUserAuthenticated(res.user);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -495,6 +548,11 @@ export function GetFreeRewardsSection({
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setAuthError(null);
+
+    if (!regActivationCode.trim()) {
+      setAuthError(t.activationCodePlaceholder);
+      return;
+    }
 
     if (regPassword !== regConfirmPwd) {
       setAuthError(
@@ -509,9 +567,10 @@ export function GetFreeRewardsSection({
 
     setAuthLoading(true);
     try {
-      const res = await apiRequest<{ ok: boolean; user: User }>('/api/auth/register', {
+      const res = await apiRequest<{ ok: boolean; user: FreeStoreUser }>('/api/get-free/auth/register', {
         method: 'POST',
         body: {
+          activationCode: regActivationCode.trim(),
           contactType: regContactType,
           contactValue: regContactValue.trim(),
           username: regUsername.trim(),
@@ -520,7 +579,7 @@ export function GetFreeRewardsSection({
           ...(regReferralCode.trim() ? { referralCode: regReferralCode.trim() } : {}),
         },
       });
-      onUserAuthenticated(res.user);
+      onFreeUserAuthenticated(res.user);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
@@ -622,14 +681,14 @@ export function GetFreeRewardsSection({
               <Gift className="w-4 h-4 shrink-0" />
               <span>{t.portalTitle}</span>
             </div>
-            {!currentUser && (
+            {!currentFreeUser && (
               <p className="text-xs sm:text-sm text-[#D6BE82] leading-relaxed max-w-2xl">
                 {t.portalSubtitle}
               </p>
             )}
           </div>
 
-          {currentUser && overview && (
+          {currentFreeUser && overview && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -642,7 +701,7 @@ export function GetFreeRewardsSection({
               </button>
               <button
                 type="button"
-                onClick={() => void onUserLogout()}
+                onClick={() => void onFreeUserLogout()}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-400/40 bg-red-950/40 hover:bg-red-950/70 text-red-200 text-xs font-semibold cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -653,7 +712,7 @@ export function GetFreeRewardsSection({
         </div>
 
         {/* Unauthenticated Sign In / Create Free Account Card */}
-        {!currentUser && (
+        {!currentFreeUser && (
           <div className="rounded-xl bg-white text-[#5F4509] border border-[#E8DFC8] p-5 sm:p-6 space-y-5">
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -744,6 +803,29 @@ export function GetFreeRewardsSection({
               </form>
             ) : (
               <form onSubmit={handleRegister} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    {t.activationCodeLabel} *
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={regActivationCode}
+                      onChange={(e) => {
+                        setRegActivationCode(e.target.value);
+                        if (authError) setAuthError(null);
+                      }}
+                      placeholder={t.activationCodePlaceholder}
+                      className="w-full ps-10 pe-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
                     {t.contactMethod}
@@ -863,7 +945,7 @@ export function GetFreeRewardsSection({
                     type="text"
                     value={regReferralCode}
                     onChange={(e) => setRegReferralCode(e.target.value)}
-                    placeholder="VIPXXXXXXX"
+                    placeholder="FSRXXXXXXX"
                     className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
@@ -887,7 +969,7 @@ export function GetFreeRewardsSection({
         )}
 
         {/* Authenticated Points Summary + Navigation Tabs */}
-        {currentUser && overview && (
+        {currentFreeUser && overview && (
           <div className="space-y-4">
             <div className="rounded-xl bg-gradient-to-br from-[#0F172A] via-[#101C36] to-[#0B1120] border border-[#D4AF37]/60 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
               <div className="space-y-1.5">
@@ -896,7 +978,73 @@ export function GetFreeRewardsSection({
                     <UserCheck className="w-3.5 h-3.5 text-[#E5B83B]" />
                     {t.userId}: {overview.profile.user_code}
                   </span>
-                  <span className="text-[#D6BE82]/80">({currentUser.username})</span>
+                  <span className="text-[#D6BE82]/80">({currentFreeUser.username})</span>
+                  {(() => {
+                    const supportUrl =
+                      overview.requestAccessSupport?.supportContactUrl ||
+                      (fallbackRequestAccessEnabled ? fallbackSupportContactUrl : '');
+                    const enabled =
+                      overview.requestAccessSupport !== undefined
+                        ? overview.requestAccessSupport.enabled
+                        : Boolean(fallbackRequestAccessEnabled && supportUrl);
+                    const href = enabled
+                      ? buildSupportPrefillHref(supportUrl, overview.profile.user_code)
+                      : '';
+                    if (!enabled || !href) return null;
+
+                    return (
+                      <span className="inline-flex items-center gap-1.5">
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            try {
+                              void navigator.clipboard?.writeText(
+                                buildAccessRequestMessage(overview.profile.user_code)
+                              );
+                            } catch {
+                              // ignore clipboard restrictions
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold tracking-wide uppercase shadow transition-colors"
+                        >
+                          <KeyRound className="w-3 h-3 shrink-0" />
+                          <span>{t.requestAccessCode}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                        <button
+                          type="button"
+                          title={t.copyRequestMsg}
+                          onClick={() => {
+                            try {
+                              void navigator.clipboard
+                                ?.writeText(buildAccessRequestMessage(overview.profile.user_code))
+                                .then(() => {
+                                  setCopiedSupportMsg(true);
+                                  window.setTimeout(() => setCopiedSupportMsg(false), 2200);
+                                });
+                            } catch {
+                              // ignore clipboard restrictions
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D4AF37]/40 bg-white/5 hover:bg-white/10 text-[#F3D27A] text-[11px] font-semibold cursor-pointer"
+                        >
+                          {copiedSupportMsg ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>{t.copiedRequestMsg}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span className="hidden sm:inline">{t.copyRequestMsg}</span>
+                            </>
+                          )}
+                        </button>
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="text-xs uppercase tracking-widest text-[#E5B83B] font-bold pt-1">
                   {t.myBalance}
@@ -970,7 +1118,7 @@ export function GetFreeRewardsSection({
       </div>
 
       {/* EARN POINTS SUB-TAB (REFERRAL + WATCH ADS + LEDGER) */}
-      {currentUser && overview && activeSubTab === 'earn' && (
+      {currentFreeUser && overview && activeSubTab === 'earn' && (
         <div className="space-y-6">
           {/* 1. WATCH ADS & EARN POINTS (VIDEO ADS ONLY) */}
           <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-5">
@@ -1219,7 +1367,7 @@ export function GetFreeRewardsSection({
       )}
 
       {/* PAY WITH POINTS STORE SUB-TAB */}
-      {currentUser && overview && activeSubTab === 'store' && (
+      {currentFreeUser && overview && activeSubTab === 'store' && (
         <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-6">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2.5">
@@ -1326,7 +1474,7 @@ export function GetFreeRewardsSection({
       )}
 
       {/* MY PURCHASED PRODUCTS SUB-TAB */}
-      {currentUser && overview && activeSubTab === 'purchases' && (
+      {currentFreeUser && overview && activeSubTab === 'purchases' && (
         <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-5">
           <div className="flex items-center gap-2.5">
             <PackageCheck className="w-5 h-5 text-[#E5B83B]" />

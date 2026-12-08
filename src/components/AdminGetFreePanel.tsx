@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   ExternalLink,
   Pencil,
   Plus,
@@ -21,6 +22,26 @@ interface GetFreeSettings {
   access_code: string;
   telegram_channel_url: string;
   free_storage_url: string;
+  support_contact_url: string;
+  request_access_enabled: number;
+  entry_get_code_enabled?: number;
+  entry_get_code_url?: string;
+  updated_at: string;
+}
+
+interface FreeStoreActivationCode {
+  id: number;
+  code: string;
+  is_active: number;
+  single_use: number;
+  used_count: number;
+  used_at: string | null;
+  used_by_free_user_id: number | null;
+  used_by_user_code?: string | null;
+  used_by_username?: string | null;
+  expires_at: string | null;
+  note: string;
+  created_at: string;
   updated_at: string;
 }
 
@@ -33,10 +54,28 @@ interface GetFreeVideoCode {
   updated_at: string;
 }
 
+interface CloudStorageButtonAdmin {
+  slot: number;
+  label: string;
+  url: string;
+  is_enabled: number;
+  updated_at?: string;
+}
+
+const DEFAULT_CLOUD_BUTTONS: CloudStorageButtonAdmin[] = [1, 2, 3, 4, 5].map((slot) => ({
+  slot,
+  label: `Cloud Storage ${slot}`,
+  url: '',
+  is_enabled: 0,
+}));
+
 export function AdminGetFreePanel() {
-  const [subTab, setSubTab] = useState<'access_codes' | RewardsAdminSubTab>('access_codes');
+  const [subTab, setSubTab] = useState<
+    'access_codes' | 'fs_activation_codes' | 'cloud_storage' | RewardsAdminSubTab
+  >('access_codes');
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingCloudButtons, setSavingCloudButtons] = useState(false);
   const [addingCode, setAddingCode] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -45,6 +84,23 @@ export function AdminGetFreePanel() {
   const [accessCode, setAccessCode] = useState('00000');
   const [telegramChannelUrl, setTelegramChannelUrl] = useState('');
   const [freeStorageUrl, setFreeStorageUrl] = useState('');
+  const [supportContactUrl, setSupportContactUrl] = useState('');
+  const [requestAccessEnabled, setRequestAccessEnabled] = useState(true);
+  const [entryGetCodeEnabled, setEntryGetCodeEnabled] = useState(false);
+  const [entryGetCodeUrl, setEntryGetCodeUrl] = useState('');
+
+  // Section A1: FREE STORE Registration Activation Codes (Admin-Created Only)
+  const [activationCodes, setActivationCodes] = useState<FreeStoreActivationCode[]>([]);
+  const [newActCode, setNewActCode] = useState('');
+  const [newActSingleUse, setNewActSingleUse] = useState(true);
+  const [newActExpiresAt, setNewActExpiresAt] = useState('');
+  const [newActNote, setNewActNote] = useState('');
+  const [addingActCode, setAddingActCode] = useState(false);
+  const [busyActId, setBusyActId] = useState<number | null>(null);
+
+  // Section A2: 5 Cloud Storage Buttons
+  const [cloudButtons, setCloudButtons] =
+    useState<CloudStorageButtonAdmin[]>(DEFAULT_CLOUD_BUTTONS);
 
   // Section B: Video Codes
   const [videoCodes, setVideoCodes] = useState<GetFreeVideoCode[]>([]);
@@ -72,16 +128,28 @@ export function AdminGetFreePanel() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [settingsRes, codesRes] = await Promise.all([
+      const [settingsRes, codesRes, cloudRes, actRes] = await Promise.all([
         apiRequest<{ settings: GetFreeSettings }>('/api/admin/get-free/settings'),
         apiRequest<{ codes: GetFreeVideoCode[] }>('/api/admin/get-free/video-codes'),
+        apiRequest<{ buttons: CloudStorageButtonAdmin[] }>('/api/admin/get-free/cloud-buttons'),
+        apiRequest<{ ok: boolean; codes: FreeStoreActivationCode[] }>(
+          '/api/admin/get-free/rewards/activation-codes'
+        ),
       ]);
       setAccessCode(settingsRes.settings.access_code || '00000');
       setTelegramChannelUrl(settingsRes.settings.telegram_channel_url || '');
       setFreeStorageUrl(settingsRes.settings.free_storage_url || '');
+      setSupportContactUrl(settingsRes.settings.support_contact_url || '');
+      setRequestAccessEnabled(settingsRes.settings.request_access_enabled !== 0);
+      setEntryGetCodeEnabled(settingsRes.settings.entry_get_code_enabled === 1);
+      setEntryGetCodeUrl(settingsRes.settings.entry_get_code_url || '');
       setVideoCodes(codesRes.codes || []);
+      setActivationCodes(actRes.codes || []);
+      if (Array.isArray(cloudRes.buttons) && cloudRes.buttons.length === 5) {
+        setCloudButtons(cloudRes.buttons);
+      }
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load GET FREE configuration.');
+      notify('err', err instanceof Error ? err.message : 'Failed to load FREE STORE configuration.');
     } finally {
       setLoading(false);
     }
@@ -104,17 +172,125 @@ export function AdminGetFreePanel() {
             access_code: accessCode.trim(),
             telegram_channel_url: telegramChannelUrl.trim(),
             free_storage_url: freeStorageUrl.trim(),
+            support_contact_url: supportContactUrl.trim(),
+            request_access_enabled: requestAccessEnabled ? 1 : 0,
+            entry_get_code_enabled: entryGetCodeEnabled ? 1 : 0,
+            entry_get_code_url: entryGetCodeUrl.trim(),
           },
         }
       );
       setAccessCode(res.settings.access_code);
       setTelegramChannelUrl(res.settings.telegram_channel_url);
       setFreeStorageUrl(res.settings.free_storage_url);
-      notify('ok', 'GET FREE general settings saved successfully.');
+      setSupportContactUrl(res.settings.support_contact_url || '');
+      setRequestAccessEnabled(res.settings.request_access_enabled === 1);
+      setEntryGetCodeEnabled(res.settings.entry_get_code_enabled === 1);
+      setEntryGetCodeUrl(res.settings.entry_get_code_url || '');
+      notify('ok', 'FREE STORE settings saved successfully.');
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save GET FREE settings.');
+      notify('err', err instanceof Error ? err.message : 'Failed to save FREE STORE settings.');
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function handleCreateActivationCode(e: React.FormEvent) {
+    e.preventDefault();
+    setAddingActCode(true);
+    setBanner(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; code: FreeStoreActivationCode }>(
+        '/api/admin/get-free/rewards/activation-codes',
+        {
+          method: 'POST',
+          body: {
+            code: newActCode.trim(),
+            single_use: newActSingleUse ? 1 : 0,
+            is_active: 1,
+            expires_at: newActExpiresAt.trim() || null,
+            note: newActNote.trim(),
+          },
+        }
+      );
+      setActivationCodes((prev) => [res.code, ...prev]);
+      setNewActCode('');
+      setNewActExpiresAt('');
+      setNewActNote('');
+      notify('ok', `FREE STORE activation code "${res.code.code}" created.`);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to create activation code.');
+    } finally {
+      setAddingActCode(false);
+    }
+  }
+
+  async function handleToggleActivationCode(item: FreeStoreActivationCode) {
+    setBusyActId(item.id);
+    setBanner(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; code: FreeStoreActivationCode }>(
+        `/api/admin/get-free/rewards/activation-codes/${item.id}/toggle`,
+        { method: 'PATCH' }
+      );
+      setActivationCodes((prev) =>
+        prev.map((row) => (row.id === res.code.id ? res.code : row))
+      );
+      notify(
+        'ok',
+        `Activation code "${res.code.code}" is now ${
+          res.code.is_active === 1 ? 'Enabled' : 'Disabled'
+        }.`
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to update activation code.');
+    } finally {
+      setBusyActId(null);
+    }
+  }
+
+  async function handleDeleteActivationCode(item: FreeStoreActivationCode) {
+    setBusyActId(item.id);
+    setBanner(null);
+    try {
+      await apiRequest(`/api/admin/get-free/rewards/activation-codes/${item.id}`, {
+        method: 'DELETE',
+      });
+      setActivationCodes((prev) => prev.filter((row) => row.id !== item.id));
+      notify('ok', `Activation code "${item.code}" deleted.`);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to delete activation code.');
+    } finally {
+      setBusyActId(null);
+    }
+  }
+
+  async function handleSaveCloudButtons(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingCloudButtons(true);
+    setBanner(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; buttons: CloudStorageButtonAdmin[] }>(
+        '/api/admin/get-free/cloud-buttons',
+        {
+          method: 'PUT',
+          body: {
+            buttons: cloudButtons.map((btn) => ({
+              slot: btn.slot,
+              label: btn.label.trim(),
+              url: btn.url.trim(),
+              is_enabled: btn.is_enabled === 1 ? 1 : 0,
+            })),
+          },
+        }
+      );
+      if (Array.isArray(res.buttons)) {
+        setCloudButtons(res.buttons);
+      }
+      notify('ok', 'Cloud Storage Settings (5 buttons) saved successfully.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save Cloud Storage settings.');
+    } finally {
+      setSavingCloudButtons(false);
     }
   }
 
@@ -238,11 +414,11 @@ export function AdminGetFreePanel() {
         <div className="flex items-center gap-2.5">
           <Sparkles className="w-6 h-6 text-[#C69316]" />
           <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-            GET FREE MANAGEMENT
+            FREE STORE SETTINGS &amp; MANAGEMENT
           </h1>
         </div>
         <p className="mt-1 text-xs text-[#9A7B2C]">
-          Manage the independent GET FREE access code, Telegram channel link, Free Storage Cloud URL, and unlimited unique Free Video download codes.
+          Manage the FREE STORE shared entry code, 5 configurable Cloud Storage buttons, Video Download codes, and Points &amp; Rewards.
         </p>
       </div>
 
@@ -265,14 +441,16 @@ export function AdminGetFreePanel() {
         </div>
       )}
 
-      {/* GET FREE MANAGEMENT Sub-Navigation */}
+      {/* FREE STORE MANAGEMENT Sub-Navigation */}
       <div className="flex flex-wrap gap-2 border-b border-[#E8DFC8] pb-3">
         {(
           [
-            { id: 'access_codes', label: 'Access Code & Video Codes' },
+            { id: 'access_codes', label: 'FREE STORE SETTINGS & Video Codes' },
+            { id: 'fs_activation_codes', label: 'FREE STORE ACTIVATION CODES' },
+            { id: 'cloud_storage', label: 'CLOUD STORAGE SETTINGS' },
             { id: 'store', label: 'Points Store Management' },
             { id: 'ads', label: 'Advertisement Management' },
-            { id: 'users', label: 'User & Points Management' },
+            { id: 'users', label: 'FREE STORE USERS' },
             { id: 'referrals', label: 'Referral Management' },
           ] as const
         ).map((tab) => (
@@ -291,18 +469,345 @@ export function AdminGetFreePanel() {
         ))}
       </div>
 
-      {subTab !== 'access_codes' && (
-        <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} />
+      {subTab === 'cloud_storage' && (
+        <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5 max-w-3xl">
+          <div className="flex items-start gap-3 border-b border-[#EFE7D4] pb-3">
+            <Cloud className="w-5 h-5 text-[#C69316] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-base font-bold text-[#7A5B11]">
+                CLOUD STORAGE SETTINGS (5 Configurable Buttons)
+              </h2>
+              <p className="text-xs text-[#9A7B2C] mt-0.5">
+                Configure up to 5 buttons displayed on the separate FREE STORE Cloud Storage page. Only enabled buttons with valid URLs appear to visitors.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveCloudButtons} className="space-y-4">
+            {cloudButtons.map((btn) => {
+              const enabled = btn.is_enabled === 1;
+              return (
+                <div
+                  key={btn.slot}
+                  className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
+                      Button {btn.slot}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      onClick={() =>
+                        setCloudButtons((prev) =>
+                          prev.map((row) =>
+                            row.slot === btn.slot
+                              ? { ...row, is_enabled: row.is_enabled === 1 ? 0 : 1 }
+                              : row
+                          )
+                        )
+                      }
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        enabled
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-[#9A7B2C] border-[#DFD2B2]'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          enabled ? 'bg-emerald-600' : 'bg-[#C7B484]'
+                        }`}
+                      />
+                      <span>{enabled ? 'Enabled' : 'Disabled'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor={`cloud-btn-label-${btn.slot}`}
+                        className="block text-xs font-semibold text-[#7A5B11] mb-1"
+                      >
+                        Button {btn.slot} Name
+                      </label>
+                      <input
+                        id={`cloud-btn-label-${btn.slot}`}
+                        type="text"
+                        required
+                        maxLength={60}
+                        value={btn.label}
+                        onChange={(e) =>
+                          setCloudButtons((prev) =>
+                            prev.map((row) =>
+                              row.slot === btn.slot ? { ...row, label: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder={`Cloud Storage ${btn.slot}`}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`cloud-btn-url-${btn.slot}`}
+                        className="block text-xs font-semibold text-[#7A5B11] mb-1"
+                      >
+                        Destination URL (http:// or https://)
+                      </label>
+                      <input
+                        id={`cloud-btn-url-${btn.slot}`}
+                        type="url"
+                        required={enabled}
+                        value={btn.url}
+                        onChange={(e) =>
+                          setCloudButtons((prev) =>
+                            prev.map((row) =>
+                              row.slot === btn.slot ? { ...row, url: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="https://mega.nz/folder/..."
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            <button
+              type="submit"
+              disabled={savingCloudButtons}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>
+                {savingCloudButtons ? 'SAVING...' : 'SAVE CLOUD STORAGE SETTINGS'}
+              </span>
+            </button>
+          </form>
+        </section>
       )}
+
+      {subTab === 'fs_activation_codes' && (
+        <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
+            <div>
+              <h2 className="text-base font-bold text-[#7A5B11]">
+                FREE STORE ACCOUNT ACTIVATION CODES
+              </h2>
+              <p className="text-xs text-[#9A7B2C] mt-0.5">
+                Manually create activation codes required for FREE STORE account registration. Codes are never generated automatically and are strictly separate from VIP codes, entry passwords, and video download codes.
+              </p>
+            </div>
+            <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">
+              Total Codes: <span className="font-mono-tabular font-bold">{activationCodes.length}</span>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleCreateActivationCode}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
+          >
+            <div className="md:col-span-3">
+              <label
+                htmlFor="fs-new-activation-code"
+                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+              >
+                Activation Code (Manual Entry)
+              </label>
+              <input
+                id="fs-new-activation-code"
+                type="text"
+                required
+                minLength={3}
+                maxLength={64}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={newActCode}
+                onChange={(e) => setNewActCode(e.target.value)}
+                placeholder="e.g. FREE2026JOIN"
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                Usage Mode
+              </label>
+              <select
+                value={newActSingleUse ? 'single' : 'multi'}
+                onChange={(e) => setNewActSingleUse(e.target.value === 'single')}
+                className="w-full px-3 py-2.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              >
+                <option value="single">Single-Use (1 account)</option>
+                <option value="multi">Multi-Use (reusable)</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="fs-new-activation-expiry"
+                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+              >
+                Expires At (Optional)
+              </label>
+              <input
+                id="fs-new-activation-expiry"
+                type="date"
+                value={newActExpiresAt}
+                onChange={(e) => setNewActExpiresAt(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <label
+                htmlFor="fs-new-activation-note"
+                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+              >
+                Note (Optional)
+              </label>
+              <input
+                id="fs-new-activation-note"
+                type="text"
+                maxLength={200}
+                value={newActNote}
+                onChange={(e) => setNewActNote(e.target.value)}
+                placeholder="e.g. Telegram channel batch"
+                className="w-full px-3 py-2.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                disabled={addingActCode}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold tracking-wide uppercase cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{addingActCode ? 'CREATING...' : 'CREATE'}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                  <th className="py-3 px-4 font-bold">Activation Code</th>
+                  <th className="py-3 px-4 font-bold">Type</th>
+                  <th className="py-3 px-4 font-bold">Status</th>
+                  <th className="py-3 px-4 font-bold">Used By / Count</th>
+                  <th className="py-3 px-4 font-bold">Expires</th>
+                  <th className="py-3 px-4 font-bold">Note</th>
+                  <th className="py-3 px-4 font-bold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFE7D4]">
+                {activationCodes.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 px-4 text-center text-[#9A7B2C] text-xs">
+                      No FREE STORE activation codes created yet. Create your first code above.
+                    </td>
+                  </tr>
+                ) : (
+                  activationCodes.map((item) => {
+                    const isExpired =
+                      Boolean(item.expires_at) &&
+                      !Number.isNaN(Date.parse(item.expires_at!)) &&
+                      Date.parse(item.expires_at!) <= Date.now();
+                    const isConsumed = item.single_use === 1 && item.used_count > 0;
+                    const rowBusy = busyActId === item.id;
+                    const statusBadge =
+                      item.is_active !== 1
+                        ? { text: 'Disabled', cls: 'bg-neutral-100 text-neutral-600 border-neutral-200' }
+                        : isConsumed
+                        ? { text: 'Used', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                        : isExpired
+                        ? { text: 'Expired', cls: 'bg-red-100 text-red-700 border-red-200' }
+                        : { text: 'Active', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+
+                    return (
+                      <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
+                        <td className="py-3 px-4 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
+                          {item.code}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-xs">
+                          {item.single_use === 1 ? 'Single-Use' : 'Multi-Use'}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border ${statusBadge.cls}`}
+                          >
+                            {statusBadge.text}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono-tabular text-[#8C6D1F]">
+                          {item.used_by_user_code
+                            ? `${item.used_by_user_code} (${item.used_by_username || '-'})`
+                            : `${item.used_count} uses`}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#8C6D1F] whitespace-nowrap">
+                          {item.expires_at ? new Date(item.expires_at).toLocaleDateString() : 'Never'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#8C6D1F] max-w-xs truncate">
+                          {item.note || '—'}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleToggleActivationCode(item)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                                item.is_active === 1
+                                  ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                                  : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                              }`}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                              <span>{item.is_active === 1 ? 'Disable' : 'Enable'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleDeleteActivationCode(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>DELETE</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {subTab !== 'access_codes' &&
+        subTab !== 'fs_activation_codes' &&
+        subTab !== 'cloud_storage' && (
+          <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} />
+        )}
 
       {subTab === 'access_codes' && (
         <>
-          {/* A. General Settings */}
+          {/* A. FREE STORE SETTINGS */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5 max-w-3xl">
         <div className="border-b border-[#EFE7D4] pb-3">
-          <h2 className="text-base font-bold text-[#7A5B11]">General Settings</h2>
+          <h2 className="text-base font-bold text-[#7A5B11]">FREE STORE SETTINGS</h2>
           <p className="text-xs text-[#9A7B2C] mt-0.5">
-            Configure the general access code required to unlock the GET FREE page and the public links shown to visitors.
+            Set the private shared entry code required to unlock the FREE STORE button (never revealed publicly on the homepage).
           </p>
         </div>
 
@@ -362,6 +867,68 @@ export function AdminGetFreePanel() {
               placeholder="https://mega.nz/folder/... or https://drive.google.com/..."
               className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
             />
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="gf-support-contact-url"
+                className="block text-xs font-bold text-[#7A5B11]"
+              >
+                GET FREE SUPPORT CONTACT LINK
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requestAccessEnabled}
+                  onChange={(e) => setRequestAccessEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                />
+                <span>Enable REQUEST ACCESS CODE button</span>
+              </label>
+            </div>
+            <input
+              id="gf-support-contact-url"
+              type="url"
+              value={supportContactUrl}
+              onChange={(e) => setSupportContactUrl(e.target.value)}
+              placeholder="https://t.me/your_support or https://wa.me/15551234567"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+            />
+            <p className="text-[11px] text-[#9A7B2C]">
+              When enabled with a valid link, signed-in GET FREE users see a REQUEST ACCESS CODE button beside their User ID that opens this contact link with their User ID prefilled.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="gf-entry-get-code-url"
+                className="block text-xs font-bold text-[#7A5B11]"
+              >
+                ENTRY MODAL &ldquo;GET ACCESS CODE&rdquo; BUTTON
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={entryGetCodeEnabled}
+                  onChange={(e) => setEntryGetCodeEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                />
+                <span>Show GET ACCESS CODE button in FREE STORE entry modal</span>
+              </label>
+            </div>
+            <input
+              id="gf-entry-get-code-url"
+              type="url"
+              value={entryGetCodeUrl}
+              onChange={(e) => setEntryGetCodeUrl(e.target.value)}
+              placeholder="https://t.me/your_channel or external URL"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+            />
+            <p className="text-[11px] text-[#9A7B2C]">
+              When enabled with a valid URL, the FREE STORE entry modal shows &ldquo;GET FREE STORE ACCESS CODE&rdquo; and a &ldquo;GET ACCESS CODE&rdquo; link button above the password input. Hidden when disabled.
+            </p>
           </div>
 
           <button

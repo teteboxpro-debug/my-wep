@@ -23,8 +23,10 @@ import {
   toggleTopupPackage,
   updateTopupPackage,
 } from '../balanceDb.ts';
+import { getDb } from '../db.ts';
 import { requireAdmin, requireUser } from '../middleware.ts';
 import { createRateLimiter } from '../security.ts';
+import { logAdminAudit, verifyAdminReauthOrRespond } from '../securityDb.ts';
 
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
@@ -392,6 +394,15 @@ balanceAdminRouter.post('/orders/:id/confirm-payment', (req, res) => {
       return;
     }
     const order = adminConfirmOrderPayment(id);
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'TOPUP_PAYMENT_CONFIRMED',
+      targetType: 'topup_order',
+      targetId: id,
+      details: `Confirmed top-up order #${id}`,
+      req,
+    });
     res.json({ ok: true, order });
   } catch (err) {
     handleDomainError(res, err, 'Failed to confirm payment.');
@@ -421,6 +432,15 @@ balanceAdminRouter.post('/orders/:id/cancel', (req, res) => {
       return;
     }
     const order = adminCancelTopupOrder(id);
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'TOPUP_ORDER_CANCELLED',
+      targetType: 'topup_order',
+      targetId: id,
+      details: `Cancelled top-up order #${id}`,
+      req,
+    });
     res.json({ ok: true, order });
   } catch (err) {
     handleDomainError(res, err, 'Failed to cancel top-up order.');
@@ -437,8 +457,10 @@ balanceAdminRouter.get('/transactions', (_req, res) => {
   }
 });
 
-balanceAdminRouter.post('/adjust', (req, res) => {
+balanceAdminRouter.post('/adjust', async (req, res) => {
   try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+
     const userId = Number(req.body?.userId);
     const direction = req.body?.direction === 'deduct' ? 'deduct' : 'add';
     const amount = Number(req.body?.amount);
@@ -450,6 +472,15 @@ balanceAdminRouter.post('/adjust', (req, res) => {
     }
 
     const result = adminAdjustUserBalance({ userId, direction, amount, note });
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'CUSTOMER_BALANCE_ADJUSTED',
+      targetType: 'user',
+      targetId: userId,
+      details: `${direction.toUpperCase()} $${amount}${note ? ` (${note.slice(0, 80)})` : ''}`,
+      req,
+    });
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
     handleDomainError(res, err, 'Failed to adjust customer balance.');

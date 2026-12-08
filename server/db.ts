@@ -30,8 +30,9 @@ let dbInstance: Database.Database | null = null;
 export function getDb(): Database.Database {
   if (dbInstance) return dbInstance;
 
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+  const dataDir = path.dirname(DB_PATH);
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(STORAGE_DIR, { recursive: true, mode: 0o700 });
 
   const db = new Database(DB_PATH);
   db.pragma('foreign_keys = ON');
@@ -40,6 +41,18 @@ export function getDb(): Database.Database {
 
   runMigrations(db);
   seedInitialData(db);
+
+  try {
+    fs.chmodSync(dataDir, 0o700);
+    fs.chmodSync(STORAGE_DIR, 0o700);
+    for (const filePath of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
+      if (fs.existsSync(filePath)) {
+        fs.chmodSync(filePath, 0o600);
+      }
+    }
+  } catch {
+    // Non-fatal if OS/mount disallows chmod
+  }
 
   dbInstance = db;
   return db;
@@ -474,6 +487,7 @@ function seedInitialData(db: Database.Database): void {
     telegram_link: 'https://t.me/eteboxvip',
     whatsapp_link: 'https://wa.me/10000000000',
     support_link: 'https://t.me/eteboxvipsupport',
+    vip_support_contact_url: '',
     payment_url: 'https://t.me/eteboxvip',
     instagram_link: 'https://instagram.com/eteboxvip',
     twitter_link: 'https://x.com/eteboxvip',

@@ -14,31 +14,80 @@ import { ensureGetFreeRewardsTables } from './server/getFreeRewardsDb.ts';
 import { getFreeRewardsAdminRouter, getFreeRewardsRouter } from './server/routes/getFreeRewards.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
-import { csrfProtection } from './server/security.ts';
+import {
+  corsMiddleware,
+  csrfProtection,
+  isRequestSecure,
+  parseTrustProxy,
+} from './server/security.ts';
+import { ensureSecurityTables } from './server/securityDb.ts';
 
 async function startServer() {
   // Initialize SQLite database, run migrations, and seed initial catalog
   const db = getDb();
+  ensureSecurityTables(db);
   ensureGetFreeRewardsTables(db);
-  // Start embedded single-instance Delivery Bot if a token is already saved
-  void deliveryBotManager.startIfConfigured();
+  // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
+  if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
+    void deliveryBotManager.startIfConfigured();
+  }
 
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
 
-  app.set('trust proxy', 1);
+  app.set('trust proxy', parseTrustProxy());
   app.disable('x-powered-by');
 
-  // Security headers (preserve iframe compatibility; no X-Frame-Options)
-  app.use((_req, res, next) => {
+  const cspDirectives = [
+    "default-src 'self'",
+    isProd
+      ? "script-src 'self' 'unsafe-inline'"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+
+  // Security headers (preserves iframe preview embedding; no X-Frame-Options)
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Permissions-Policy',
+      'geolocation=(), microphone=(), camera=(), payment=(), usb=()'
+    );
+    res.setHeader('Content-Security-Policy', cspDirectives);
+    if (isProd && isRequestSecure(req)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
   app.use(cookieParser());
+  app.use('/api', corsMiddleware);
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+
+  // Prevent intermediate caching of authenticated API responses
+  app.use(
+    [
+      '/api/admin',
+      '/api/auth',
+      '/api/balance',
+      '/api/get-free/auth',
+      '/api/get-free/rewards',
+      '/api/get-free/points-store/my-purchases',
+    ],
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    }
+  );
 
   // CSRF validation for all state-changing API routes
   app.use('/api', csrfProtection);
@@ -56,10 +105,15 @@ async function startServer() {
   app.use('/api/get-free', getFreePublicRouter);
   app.use('/api/get-free', getFreeRewardsRouter);
 
-  // Multer & API error handler
+  // Explicit 404 JSON fallback for unknown API endpoints
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  // Multer, malformed JSON, & API error handler (sanitized in production)
   app.use(
     (
-      err: Error & { code?: string },
+      err: Error & { code?: string; status?: number; type?: string },
       req: express.Request,
       res: express.Response,
       next: express.NextFunction
@@ -69,7 +123,14 @@ async function startServer() {
           res.status(400).json({ error: 'Uploaded image exceeds the 5 MB maximum size.' });
           return;
         }
-        res.status(400).json({ error: err.message || 'Invalid request.' });
+        if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+          res.status(400).json({ error: 'Malformed JSON request body.' });
+          return;
+        }
+        const safeMsg = isProd ? 'Invalid request.' : err.message || 'Invalid request.';
+        res.status(err.status && err.status >= 400 && err.status < 500 ? err.status : 400).json({
+          error: safeMsg,
+        });
         return;
       }
       next(err);
@@ -77,7 +138,6 @@ async function startServer() {
   );
 
   // Serve Vite middleware in dev, or built dist/ in production
-  const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
   let viteServer: { close: () => Promise<void> } | null = null;
 
