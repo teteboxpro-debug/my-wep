@@ -264,12 +264,14 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     next();
     return;
   }
-  // Telegram webhooks use their own constant-time secret token verification
+  // Telegram webhooks and S2S ad network postbacks use their own secret/signature verification
   if (
     req.path === '/payments/telegram/webhook' ||
     req.path === '/api/payments/telegram/webhook' ||
     req.path === '/payments/telegram/topup-confirm' ||
-    req.path === '/api/payments/telegram/topup-confirm'
+    req.path === '/api/payments/telegram/topup-confirm' ||
+    req.path === '/get-free/ads/postback' ||
+    req.path === '/api/get-free/ads/postback'
   ) {
     next();
     return;

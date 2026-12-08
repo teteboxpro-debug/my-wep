@@ -11,6 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import {
+  AdminGetFreeRewardsTabs,
+  type RewardsAdminSubTab,
+} from './AdminGetFreeRewardsTabs';
 
 interface GetFreeSettings {
   id: number;
@@ -30,6 +34,7 @@ interface GetFreeVideoCode {
 }
 
 export function AdminGetFreePanel() {
+  const [subTab, setSubTab] = useState<'access_codes' | RewardsAdminSubTab>('access_codes');
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [addingCode, setAddingCode] = useState(false);
@@ -260,8 +265,40 @@ export function AdminGetFreePanel() {
         </div>
       )}
 
-      {/* A. General Settings */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5 max-w-3xl">
+      {/* GET FREE MANAGEMENT Sub-Navigation */}
+      <div className="flex flex-wrap gap-2 border-b border-[#E8DFC8] pb-3">
+        {(
+          [
+            { id: 'access_codes', label: 'Access Code & Video Codes' },
+            { id: 'store', label: 'Points Store Management' },
+            { id: 'ads', label: 'Advertisement Management' },
+            { id: 'users', label: 'User & Points Management' },
+            { id: 'referrals', label: 'Referral Management' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              subTab === tab.id
+                ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                : 'bg-white text-[#7A5B11] border-[#DFD2B2] hover:bg-[#FCFBF7]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {subTab !== 'access_codes' && (
+        <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} />
+      )}
+
+      {subTab === 'access_codes' && (
+        <>
+          {/* A. General Settings */}
+          <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5 max-w-3xl">
         <div className="border-b border-[#EFE7D4] pb-3">
           <h2 className="text-base font-bold text-[#7A5B11]">General Settings</h2>
           <p className="text-xs text-[#9A7B2C] mt-0.5">
@@ -527,6 +564,8 @@ export function AdminGetFreePanel() {
           </table>
         </div>
       </section>
+        </>
+      )}
 
       {/* Edit Video Code Modal */}
       {editModal && (

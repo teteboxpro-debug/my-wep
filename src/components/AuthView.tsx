@@ -22,6 +22,7 @@ interface AuthViewProps {
   lang: Language;
   onLangChange: (lang: Language) => void;
   settings: PublicSettings;
+  pendingReferralCode?: string;
   blockedNotice: string | null;
   onClearBlockedNotice: () => void;
   sessionNotice: string | null;
@@ -45,6 +46,7 @@ export function AuthView({
   lang,
   onLangChange,
   settings,
+  pendingReferralCode = '',
   blockedNotice,
   onClearBlockedNotice,
   sessionNotice,
@@ -287,6 +289,7 @@ export function AuthView({
           username: regUsername.trim(),
           password: regPassword,
           confirmPassword: regConfirmPassword,
+          ...(pendingReferralCode ? { referralCode: pendingReferralCode } : {}),
         },
       });
       setActiveModal('none');

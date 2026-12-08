@@ -10,13 +10,16 @@ import authRouter from './server/routes/auth.ts';
 import { balanceAdminRouter, balanceUserRouter } from './server/routes/balance.ts';
 import deliveryAdminRouter from './server/routes/delivery.ts';
 import { getFreeAdminRouter, getFreePublicRouter } from './server/routes/getFree.ts';
+import { ensureGetFreeRewardsTables } from './server/getFreeRewardsDb.ts';
+import { getFreeRewardsAdminRouter, getFreeRewardsRouter } from './server/routes/getFreeRewards.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
 import { csrfProtection } from './server/security.ts';
 
 async function startServer() {
   // Initialize SQLite database, run migrations, and seed initial catalog
-  getDb();
+  const db = getDb();
+  ensureGetFreeRewardsTables(db);
   // Start embedded single-instance Delivery Bot if a token is already saved
   void deliveryBotManager.startIfConfigured();
 
@@ -47,9 +50,11 @@ async function startServer() {
   app.use('/api/balance', balanceUserRouter);
   app.use('/api/admin/balance', balanceAdminRouter);
   app.use('/api/admin/delivery-bot', deliveryAdminRouter);
+  app.use('/api/admin/get-free/rewards', getFreeRewardsAdminRouter);
   app.use('/api/admin/get-free', getFreeAdminRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/get-free', getFreePublicRouter);
+  app.use('/api/get-free', getFreeRewardsRouter);
 
   // Multer & API error handler
   app.use(

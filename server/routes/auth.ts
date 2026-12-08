@@ -10,6 +10,10 @@ import {
   USER_SESSION_TTL_MS,
 } from '../middleware.ts';
 import {
+  hashSignal,
+  processRegistrationReferral,
+} from '../getFreeRewardsDb.ts';
+import {
   clearSessionCookie,
   createRateLimiter,
   generateRandomToken,
@@ -134,6 +138,29 @@ router.post('/register', registerLimiter, async (req, res) => {
       return;
     }
 
+    const rawReferralCode =
+      typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim() : '';
+
+    // Detect if the browser currently holds an active user session (used for self-referral anti-abuse)
+    let actorSessionUserId: number | null = null;
+    const existingRawToken = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
+    if (existingRawToken) {
+      const existingSess = db
+        .prepare(
+          `SELECT subject_id FROM sessions
+           WHERE token_hash = ? AND role = 'user' AND expires_at > ?`
+        )
+        .get(hashToken(existingRawToken), new Date().toISOString()) as
+        | { subject_id: number }
+        | undefined;
+      if (existingSess) {
+        actorSessionUserId = existingSess.subject_id;
+      }
+    }
+
+    const clientIpHash = hashSignal(getClientIp(req));
+    const userAgentHash = hashSignal(String(req.headers['user-agent'] || ''));
+
     // Generate permanent unique 7-digit User ID
     let userCode = generateSevenDigitUserId();
     while (db.prepare('SELECT id FROM users WHERE user_code = ?').get(userCode)) {
@@ -169,15 +196,26 @@ router.post('/register', registerLimiter, async (req, res) => {
         `New user registered: ID ${userCode} (${normalized.type.toUpperCase()}: ${normalized.value}). Awaiting access code.`
       );
 
-      return userId;
+      const referralResult = processRegistrationReferral(db, {
+        newUserId: userId,
+        newContactType: normalized.type,
+        newContactValue: normalized.value,
+        rawReferralCode,
+        actorSessionUserId,
+        ipHash: clientIpHash,
+        uaHash: userAgentHash,
+      });
+
+      return { userId, referralResult };
     });
 
-    const userId = tx();
+    const { userId, referralResult } = tx();
     const { token, expiresAt } = createSession('user', userId, USER_SESSION_TTL_MS);
     setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
 
     res.status(201).json({
       ok: true,
+      referral: referralResult,
       user: {
         id: userId,
         user_code: userCode,

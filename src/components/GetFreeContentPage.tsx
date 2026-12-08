@@ -10,14 +10,19 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
-import type { Language } from '../types';
+import type { Language, User } from '../types';
 import type { GetFreeSession } from './GetFreeEntrySection';
+import { GetFreeRewardsSection } from './GetFreeRewardsSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
 interface GetFreeContentPageProps {
   lang: Language;
   onLangChange: (lang: Language) => void;
   session: GetFreeSession;
+  currentUser: User | null;
+  pendingReferralCode?: string;
+  onUserAuthenticated: (user: User) => void;
+  onUserLogout: () => Promise<void>;
   onBack: () => void;
 }
 
@@ -39,6 +44,10 @@ export function GetFreeContentPage({
   lang,
   onLangChange,
   session,
+  currentUser,
+  pendingReferralCode = '',
+  onUserAuthenticated,
+  onUserLogout,
   onBack,
 }: GetFreeContentPageProps) {
   const [videoCode, setVideoCode] = useState('');
@@ -286,6 +295,15 @@ export function GetFreeContentPage({
             )}
           </section>
         </div>
+
+        {/* Integrated GET FREE Points, Referrals, Video Ads & PAY WITH POINTS Store */}
+        <GetFreeRewardsSection
+          lang={lang}
+          currentUser={currentUser}
+          pendingReferralCode={pendingReferralCode}
+          onUserAuthenticated={onUserAuthenticated}
+          onUserLogout={onUserLogout}
+        />
       </main>
 
       <footer className="border-t border-[#E8DFC8] bg-white px-4 sm:px-8 py-4 text-center text-xs text-[#9A7B2C]">

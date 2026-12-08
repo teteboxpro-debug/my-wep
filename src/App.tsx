@@ -39,6 +39,18 @@ export default function App() {
   const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [getFreeSession, setGetFreeSession] = useState<GetFreeSession | null>(null);
+  const [pendingReferralCode, setPendingReferralCode] = useState<string>(() => {
+    try {
+      const urlRef = new URLSearchParams(window.location.search).get('ref')?.trim() || '';
+      if (urlRef) {
+        window.sessionStorage.setItem('etebox_pending_ref', urlRef);
+        return urlRef;
+      }
+      return window.sessionStorage.getItem('etebox_pending_ref') || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Sync HTML lang and RTL/LTR direction dynamically
   useEffect(() => {
@@ -136,6 +148,15 @@ export default function App() {
     setMode('store');
   }
 
+  function handleClearPendingReferral() {
+    setPendingReferralCode('');
+    try {
+      window.sessionStorage.removeItem('etebox_pending_ref');
+    } catch {
+      // ignore
+    }
+  }
+
   if (initializing) {
     return (
       <div className="min-h-screen bg-white flex flex-col items-center justify-center gap-3 text-[#7A5B11]">
@@ -174,23 +195,33 @@ export default function App() {
     );
   }
 
-  if (!user) {
-    if (getFreeSession) {
-      return (
-        <GetFreeContentPage
-          lang={lang}
-          onLangChange={setLang}
-          session={getFreeSession}
-          onBack={() => setGetFreeSession(null)}
-        />
-      );
-    }
+  if (getFreeSession) {
+    return (
+      <GetFreeContentPage
+        lang={lang}
+        onLangChange={setLang}
+        session={getFreeSession}
+        currentUser={user}
+        pendingReferralCode={pendingReferralCode}
+        onUserAuthenticated={(loggedUser) => {
+          setBlockedNotice(null);
+          setSessionNotice(null);
+          handleClearPendingReferral();
+          setUser(loggedUser);
+        }}
+        onUserLogout={handleUserLogout}
+        onBack={() => setGetFreeSession(null)}
+      />
+    );
+  }
 
+  if (!user) {
     return (
       <AuthView
         lang={lang}
         onLangChange={setLang}
         settings={settings}
+        pendingReferralCode={pendingReferralCode}
         blockedNotice={blockedNotice}
         onClearBlockedNotice={() => setBlockedNotice(null)}
         sessionNotice={sessionNotice}
@@ -199,6 +230,7 @@ export default function App() {
           setBlockedNotice(null);
           setSessionNotice(null);
           setGetFreeSession(null);
+          handleClearPendingReferral();
           setUser(loggedUser);
         }}
         onOpenAdmin={() => setMode('admin')}
