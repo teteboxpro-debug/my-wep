@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, KeyRound, Sparkles, X } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff, KeyRound, Sparkles, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import type { Language } from '../types';
+import type { ScreenProtectionConfig } from './ProtectedFreeMedia';
 
 export interface CloudStorageButtonItem {
   slot: number;
@@ -12,9 +13,12 @@ export interface CloudStorageButtonItem {
 export interface GetFreeSession {
   token: string;
   telegramChannelUrl: string;
+  channelEnabled: boolean;
   freeStorageUrl: string;
   supportContactUrl?: string;
   requestAccessEnabled?: boolean;
+  sampleAccessRequired: boolean;
+  screenProtection: ScreenProtectionConfig;
   cloudButtons: CloudStorageButtonItem[];
 }
 
@@ -47,6 +51,7 @@ export function GetFreeEntrySection({
 }: GetFreeEntrySectionProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [accessCode, setAccessCode] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [getCodeEnabled, setGetCodeEnabled] = useState(false);
@@ -75,37 +80,30 @@ export function GetFreeEntrySection({
   }, [modalOpen]);
 
   const buttonLabel =
-    lang === 'ar' ? 'المتجر المجاني · FREE STORE' : lang === 'ru' ? 'БЕСПЛАТНЫЙ МАГАЗИН · FREE STORE' : 'FREE STORE';
-
-  const modalTitle =
     lang === 'ar'
-      ? 'أدخل رمز الدخول'
+      ? 'المتجر المجاني · FREE STORE'
       : lang === 'ru'
-      ? 'Введите код доступа'
-      : 'Enter Access Code';
+      ? 'БЕСПЛАТНЫЙ МАГАЗИН · FREE STORE'
+      : 'FREE STORE';
 
   const modalSubtitle =
     lang === 'ar'
-      ? 'بوابة المتجر المجاني'
+      ? 'أدخل كلمة مرور المتجر المجاني'
       : lang === 'ru'
-      ? 'Доступ в Бесплатный магазин'
-      : 'FREE STORE Access';
+      ? 'Введите пароль доступа'
+      : 'Enter entry password';
 
-  const accessCodeLabel =
-    lang === 'ar' ? 'رمز الدخول' : lang === 'ru' ? 'Код доступа' : 'Access Code';
-
-  const accessCodePlaceholder =
+  const passwordPlaceholder =
     lang === 'ar'
-      ? 'أدخل رمز الدخول الخاص بك'
+      ? 'كلمة المرور'
       : lang === 'ru'
-      ? 'Введите код доступа'
-      : 'Enter access code';
+      ? 'Пароль доступа'
+      : 'Password';
 
-  const enterLabel =
-    lang === 'ar' ? 'دخول' : lang === 'ru' ? 'ВОЙТИ' : 'ENTER';
-
-  const verifyingLabel =
-    lang === 'ar' ? 'جارٍ التحقق...' : lang === 'ru' ? 'ПРОВЕРКА...' : 'VERIFYING...';
+  const enterLabel = lang === 'ar' ? 'دخول' : lang === 'ru' ? 'ВОЙТИ' : 'ENTER';
+  const verifyingLabel = lang === 'ar' ? 'جارٍ التحقق...' : lang === 'ru' ? 'ПРОВЕРКА...' : 'VERIFYING...';
+  const getCodeLabel =
+    lang === 'ar' ? 'الحصول على الرمز · GET ACCESS CODE' : 'GET ACCESS CODE';
 
   async function handleVerifyAccessCode(e: React.FormEvent) {
     e.preventDefault();
@@ -115,10 +113,10 @@ export function GetFreeEntrySection({
     if (!trimmed) {
       setError(
         lang === 'ar'
-          ? 'يرجى إدخال رمز الدخول.'
+          ? 'يرجى إدخال كلمة المرور.'
           : lang === 'ru'
-          ? 'Пожалуйста, введите код доступа.'
-          : 'Please enter the access code.'
+          ? 'Пожалуйста, введите пароль доступа.'
+          : 'Please enter the access password.'
       );
       return;
     }
@@ -130,9 +128,12 @@ export function GetFreeEntrySection({
         token: string;
         content: {
           telegram_channel_url: string;
+          channel_enabled?: number;
           free_storage_url: string;
           support_contact_url?: string;
           request_access_enabled?: number;
+          sample_access_required?: number;
+          screen_protection?: ScreenProtectionConfig;
           cloud_buttons?: CloudStorageButtonItem[];
         };
       }>('/api/get-free/verify-access', {
@@ -140,9 +141,11 @@ export function GetFreeEntrySection({
         body: { code: trimmed },
       });
 
-      const verifiedTelegramUrl =
-        getSafeHttpUrl(res.content?.telegram_channel_url) ||
-        getSafeHttpUrl(fallbackTelegramUrl);
+      const channelEnabled = res.content?.channel_enabled !== 0;
+      const verifiedTelegramUrl = channelEnabled
+        ? getSafeHttpUrl(res.content?.telegram_channel_url) ||
+          getSafeHttpUrl(fallbackTelegramUrl)
+        : '';
       const verifiedStorageUrl = getSafeHttpUrl(res.content?.free_storage_url);
       const verifiedSupportUrl = getSafeHttpUrl(res.content?.support_contact_url);
       const verifiedCloudButtons = Array.isArray(res.content?.cloud_buttons)
@@ -155,6 +158,12 @@ export function GetFreeEntrySection({
             .filter((btn) => Boolean(btn.label && btn.url))
         : [];
 
+      const screenProtection: ScreenProtectionConfig = {
+        watermark_enabled: res.content?.screen_protection?.watermark_enabled ?? true,
+        capture_detection_enabled: res.content?.screen_protection?.capture_detection_enabled ?? true,
+        protected_media_enabled: res.content?.screen_protection?.protected_media_enabled ?? true,
+      };
+
       setModalOpen(false);
       setAccessCode('');
       setError(null);
@@ -162,9 +171,12 @@ export function GetFreeEntrySection({
       onUnlocked({
         token: res.token,
         telegramChannelUrl: verifiedTelegramUrl,
+        channelEnabled: channelEnabled && Boolean(verifiedTelegramUrl),
         freeStorageUrl: verifiedStorageUrl,
         supportContactUrl: verifiedSupportUrl,
         requestAccessEnabled: res.content?.request_access_enabled === 1,
+        sampleAccessRequired: res.content?.sample_access_required === 1,
+        screenProtection,
         cloudButtons: verifiedCloudButtons,
       });
     } catch (err) {
@@ -173,10 +185,10 @@ export function GetFreeEntrySection({
       } else {
         setError(
           lang === 'ar'
-            ? 'رمز الدخول غير صحيح. يرجى التحقق والمحاولة مرة أخرى.'
+            ? 'كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.'
             : lang === 'ru'
-            ? 'Неверный код доступа. Проверьте код и повторите попытку.'
-            : 'Incorrect access code. Please check your code and try again.'
+            ? 'Неверный пароль. Проверьте и повторите попытку.'
+            : 'Incorrect password. Please check and try again.'
         );
       }
     } finally {
@@ -196,6 +208,7 @@ export function GetFreeEntrySection({
           onClick={() => {
             setError(null);
             setAccessCode('');
+            setShowPassword(false);
             setModalOpen(true);
           }}
           className="w-full inline-flex items-center justify-center gap-2.5 py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-sm sm:text-base font-bold tracking-wider uppercase border border-[#D4AF37] shadow-md hover:shadow-lg transition-all cursor-pointer"
@@ -205,7 +218,7 @@ export function GetFreeEntrySection({
         </button>
       </div>
 
-      {/* FREE STORE Shared Entry Code Verification Modal */}
+      {/* Compact FREE STORE Access Window */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
@@ -213,20 +226,20 @@ export function GetFreeEntrySection({
           aria-modal="true"
           aria-labelledby="get-free-modal-title"
         >
-          <div className="bg-white border border-[#DFD2B2] rounded-xl w-full max-w-md p-6 sm:p-7 shadow-2xl">
-            <div className="flex items-start justify-between gap-4 mb-5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-black border border-[#D4AF37] flex items-center justify-center shrink-0">
-                  <KeyRound className="w-5 h-5 text-[#E5B83B]" />
+          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-xs p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#C69316] to-[#E5B83B] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4 text-[#1A1200]" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3
                     id="get-free-modal-title"
-                    className="font-display text-lg font-bold text-[#7A5B11]"
+                    className="font-display text-base font-bold text-[#5F4509] tracking-wide truncate"
                   >
-                    {modalTitle}
+                    FREE STORE
                   </h3>
-                  <p className="text-xs text-[#9A7B2C]">{modalSubtitle}</p>
+                  <p className="text-[11px] text-[#8C6D1F] truncate">{modalSubtitle}</p>
                 </div>
               </div>
               <button
@@ -236,43 +249,20 @@ export function GetFreeEntrySection({
                   setError(null);
                 }}
                 aria-label="Close"
-                className="p-1.5 rounded-lg text-[#8C6D1F] hover:bg-[#FAF7F0] cursor-pointer"
+                className="p-1 rounded-lg text-[#7A5B11] hover:bg-[#FCE7F1] cursor-pointer shrink-0"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleVerifyAccessCode} className="space-y-4">
-              {getCodeEnabled && getCodeUrl && (
-                <div className="p-3.5 rounded-xl border border-[#DFD2B2] bg-[#FAF6EA] space-y-2.5">
-                  <div className="text-[11px] font-bold tracking-wider uppercase text-[#7A5B11]">
-                    GET FREE STORE ACCESS CODE
-                  </div>
-                  <a
-                    href={getCodeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow transition-all"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                    <span>GET ACCESS CODE</span>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  </a>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="get-free-access-code-input"
-                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-                >
-                  {accessCodeLabel}
-                </label>
+            <form onSubmit={handleVerifyAccessCode} className="space-y-3">
+              <div className="relative">
                 <input
                   id="get-free-access-code-input"
-                  type="text"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   autoFocus
+                  maxLength={64}
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -282,13 +272,21 @@ export function GetFreeEntrySection({
                     setAccessCode(e.target.value);
                     if (error) setError(null);
                   }}
-                  placeholder={accessCodePlaceholder}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37] focus:border-[#D4AF37]"
+                  placeholder={passwordPlaceholder}
+                  className="w-full ps-3 pe-9 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label="Toggle password visibility"
+                  className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[#9A7B2C] hover:text-[#5F4509] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
+                <div className="p-2.5 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs font-medium">
                   {error}
                 </div>
               )}
@@ -296,10 +294,23 @@ export function GetFreeEntrySection({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase shadow transition-all cursor-pointer"
               >
                 {submitting ? verifyingLabel : enterLabel}
               </button>
+
+              {getCodeEnabled && getCodeUrl && (
+                <a
+                  href={getCodeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-[11px] font-bold tracking-wide transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#C69316]" />
+                  <span>{getCodeLabel}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              )}
             </form>
           </div>
         </div>

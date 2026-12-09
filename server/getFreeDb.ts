@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { getDb } from './db.ts';
+import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
 import { validateSafeUrl } from './security.ts';
 
 export interface GetFreeSettingsRow {
@@ -11,7 +12,57 @@ export interface GetFreeSettingsRow {
   request_access_enabled: number;
   entry_get_code_enabled: number;
   entry_get_code_url: string;
+  channel_enabled: number;
+  sample_access_enabled: number;
+  sample_access_password_hash: string;
+  screen_watermark_enabled: number;
+  screen_capture_detection_enabled: number;
+  screen_protected_media_enabled: number;
   updated_at: string;
+}
+
+export interface GetFreeSettingsAdminView {
+  id: number;
+  access_code: string;
+  telegram_channel_url: string;
+  free_storage_url: string;
+  support_contact_url: string;
+  request_access_enabled: number;
+  entry_get_code_enabled: number;
+  entry_get_code_url: string;
+  channel_enabled: number;
+  sample_access_enabled: number;
+  has_sample_password: boolean;
+  screen_watermark_enabled: number;
+  screen_capture_detection_enabled: number;
+  screen_protected_media_enabled: number;
+  updated_at: string;
+}
+
+export interface FreeStoreDashboardCounters {
+  users: {
+    totalUsers: number;
+    newRegistrations24h: number;
+    newRegistrations7d: number;
+    activeUsers: number;
+  };
+  pointsAndReferrals: {
+    totalPoints: number;
+    referralRegistrations: number;
+    approvedRewards: number;
+    pendingRewards: number;
+    rejectedRewards: number;
+  };
+  productsAndDownloads: {
+    totalProducts: number;
+    downloadRequests: number;
+    successfulDownloads: number;
+  };
+  security: {
+    suspiciousRegistrations: number;
+    duplicateDeviceWarnings: number;
+    pendingFraudReviews: number;
+  };
 }
 
 export interface GetFreeVideoCodeRow {
@@ -86,6 +137,17 @@ export function ensureGetFreeTables(db: Database.Database): void {
       is_enabled INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS get_free_video_download_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      video_code TEXT NOT NULL,
+      matched_code_id INTEGER,
+      status TEXT NOT NULL CHECK(status IN ('SUCCESS', 'FAILED')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_gf_video_logs_created
+      ON get_free_video_download_logs(created_at DESC);
   `);
 
   // Non-destructive upgrades for existing databases
@@ -93,6 +155,12 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_settings', 'request_access_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'entry_get_code_enabled', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'get_free_settings', 'entry_get_code_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'get_free_settings', 'channel_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'get_free_settings', 'sample_access_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'get_free_settings', 'sample_access_password_hash', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'get_free_settings', 'screen_watermark_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'get_free_settings', 'screen_capture_detection_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'get_free_settings', 'screen_protected_media_enabled', 'INTEGER NOT NULL DEFAULT 1');
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
   // Reads existing telegram_link / support_link purely as initial default fallbacks if available.
@@ -157,33 +225,45 @@ function getGetFreeDb(): Database.Database {
 
 export function getGetFreeSettings(): GetFreeSettingsRow {
   const db = getGetFreeDb();
-  const row = db
-    .prepare(
-      `SELECT id, access_code, telegram_channel_url, free_storage_url,
-              support_contact_url, request_access_enabled,
-              entry_get_code_enabled, entry_get_code_url, updated_at
-       FROM get_free_settings
-       WHERE id = 1`
-    )
-    .get() as GetFreeSettingsRow | undefined;
+  const selectSql = `SELECT id, access_code, telegram_channel_url, free_storage_url,
+          support_contact_url, request_access_enabled,
+          entry_get_code_enabled, entry_get_code_url,
+          channel_enabled, sample_access_enabled, sample_access_password_hash,
+          screen_watermark_enabled, screen_capture_detection_enabled,
+          screen_protected_media_enabled, updated_at
+   FROM get_free_settings
+   WHERE id = 1`;
+  const row = db.prepare(selectSql).get() as GetFreeSettingsRow | undefined;
 
   if (!row) {
     db.prepare(
       `INSERT OR IGNORE INTO get_free_settings (id, access_code, telegram_channel_url, free_storage_url, support_contact_url, request_access_enabled, entry_get_code_enabled, entry_get_code_url)
        VALUES (1, '00000', 'https://t.me/eteboxvip', '', '', 1, 0, '')`
     ).run();
-    return db
-      .prepare(
-        `SELECT id, access_code, telegram_channel_url, free_storage_url,
-                support_contact_url, request_access_enabled,
-                entry_get_code_enabled, entry_get_code_url, updated_at
-         FROM get_free_settings
-         WHERE id = 1`
-      )
-      .get() as GetFreeSettingsRow;
+    return db.prepare(selectSql).get() as GetFreeSettingsRow;
   }
 
   return row;
+}
+
+export function toAdminGetFreeSettings(row: GetFreeSettingsRow): GetFreeSettingsAdminView {
+  return {
+    id: row.id,
+    access_code: row.access_code,
+    telegram_channel_url: row.telegram_channel_url,
+    free_storage_url: row.free_storage_url,
+    support_contact_url: row.support_contact_url,
+    request_access_enabled: row.request_access_enabled === 1 ? 1 : 0,
+    entry_get_code_enabled: row.entry_get_code_enabled === 1 ? 1 : 0,
+    entry_get_code_url: row.entry_get_code_url || '',
+    channel_enabled: row.channel_enabled === 1 ? 1 : 0,
+    sample_access_enabled: row.sample_access_enabled === 1 ? 1 : 0,
+    has_sample_password: Boolean(row.sample_access_password_hash),
+    screen_watermark_enabled: row.screen_watermark_enabled === 1 ? 1 : 0,
+    screen_capture_detection_enabled: row.screen_capture_detection_enabled === 1 ? 1 : 0,
+    screen_protected_media_enabled: row.screen_protected_media_enabled === 1 ? 1 : 0,
+    updated_at: row.updated_at,
+  };
 }
 
 export function updateGetFreeSettings(input: {
@@ -194,6 +274,12 @@ export function updateGetFreeSettings(input: {
   request_access_enabled?: number;
   entry_get_code_enabled?: number;
   entry_get_code_url?: string;
+  channel_enabled?: number;
+  sample_access_enabled?: number;
+  sample_access_password_hash?: string;
+  screen_watermark_enabled?: number;
+  screen_capture_detection_enabled?: number;
+  screen_protected_media_enabled?: number;
 }): GetFreeSettingsRow {
   const db = getGetFreeDb();
   const current = getGetFreeSettings();
@@ -217,6 +303,40 @@ export function updateGetFreeSettings(input: {
     input.entry_get_code_url !== undefined
       ? input.entry_get_code_url
       : current.entry_get_code_url;
+  const nextChannelEnabled =
+    input.channel_enabled !== undefined
+      ? input.channel_enabled
+        ? 1
+        : 0
+      : current.channel_enabled;
+  const nextSampleAccessEnabled =
+    input.sample_access_enabled !== undefined
+      ? input.sample_access_enabled
+        ? 1
+        : 0
+      : current.sample_access_enabled;
+  const nextSampleAccessHash =
+    input.sample_access_password_hash !== undefined
+      ? input.sample_access_password_hash
+      : current.sample_access_password_hash;
+  const nextWatermarkEnabled =
+    input.screen_watermark_enabled !== undefined
+      ? input.screen_watermark_enabled
+        ? 1
+        : 0
+      : current.screen_watermark_enabled;
+  const nextCaptureDetectionEnabled =
+    input.screen_capture_detection_enabled !== undefined
+      ? input.screen_capture_detection_enabled
+        ? 1
+        : 0
+      : current.screen_capture_detection_enabled;
+  const nextProtectedMediaEnabled =
+    input.screen_protected_media_enabled !== undefined
+      ? input.screen_protected_media_enabled
+        ? 1
+        : 0
+      : current.screen_protected_media_enabled;
 
   db.prepare(
     `UPDATE get_free_settings
@@ -227,6 +347,12 @@ export function updateGetFreeSettings(input: {
          request_access_enabled = ?,
          entry_get_code_enabled = ?,
          entry_get_code_url = ?,
+         channel_enabled = ?,
+         sample_access_enabled = ?,
+         sample_access_password_hash = ?,
+         screen_watermark_enabled = ?,
+         screen_capture_detection_enabled = ?,
+         screen_protected_media_enabled = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = 1`
   ).run(
@@ -236,10 +362,107 @@ export function updateGetFreeSettings(input: {
     nextSupportUrl,
     nextEnabled,
     nextEntryGetCodeEnabled,
-    nextEntryGetCodeUrl
+    nextEntryGetCodeUrl,
+    nextChannelEnabled,
+    nextSampleAccessEnabled,
+    nextSampleAccessHash,
+    nextWatermarkEnabled,
+    nextCaptureDetectionEnabled,
+    nextProtectedMediaEnabled
   );
 
   return getGetFreeSettings();
+}
+
+export function logFreeVideoDownloadAttempt(input: {
+  videoCode: string;
+  matchedCodeId?: number | null;
+  status: 'SUCCESS' | 'FAILED';
+}): void {
+  try {
+    const db = getGetFreeDb();
+    db.prepare(
+      `INSERT INTO get_free_video_download_logs (video_code, matched_code_id, status)
+       VALUES (?, ?, ?)`
+    ).run(input.videoCode.slice(0, 64), input.matchedCodeId ?? null, input.status);
+  } catch {
+    // Non-blocking audit telemetry
+  }
+}
+
+export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
+  const db = getGetFreeDb();
+  ensureGetFreeRewardsTables(db);
+
+  const count = (sql: string): number => {
+    const row = db.prepare(sql).get() as { val?: number } | undefined;
+    return Number(row?.val || 0);
+  };
+
+  const totalUsers = count('SELECT COUNT(*) AS val FROM free_store_users');
+  const newRegistrations24h = count(
+    "SELECT COUNT(*) AS val FROM free_store_users WHERE datetime(created_at) >= datetime('now', '-24 hours')"
+  );
+  const newRegistrations7d = count(
+    "SELECT COUNT(*) AS val FROM free_store_users WHERE datetime(created_at) >= datetime('now', '-7 days')"
+  );
+  const activeUsers = count("SELECT COUNT(*) AS val FROM free_store_users WHERE status = 'active'");
+
+  const totalPoints = count('SELECT COALESCE(SUM(points_balance), 0) AS val FROM free_store_users');
+  const referralRegistrations = count('SELECT COUNT(*) AS val FROM free_store_referrals');
+  const approvedRewards = count(
+    "SELECT COUNT(*) AS val FROM free_store_referrals WHERE status = 'CREDITED'"
+  );
+  const pendingRewards = count(
+    "SELECT COUNT(*) AS val FROM free_store_referrals WHERE status = 'PENDING'"
+  );
+  const rejectedRewards = count(
+    "SELECT COUNT(*) AS val FROM free_store_referrals WHERE status IN ('REJECTED', 'BLOCKED_ABUSE')"
+  );
+
+  const totalProducts = count('SELECT COUNT(*) AS val FROM get_free_points_products');
+  const videoRequests = count('SELECT COUNT(*) AS val FROM get_free_video_download_logs');
+  const videoSuccesses = count(
+    "SELECT COUNT(*) AS val FROM get_free_video_download_logs WHERE status = 'SUCCESS'"
+  );
+  const pointsOrderRequests = count('SELECT COUNT(*) AS val FROM free_store_points_purchases');
+  const pointsOrderSuccesses = count(
+    "SELECT COUNT(*) AS val FROM free_store_points_purchases WHERE status = 'COMPLETED'"
+  );
+
+  const suspiciousRegistrations = count(
+    "SELECT COUNT(DISTINCT free_user_id) AS val FROM free_store_user_devices WHERE risk_level IN ('MEDIUM', 'HIGH') AND legitimate_override = 0"
+  );
+  const duplicateDeviceWarnings = count(
+    'SELECT COUNT(*) AS val FROM free_store_user_devices WHERE is_flagged_multi_account = 1 AND legitimate_override = 0'
+  );
+  const pendingFraudReviews = pendingRewards;
+
+  return {
+    users: {
+      totalUsers,
+      newRegistrations24h,
+      newRegistrations7d,
+      activeUsers,
+    },
+    pointsAndReferrals: {
+      totalPoints,
+      referralRegistrations,
+      approvedRewards,
+      pendingRewards,
+      rejectedRewards,
+    },
+    productsAndDownloads: {
+      totalProducts,
+      downloadRequests: videoRequests + pointsOrderRequests,
+      successfulDownloads: videoSuccesses + pointsOrderSuccesses,
+    },
+    security: {
+      suspiciousRegistrations,
+      duplicateDeviceWarnings,
+      pendingFraudReviews,
+    },
+  };
 }
 
 export function listGetFreeVideoCodes(): GetFreeVideoCodeRow[] {

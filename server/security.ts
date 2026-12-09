@@ -341,7 +341,7 @@ export function corsMiddleware(req: Request, res: Response, next: NextFunction):
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Requested-With, X-Get-Free-Token, X-Telegram-Bot-Api-Secret-Token'
+    'Content-Type, X-Requested-With, X-Get-Free-Token, X-Sample-Access-Token, X-Telegram-Bot-Api-Secret-Token'
   );
 
   if (req.method.toUpperCase() === 'OPTIONS') {

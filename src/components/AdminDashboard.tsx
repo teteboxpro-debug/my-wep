@@ -102,6 +102,8 @@ export function AdminDashboard({
   onGoToStore,
 }: AdminDashboardProps) {
   const t = TRANSLATIONS[lang];
+  const isAr = lang === 'ar';
+  const tr = (en: string, ar: string) => (isAr ? ar : en);
 
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -306,7 +308,10 @@ export function AdminDashboard({
         }
       }
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load dashboard data.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load dashboard data.', 'فشل تحميل بيانات لوحة التحكم.')
+      );
     }
   }, [selectedSampleCategoryId, selectedSampleFileId]);
 
@@ -347,7 +352,10 @@ export function AdminDashboard({
       setAuditLogs(logsRes.auditLogs || []);
       setSecurityEvents(logsRes.securityEvents || []);
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load security status.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load security status.', 'فشل تحميل حالة الأمان.')
+      );
     } finally {
       setSecurityLogsLoading(false);
     }
@@ -387,7 +395,7 @@ export function AdminDashboard({
       await apiRequest(`/api/admin/notifications/${id}/read`, { method: 'POST' });
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Action failed.');
+      notify('err', err instanceof Error ? err.message : tr('Action failed.', 'فشل تنفيذ الإجراء.'));
     }
   }
 
@@ -396,7 +404,7 @@ export function AdminDashboard({
       await apiRequest('/api/admin/notifications/read-all', { method: 'POST' });
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Action failed.');
+      notify('err', err instanceof Error ? err.message : tr('Action failed.', 'فشل تنفيذ الإجراء.'));
     }
   }
 
@@ -409,11 +417,16 @@ export function AdminDashboard({
       );
       notify(
         'ok',
-        `Access code ${res.accessCode} assigned to User ID ${res.userCode}. Moved to PAID USERS.`
+        isAr
+          ? `تم تعيين كود الدخول ${res.accessCode} للمستخدم ${res.userCode} ونقله إلى المستخدمين المدفوعين.`
+          : `Access code ${res.accessCode} assigned to User ID ${res.userCode}. Moved to PAID USERS.`
       );
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to assign access code.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to assign access code.', 'فشل تعيين كود الدخول.')
+      );
     } finally {
       setBusy(false);
     }
@@ -423,10 +436,10 @@ export function AdminDashboard({
     setBusy(true);
     try {
       await apiRequest(`/api/admin/users/${userId}/reject`, { method: 'POST' });
-      notify('ok', 'User rejected.');
+      notify('ok', tr('User rejected.', 'تم رفض المستخدم.'));
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to reject user.');
+      notify('err', err instanceof Error ? err.message : tr('Failed to reject user.', 'فشل رفض المستخدم.'));
     } finally {
       setBusy(false);
     }
@@ -441,11 +454,13 @@ export function AdminDashboard({
       );
       notify(
         'ok',
-        `Approved! User ID: ${res.userCode || '—'} · Generated Access Code: ${res.accessCode}`
+        isAr
+          ? `تمت الموافقة! معرف المستخدم: ${res.userCode || '—'} · كود الدخول: ${res.accessCode}`
+          : `Approved! User ID: ${res.userCode || '—'} · Generated Access Code: ${res.accessCode}`
       );
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Approval failed.');
+      notify('err', err instanceof Error ? err.message : tr('Approval failed.', 'فشلت الموافقة.'));
     } finally {
       setBusy(false);
     }
@@ -458,7 +473,7 @@ export function AdminDashboard({
       notify('ok', t.savedSuccessfully);
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Rejection failed.');
+      notify('err', err instanceof Error ? err.message : tr('Rejection failed.', 'فشل الرفض.'));
     } finally {
       setBusy(false);
     }
@@ -470,7 +485,7 @@ export function AdminDashboard({
       notify('ok', t.savedSuccessfully);
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed.');
+      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
     }
   }
 
@@ -484,10 +499,15 @@ export function AdminDashboard({
       });
       setShowAddUser(false);
       setNewUserForm({ username: '', contactType: 'telegram', contactValue: '', password: '' });
-      notify('ok', `User created. User ID: ${res.userCode} · Access Code: ${res.accessCode}`);
+      notify(
+        'ok',
+        isAr
+          ? `تم إنشاء المستخدم. المعرف: ${res.userCode} · كود الدخول: ${res.accessCode}`
+          : `User created. User ID: ${res.userCode} · Access Code: ${res.accessCode}`
+      );
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to create user.');
+      notify('err', err instanceof Error ? err.message : tr('Failed to create user.', 'فشل إنشاء المستخدم.'));
     } finally {
       setBusy(false);
     }
@@ -500,10 +520,15 @@ export function AdminDashboard({
         `/api/admin/users/${userId}/generate-code`,
         { method: 'POST' }
       );
-      notify('ok', `New 5-Character Access Code: ${res.accessCode}`);
+      notify(
+        'ok',
+        isAr
+          ? `كود الدخول الجديد (5 أحرف): ${res.accessCode}`
+          : `New 5-Character Access Code: ${res.accessCode}`
+      );
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed.');
+      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
     } finally {
       setBusy(false);
     }
@@ -518,12 +543,15 @@ export function AdminDashboard({
       notify(
         'ok',
         block
-          ? 'User account blocked.'
-          : 'User unblocked, failed attempts reset to 0, and previous account status restored.'
+          ? tr('User account blocked.', 'تم حظر حساب المستخدم.')
+          : tr(
+              'User unblocked, failed attempts reset to 0, and previous account status restored.',
+              'تم إلغاء حظر المستخدم وتصفير المحاولات الفاشلة واستعادة حالة الحساب السابقة.'
+            )
       );
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed.');
+      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
     } finally {
       setBusy(false);
     }
@@ -543,7 +571,7 @@ export function AdminDashboard({
       notify('ok', t.passwordUpdated);
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed.');
+      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
     } finally {
       setBusy(false);
     }
@@ -571,10 +599,13 @@ export function AdminDashboard({
       setAdminNewPwd('');
       setAdminConfirmPwd('');
       setAdminAccountTotp('');
-      notify('ok', 'Administrator credentials updated securely.');
+      notify('ok', tr('Administrator credentials updated securely.', 'تم تحديث بيانات دخول المدير بأمان.'));
       await loadAdminSecurityState();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update credentials.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to update credentials.', 'فشل تحديث بيانات الدخول.')
+      );
     } finally {
       setBusy(false);
     }
@@ -598,7 +629,10 @@ export function AdminDashboard({
       setEnable2faCode('');
       setEnable2faPwd('');
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to initialize 2FA setup.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to initialize 2FA setup.', 'فشل تهيئة التحقق بخطوتين.')
+      );
     } finally {
       setBusy(false);
     }
@@ -632,10 +666,16 @@ export function AdminDashboard({
         totpEnabled: true,
         recoveryCodesRemaining: res.recoveryCodes.length,
       });
-      notify('ok', 'Two-factor authentication (TOTP) enabled. Save your recovery codes safely!');
+      notify(
+        'ok',
+        tr(
+          'Two-factor authentication (TOTP) enabled. Save your recovery codes safely!',
+          'تم تفعيل التحقق بخطوتين (TOTP). احفظ رموز الاسترداد في مكان آمن!'
+        )
+      );
       await loadAdminSecurityState();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to enable 2FA.');
+      notify('err', err instanceof Error ? err.message : tr('Failed to enable 2FA.', 'فشل تفعيل التحقق بخطوتين.'));
     } finally {
       setBusy(false);
     }
@@ -662,10 +702,10 @@ export function AdminDashboard({
         totpEnabled: false,
         recoveryCodesRemaining: 0,
       });
-      notify('ok', 'Two-factor authentication disabled.');
+      notify('ok', tr('Two-factor authentication disabled.', 'تم تعطيل التحقق بخطوتين.'));
       await loadAdminSecurityState();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to disable 2FA.');
+      notify('err', err instanceof Error ? err.message : tr('Failed to disable 2FA.', 'فشل تعطيل التحقق بخطوتين.'));
     } finally {
       setBusy(false);
     }
@@ -688,9 +728,18 @@ export function AdminDashboard({
       setReauthConfirmedAt(res.reauthenticatedAt);
       setReauthPwd('');
       setReauthTotp('');
-      notify('ok', 'Session unlocked for sensitive operations for 15 minutes.');
+      notify(
+        'ok',
+        tr(
+          'Session unlocked for sensitive operations for 15 minutes.',
+          'تم فتح الجلسة للعمليات الحساسة لمدة 15 دقيقة.'
+        )
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Session verification failed.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Session verification failed.', 'فشل التحقق من الجلسة.')
+      );
     } finally {
       setBusy(false);
     }
@@ -1102,18 +1151,46 @@ export function AdminDashboard({
     { id: 'categories', label: t.categoriesManagement, icon: FolderKanban },
     { id: 'files', label: t.filesManagement, icon: Film },
     { id: 'samples', label: t.sampleUpload, icon: ImagePlus },
-    { id: 'topup-packages', label: 'TOP-UP PACKAGES MANAGEMENT', icon: Package },
-    { id: 'topup-requests', label: 'MANUAL TOP-UP REQUEST MANAGEMENT', icon: Coins },
-    { id: 'balance-history', label: 'BALANCE TRANSACTION HISTORY', icon: History },
-    { id: 'delivery-bot', label: 'DELIVERY BOT SETTINGS', icon: Bot },
-    { id: 'get-free', label: 'FREE STORE & CLOUD SETTINGS', icon: Sparkles },
+    {
+      id: 'topup-packages',
+      label: tr('TOP-UP PACKAGES MANAGEMENT', 'إدارة باقات الشحن'),
+      icon: Package,
+    },
+    {
+      id: 'topup-requests',
+      label: tr('MANUAL TOP-UP REQUEST MANAGEMENT', 'إدارة طلبات الشحن اليدوي'),
+      icon: Coins,
+    },
+    {
+      id: 'balance-history',
+      label: tr('BALANCE TRANSACTION HISTORY', 'سجل معاملات الرصيد'),
+      icon: History,
+    },
+    {
+      id: 'delivery-bot',
+      label: tr('DELIVERY BOT SETTINGS', 'إعدادات بوت التسليم'),
+      icon: Bot,
+    },
+    {
+      id: 'get-free',
+      label: tr('FREE STORE & CLOUD SETTINGS', 'إعدادات المتجر المجاني والتخزين'),
+      icon: Sparkles,
+    },
     {
       id: 'fraud-protection',
-      label: 'DEVICE & REFERRAL FRAUD PROTECTION',
+      label: tr('DEVICE & REFERRAL FRAUD PROTECTION', 'الحماية من تعدد الحسابات والاحتيال'),
       icon: ShieldCheck,
     },
-    { id: 'app-downloads', label: 'App Download Links', icon: Smartphone },
-    { id: 'settings', label: 'VIP STORE & GENERAL SETTINGS', icon: Settings },
+    {
+      id: 'app-downloads',
+      label: tr('App Download Links', 'روابط تحميل التطبيق'),
+      icon: Smartphone,
+    },
+    {
+      id: 'settings',
+      label: tr('VIP STORE & GENERAL SETTINGS', 'إعدادات متجر VIP والإعدادات العامة'),
+      icon: Settings,
+    },
     {
       id: 'admin-account',
       label:
@@ -1263,9 +1340,9 @@ export function AdminDashboard({
               </h1>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
                 {[
-                  { label: 'NEW USERS', value: newUsersCount },
-                  { label: 'PAID USERS', value: paidUsersCount },
-                  { label: 'ACTIVE USERS', value: activeUsersCount },
+                  { label: tr('NEW USERS', 'مستخدمون جدد'), value: newUsersCount },
+                  { label: tr('PAID USERS', 'مستخدمون مدفوعون'), value: paidUsersCount },
+                  { label: tr('ACTIVE USERS', 'مستخدمون نشطون'), value: activeUsersCount },
                   { label: t.blockedUsers, value: stats?.blockedUsers ?? 0 },
                   { label: t.unreadAlerts, value: stats?.unreadNotifications ?? 0 },
                   { label: `${t.totalCategories} / ${t.totalFiles}`, value: `${stats?.totalCategories ?? 0} / ${stats?.totalFiles ?? 0}` },
@@ -1329,7 +1406,7 @@ export function AdminDashboard({
                           {!n.is_read && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="font-bold text-[#1D4ED8]">Unread</span>
+                              <span className="font-bold text-[#1D4ED8]">{tr('Unread', 'غير مقروء')}</span>
                             </>
                           )}
                         </div>
@@ -1365,7 +1442,10 @@ export function AdminDashboard({
                       : 'VIP USERS MANAGEMENT'}
                   </h1>
                   <p className="text-xs text-[#9A7B2C] mt-0.5">
-                    VIP Store accounts only (separate from FREE STORE USERS).
+                    {tr(
+                      'VIP Store accounts only (separate from FREE STORE USERS).',
+                      'حسابات متجر VIP فقط (منفصلة تماماً عن مستخدمي المتجر المجاني).'
+                    )}
                   </p>
                 </div>
                 <button
@@ -1382,10 +1462,10 @@ export function AdminDashboard({
               <div className="flex flex-wrap items-center gap-2 border-b border-[#E8DFC8] pb-3">
                 {(
                   [
-                    ['new', `NEW USERS (${newUsersCount})`],
-                    ['paid', `PAID USERS (${paidUsersCount})`],
-                    ['active', `ACTIVE USERS (${activeUsersCount})`],
-                    ['all', `All Users (${users.length})`],
+                    ['new', `${tr('NEW USERS', 'مستخدمون جدد')} (${newUsersCount})`],
+                    ['paid', `${tr('PAID USERS', 'مستخدمون مدفوعون')} (${paidUsersCount})`],
+                    ['active', `${tr('ACTIVE USERS', 'مستخدمون نشطون')} (${activeUsersCount})`],
+                    ['all', `${tr('All Users', 'جميع المستخدمين')} (${users.length})`],
                     ['access', `${t.accessRequests} (${accessRequests.length})`],
                     ['recovery', `${t.recoveryRequests} (${recoveryRequests.length})`],
                     ['payments', `${t.paymentsLog} (${payments.length})`],
@@ -1416,7 +1496,10 @@ export function AdminDashboard({
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Search 7-digit ID, username, contact, code..."
+                    placeholder={tr(
+                      'Search 7-digit ID, username, contact, code...',
+                      'ابحث بالمعرف من 7 أرقام أو الاسم أو جهة الاتصال أو الكود...'
+                    )}
                     className="w-full ps-9 pe-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
@@ -1428,7 +1511,9 @@ export function AdminDashboard({
                   <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">7-Digit User ID</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.username}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.contactMethod}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.contactValue}</th>
@@ -1441,7 +1526,10 @@ export function AdminDashboard({
                       {newUsersList.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            No new users awaiting access code assignment.
+                            {tr(
+                              'No new users awaiting access code assignment.',
+                              'لا يوجد مستخدمون جدد بانتظار تعيين كود الدخول.'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1459,7 +1547,7 @@ export function AdminDashboard({
                               {new Date(u.created_at).toLocaleString()}
                             </td>
                             <td className="py-3 px-3 font-semibold text-amber-700">
-                              NEW (Awaiting Code)
+                              {tr('NEW (Awaiting Code)', 'جديد (بانتظار الكود)')}
                             </td>
                             <td className="py-3 px-3">
                               <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -1469,7 +1557,7 @@ export function AdminDashboard({
                                   onClick={() => handleAddAccessCode(u.id)}
                                   className="px-3 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
                                 >
-                                  ADD ACCESS CODE
+                                  {tr('ADD ACCESS CODE', 'تعيين كود دخول')}
                                 </button>
                                 <button
                                   type="button"
@@ -1477,7 +1565,7 @@ export function AdminDashboard({
                                   onClick={() => handleRejectUser(u.id)}
                                   className="px-3 py-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 font-semibold whitespace-nowrap cursor-pointer"
                                 >
-                                  REJECT USER
+                                  {tr('REJECT USER', 'رفض المستخدم')}
                                 </button>
                                 <button
                                   type="button"
@@ -1503,10 +1591,14 @@ export function AdminDashboard({
                   <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">7-Digit User ID</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.username}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
-                        <th className="py-3 px-3 text-start font-bold">Assigned Access Code</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Assigned Access Code', 'كود الدخول المعين')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
                         <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
                       </tr>
@@ -1515,7 +1607,10 @@ export function AdminDashboard({
                       {paidUsersList.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            No paid users currently awaiting activation.
+                            {tr(
+                              'No paid users currently awaiting activation.',
+                              'لا يوجد مستخدمون مدفوعون بانتظار التفعيل حالياً.'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1549,7 +1644,7 @@ export function AdminDashboard({
                                     ) : (
                                       <>
                                         <Copy className="w-3 h-3" />
-                                        <span>COPY</span>
+                                        <span>{tr('COPY', 'نسخ')}</span>
                                       </>
                                     )}
                                   </button>
@@ -1562,7 +1657,9 @@ export function AdminDashboard({
                                   u.status === 'blocked' ? 'text-red-700' : 'text-[#1D4ED8]'
                                 }
                               >
-                                {u.status === 'blocked' ? 'BLOCKED' : 'PAID (Awaiting Activation)'}
+                                {u.status === 'blocked'
+                                  ? tr('BLOCKED', 'محظور')
+                                  : tr('PAID (Awaiting Activation)', 'مدفوع (بانتظار التفعيل)')}
                               </span>
                             </td>
                             <td className="py-3 px-3">
@@ -1618,11 +1715,15 @@ export function AdminDashboard({
                   <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">7-Digit User ID</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.username}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">Activated At</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Activated At', 'تاريخ التفعيل')}
+                        </th>
                         <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
                       </tr>
                     </thead>
@@ -1630,7 +1731,7 @@ export function AdminDashboard({
                       {activeUsersList.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            No active users yet.
+                            {tr('No active users yet.', 'لا يوجد مستخدمون نشطون بعد.')}
                           </td>
                         </tr>
                       ) : (
@@ -1653,7 +1754,7 @@ export function AdminDashboard({
                               >
                                 {u.status === 'blocked'
                                   ? `${t.statusBlocked}`
-                                  : `ACTIVE`}
+                                  : tr('ACTIVE', 'نشط')}
                               </span>
                             </td>
                             <td className="py-3 px-3 font-mono-tabular">
@@ -1719,11 +1820,15 @@ export function AdminDashboard({
                   <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">7-Digit ID</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('7-Digit ID', 'معرف المستخدم')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.username}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
                         <th className="py-3 px-3 text-start font-bold">{t.accessCode}</th>
-                        <th className="py-3 px-3 text-start font-bold">Stage / Status</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Stage / Status', 'المرحلة / الحالة')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.registrationDate}</th>
                         <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
                       </tr>
@@ -1732,7 +1837,7 @@ export function AdminDashboard({
                       {allFilteredUsers.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            No users found.
+                            {tr('No users found.', 'لا يوجد مستخدمون.')}
                           </td>
                         </tr>
                       ) : (
@@ -1834,7 +1939,7 @@ export function AdminDashboard({
                       {accessRequests.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            No access requests yet.
+                            {tr('No access requests yet.', 'لا توجد طلبات دخول بعد.')}
                           </td>
                         </tr>
                       ) : (
@@ -1917,7 +2022,10 @@ export function AdminDashboard({
                       {recoveryRequests.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            No password recovery requests yet.
+                            {tr(
+                              'No password recovery requests yet.',
+                              'لا توجد طلبات استعادة كلمة مرور بعد.'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1981,19 +2089,30 @@ export function AdminDashboard({
                   <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">Payload</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Payload', 'المعرف')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">Stars</th>
-                        <th className="py-3 px-3 text-start font-bold">Charge ID</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Stars', 'النجوم')}
+                        </th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Charge ID', 'معرف الدفع')}
+                        </th>
                         <th className="py-3 px-3 text-start font-bold">{t.paymentStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">Date</th>
+                        <th className="py-3 px-3 text-start font-bold">
+                          {tr('Date', 'التاريخ')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EFE7D4]">
                       {payments.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            No Telegram Stars transactions recorded yet.
+                            {tr(
+                              'No Telegram Stars transactions recorded yet.',
+                              'لا توجد معاملات نجوم تيليجرام مسجلة بعد.'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -2028,10 +2147,13 @@ export function AdminDashboard({
             <div className="space-y-5">
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                  LOGIN ATTEMPTS
+                  {tr('LOGIN ATTEMPTS', 'محاولات تسجيل الدخول')}
                 </h1>
                 <p className="mt-1 text-xs text-[#9A7B2C]">
-                  Track failed login attempts across registered accounts and unblock blocked users while preserving historical security logs.
+                  {tr(
+                    'Track failed login attempts across registered accounts and unblock blocked users while preserving historical security logs.',
+                    'تتبع محاولات تسجيل الدخول الفاشلة عبر الحسابات المسجلة وفك حظر المستخدمين مع الاحتفاظ بسجلات الأمان.'
+                  )}
                 </p>
               </div>
 
@@ -2039,13 +2161,23 @@ export function AdminDashboard({
                 <table className="w-full text-xs text-start border-collapse">
                   <thead>
                     <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                      <th className="py-3 px-3 text-start font-bold">User ID</th>
+                      <th className="py-3 px-3 text-start font-bold">
+                        {tr('User ID', 'معرف المستخدم')}
+                      </th>
                       <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                      <th className="py-3 px-3 text-start font-bold">Login Method</th>
-                      <th className="py-3 px-3 text-start font-bold">Failed Attempts</th>
-                      <th className="py-3 px-3 text-start font-bold">Date &amp; Time</th>
+                      <th className="py-3 px-3 text-start font-bold">
+                        {tr('Login Method', 'طريقة الدخول')}
+                      </th>
+                      <th className="py-3 px-3 text-start font-bold">
+                        {tr('Failed Attempts', 'المحاولات الفاشلة')}
+                      </th>
+                      <th className="py-3 px-3 text-start font-bold">
+                        {tr('Date & Time', 'التاريخ والوقت')}
+                      </th>
                       <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
-                      <th className="py-3 px-3 text-start font-bold">IP Address</th>
+                      <th className="py-3 px-3 text-start font-bold">
+                        {tr('IP Address', 'عنوان IP')}
+                      </th>
                       <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
                     </tr>
                   </thead>
@@ -2053,7 +2185,10 @@ export function AdminDashboard({
                     {loginAttempts.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-8 text-center text-[#9A7B2C]">
-                          No failed login attempts recorded yet.
+                          {tr(
+                            'No failed login attempts recorded yet.',
+                            'لا توجد محاولات دخول فاشلة مسجلة بعد.'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -2106,7 +2241,7 @@ export function AdminDashboard({
                                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
                                 >
                                   <ShieldCheck className="w-3.5 h-3.5" />
-                                  <span>UNBLOCK USER</span>
+                                  <span>{tr('UNBLOCK USER', 'فك حظر المستخدم')}</span>
                                 </button>
                               ) : (
                                 <span className="text-[#A68942]">—</span>
@@ -2288,10 +2423,10 @@ export function AdminDashboard({
                           </td>
                           <td className="py-3 px-3 text-[#7A5B11]">
                             {f.has_exact_product_code
-                              ? 'Secured (Ready)'
+                              ? tr('Secured (Ready)', 'محمي (جاهز)')
                               : f.has_download_code
-                              ? 'Secured (Re-save for balance)'
-                              : 'Missing'}
+                              ? tr('Secured (Re-save for balance)', 'محمي (أعد الحفظ للشراء بالرصيد)')
+                              : tr('Missing', 'غير محدد')}
                           </td>
                           <td className="py-3 px-3">
                             <span
@@ -2301,7 +2436,9 @@ export function AdminDashboard({
                                   : 'text-amber-700'
                               }
                             >
-                              {imgCount > 0 ? `${imgCount} / 3 Uploaded` : t.noSampleUploaded}
+                              {imgCount > 0
+                                ? `${imgCount} / 3 ${tr('Uploaded', 'تم الرفع')}`
+                                : t.noSampleUploaded}
                             </span>
                           </td>
                           <td className="py-3 px-3">
@@ -2378,7 +2515,10 @@ export function AdminDashboard({
                   {t.uploadSampleImage}
                 </h1>
                 <p className="mt-1 text-xs text-[#9A7B2C]">
-                  1. Select a category → 2. View all products in that category → 3. Select a specific product → 4. Add, replace, or delete its individual sample.
+                  {tr(
+                    '1. Select a category → 2. View all products in that category → 3. Select a specific product → 4. Add, replace, or delete its individual sample.',
+                    '1. اختر قسماً ← 2. اعرض جميع المنتجات في القسم ← 3. اختر منتجاً محدداً ← 4. أضف أو استبدل أو احذف صور المعاينة الخاصة به.'
+                  )}
                 </p>
               </div>
 
@@ -2418,11 +2558,11 @@ export function AdminDashboard({
                 {/* Product Selector List */}
                 <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-3">
                   <h2 className="text-xs font-bold text-[#7A5B11]">
-                    2. Select Product ({sampleCategoryFiles.length})
+                    2. {tr('Select Product', 'اختر المنتج')} ({sampleCategoryFiles.length})
                   </h2>
                   {sampleCategoryFiles.length === 0 ? (
                     <p className="text-xs text-[#9A7B2C] py-6 text-center">
-                      No products in this category.
+                      {tr('No products in this category.', 'لا توجد منتجات في هذا القسم.')}
                     </p>
                   ) : (
                     <div className="space-y-2 max-h-[480px] overflow-y-auto pe-1">
@@ -2464,7 +2604,9 @@ export function AdminDashboard({
                                   : 'text-amber-700'
                               }`}
                             >
-                              {count > 0 ? `${count} / 3 Images` : t.noSampleUploaded}
+                              {count > 0
+                                ? `${count} / 3 ${tr('Images', 'صور')}`
+                                : t.noSampleUploaded}
                             </span>
                           </button>
                         );
@@ -2477,7 +2619,10 @@ export function AdminDashboard({
                 <div className="lg:col-span-7 space-y-5">
                   {!selectedSampleFile ? (
                     <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 text-center text-xs text-[#9A7B2C]">
-                      Select a product from the list to manage its sample images (up to 3).
+                      {tr(
+                        'Select a product from the list to manage its sample images (up to 3).',
+                        'اختر منتجاً من القائمة لإدارة صور المعاينة الخاصة به (حتى 3 صور).'
+                      )}
                     </div>
                   ) : (
                     <form
@@ -2487,7 +2632,8 @@ export function AdminDashboard({
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EFE7D4]">
                         <div>
                           <p className="text-xs text-[#9A7B2C]">
-                            Selected Product · {selectedSampleFile.category_name}
+                            {tr('Selected Product', 'المنتج المختار')} ·{' '}
+                            {selectedSampleFile.category_name}
                           </p>
                           <h3 className="text-base font-bold text-[#7A5B11]">
                             {selectedSampleFile.name}
@@ -2502,14 +2648,17 @@ export function AdminDashboard({
                         >
                           {selectedSampleFile.sample_image_count ??
                             (selectedSampleFile.has_sample_image ? 1 : 0)}{' '}
-                          / 3 Sample Images Active
+                          / 3 {tr('Sample Images Active', 'صور معاينة مفعّلة')}
                         </span>
                       </div>
 
                       {/* Multi-select quick picker (1 to 3 images at once) */}
                       <div className="p-3.5 rounded-xl bg-[#FCFBF7] border border-[#EFE7D4] space-y-2">
                         <label className="block text-xs font-bold text-[#7A5B11]">
-                          Quick Multi-Select (Pick 1 to 3 Sample Images at once — 3rd image optional)
+                          {tr(
+                            'Quick Multi-Select (Pick 1 to 3 Sample Images at once — 3rd image optional)',
+                            'اختيار متعدد سريع (اختر من 1 إلى 3 صور معاً — الصورة الثالثة اختيارية)'
+                          )}
                         </label>
                         <input
                           type="file"
@@ -2542,18 +2691,21 @@ export function AdminDashboard({
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs font-bold text-[#7A5B11]">
-                                  Sample {slot} {slot === 3 ? '(Optional)' : ''}
+                                  {tr(`Sample ${slot}`, `صورة ${slot}`)}{' '}
+                                  {slot === 3 ? tr('(Optional)', '(اختيارية)') : ''}
                                 </span>
                                 {pendingPreview ? (
                                   <span className="text-[10px] font-bold text-[#1D4ED8]">
-                                    Ready to save
+                                    {tr('Ready to save', 'جاهزة للحفظ')}
                                   </span>
                                 ) : hasExisting ? (
                                   <span className="text-[10px] font-bold text-emerald-700">
-                                    Uploaded
+                                    {tr('Uploaded', 'مرفوعة')}
                                   </span>
                                 ) : (
-                                  <span className="text-[10px] text-[#9A7B2C]">Empty</span>
+                                  <span className="text-[10px] text-[#9A7B2C]">
+                                    {tr('Empty', 'فارغة')}
+                                  </span>
                                 )}
                               </div>
 
@@ -2572,14 +2724,18 @@ export function AdminDashboard({
                                     className="w-full h-full object-contain"
                                   />
                                 ) : (
-                                  <span className="text-[11px] text-[#BFA043]/70">No Image</span>
+                                  <span className="text-[11px] text-[#BFA043]/70">
+                                    {tr('No Image', 'لا توجد صورة')}
+                                  </span>
                                 )}
                               </div>
 
                               <div className="space-y-1.5">
                                 <label className="block w-full text-center py-1.5 px-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-semibold cursor-pointer">
                                   <span>
-                                    {pendingPreview || hasExisting ? 'Replace Image' : 'Choose Image'}
+                                    {pendingPreview || hasExisting
+                                      ? tr('Replace Image', 'استبدال الصورة')
+                                      : tr('Choose Image', 'اختر صورة')}
                                   </span>
                                   <input
                                     type="file"
@@ -2601,7 +2757,7 @@ export function AdminDashboard({
                                     onClick={() => handleSampleSectionSlotPick(slot, null)}
                                     className="w-full py-1 px-2 rounded-lg border border-[#E8DFC8] text-[#7A5B11] hover:bg-white text-[11px] font-semibold cursor-pointer"
                                   >
-                                    Cancel Selection
+                                    {tr('Cancel Selection', 'إلغاء الاختيار')}
                                   </button>
                                 ) : hasExisting ? (
                                   <button
@@ -2612,13 +2768,15 @@ export function AdminDashboard({
                                         kind: 'sample',
                                         id: selectedSampleFile.id,
                                         slot,
-                                        label: `Delete Sample Image ${slot} for "${selectedSampleFile.name}"? Other images and the product will remain intact.`,
+                                        label: isAr
+                                          ? `حذف صورة المعاينة ${slot} للمنتج "${selectedSampleFile.name}"؟ ستبقى الصور الأخرى والمنتج كما هي.`
+                                          : `Delete Sample Image ${slot} for "${selectedSampleFile.name}"? Other images and the product will remain intact.`,
                                       })
                                     }
                                     className="w-full inline-flex items-center justify-center gap-1 py-1 px-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-[11px] font-semibold cursor-pointer"
                                   >
                                     <Trash2 className="w-3 h-3" />
-                                    <span>Delete Image {slot}</span>
+                                    <span>{tr(`Delete Image ${slot}`, `حذف صورة ${slot}`)}</span>
                                   </button>
                                 ) : null}
                               </div>
@@ -2639,7 +2797,7 @@ export function AdminDashboard({
                           <span>
                             {uploadingSample
                               ? t.submitting
-                              : `Save Selected Sample Images (${Object.keys(slotUploadFiles).length})`}
+                              : `${tr('Save Selected Sample Images', 'حفظ صور المعاينة المحددة')} (${Object.keys(slotUploadFiles).length})`}
                           </span>
                         </button>
 
@@ -2651,13 +2809,15 @@ export function AdminDashboard({
                               setConfirmDelete({
                                 kind: 'sample',
                                 id: selectedSampleFile.id,
-                                label: `Delete ALL sample images for "${selectedSampleFile.name}"? The product itself will not be deleted.`,
+                                label: isAr
+                                  ? `حذف جميع صور المعاينة للمنتج "${selectedSampleFile.name}"؟ لن يتم حذف المنتج نفسه.`
+                                  : `Delete ALL sample images for "${selectedSampleFile.name}"? The product itself will not be deleted.`,
                               })
                             }
                             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete All Samples</span>
+                            <span>{tr('Delete All Samples', 'حذف جميع العينات')}</span>
                           </button>
                         )}
                       </div>
@@ -2673,13 +2833,13 @@ export function AdminDashboard({
             <div className="space-y-6 max-w-2xl">
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                  App Download Links
+                  {tr('App Download Links', 'روابط تحميل التطبيق')}
                 </h1>
                 <p className="mt-1 text-xs text-[#9A7B2C]">
-                  Manage the Apple App Store and Android App download buttons shown directly below
-                  &ldquo;Private Digital Cinema Archive&rdquo; on the public login page. Each button
-                  appears automatically when enabled with a saved URL, and hides when empty or
-                  disabled.
+                  {tr(
+                    'Manage the Apple App Store and Android App download buttons shown directly below “Private Digital Cinema Archive” on the public login page. Each button appears automatically when enabled with a saved URL, and hides when empty or disabled.',
+                    'إدارة أزرار تحميل تطبيق App Store و Android المعروضة أسفل شعار المنصة في الصفحة الرئيسية. يظهر كل زر تلقائياً عند تفعيله وحفظ الرابط الخاص به.'
+                  )}
                 </p>
               </div>
 
@@ -2694,7 +2854,7 @@ export function AdminDashboard({
                       htmlFor="admin-apple-app-url"
                       className="text-xs font-bold text-[#7A5B11]"
                     >
-                      Apple App Store URL (Left Button)
+                      {tr('Apple App Store URL (Left Button)', 'رابط متجر Apple App Store (الزر الأيسر)')}
                     </label>
                     <button
                       type="button"
@@ -2721,7 +2881,9 @@ export function AdminDashboard({
                         }`}
                       />
                       <span>
-                        {settingsForm.apple_app_enabled === '1' ? 'Enabled' : 'Disabled'}
+                        {settingsForm.apple_app_enabled === '1'
+                          ? tr('Enabled', 'مفعّل')
+                          : tr('Disabled', 'معطّل')}
                       </span>
                     </button>
                   </div>
@@ -2752,7 +2914,7 @@ export function AdminDashboard({
                       htmlFor="admin-android-app-url"
                       className="text-xs font-bold text-[#7A5B11]"
                     >
-                      Android Download URL (Right Button)
+                      {tr('Android Download URL (Right Button)', 'رابط تحميل Android (الزر الأيمن)')}
                     </label>
                     <button
                       type="button"
@@ -2779,7 +2941,9 @@ export function AdminDashboard({
                         }`}
                       />
                       <span>
-                        {settingsForm.android_app_enabled === '1' ? 'Enabled' : 'Disabled'}
+                        {settingsForm.android_app_enabled === '1'
+                          ? tr('Enabled', 'مفعّل')
+                          : tr('Disabled', 'معطّل')}
                       </span>
                     </button>
                   </div>
@@ -2806,21 +2970,23 @@ export function AdminDashboard({
                 {/* Live Login Page Button Preview */}
                 <div className="p-4 rounded-xl border border-[#E8DFC8] bg-white space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8C6D1F]">
-                    <span className="font-bold text-[#7A5B11]">Login Page Preview</span>
+                    <span className="font-bold text-[#7A5B11]">
+                      {tr('Login Page Preview', 'معاينة أزرار الصفحة الرئيسية')}
+                    </span>
                     <span>
                       App Store:{' '}
                       <strong>
                         {settingsForm.apple_app_enabled === '1' &&
                         settingsForm.apple_app_url.trim()
-                          ? 'Visible'
-                          : 'Hidden'}
+                          ? tr('Visible', 'ظاهر')
+                          : tr('Hidden', 'مخفي')}
                       </strong>{' '}
                       · Android App:{' '}
                       <strong>
                         {settingsForm.android_app_enabled === '1' &&
                         settingsForm.android_app_url.trim()
-                          ? 'Visible'
-                          : 'Hidden'}
+                          ? tr('Visible', 'ظاهر')
+                          : tr('Hidden', 'مخفي')}
                       </strong>
                     </span>
                   </div>
@@ -2864,8 +3030,10 @@ export function AdminDashboard({
                     </div>
                   ) : (
                     <p className="text-[11px] text-[#9A7B2C]">
-                      Enter an Apple App Store URL or Android Download URL above and click Save
-                      Changes to display the compact download buttons on the login page.
+                      {tr(
+                        'Enter an Apple App Store URL or Android Download URL above and click Save Changes to display the compact download buttons on the login page.',
+                        'أدخل رابط متجر Apple أو Android أعلاه واضغط على حفظ التغييرات لإظهار أزرار التحميل في الصفحة الرئيسية.'
+                      )}
                     </p>
                   )}
                 </div>
@@ -2886,7 +3054,7 @@ export function AdminDashboard({
           {section === 'settings' && (
             <div className="space-y-6 max-w-2xl">
               <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                VIP STORE &amp; GENERAL SETTINGS
+                {tr('VIP STORE & GENERAL SETTINGS', 'إعدادات متجر VIP والإعدادات العامة')}
               </h1>
 
               <form
@@ -2895,13 +3063,16 @@ export function AdminDashboard({
               >
                 <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-2.5">
                   <div className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
-                    VIP STORE SETTINGS
+                    {tr('VIP STORE SETTINGS', 'إعدادات متجر VIP')}
                   </div>
                   <label
                     htmlFor="admin-vip-support-url"
                     className="block text-xs font-semibold text-[#7A5B11]"
                   >
-                    VIP Support Contact URL (for REQUEST ACCESS CODE after registration)
+                    {tr(
+                      'VIP Support Contact URL (for REQUEST ACCESS CODE after registration)',
+                      'رابط دعم متجر VIP (لزر طلب كود الدخول بعد التسجيل)'
+                    )}
                   </label>
                   <input
                     id="admin-vip-support-url"
@@ -2917,13 +3088,20 @@ export function AdminDashboard({
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <p className="text-[11px] text-[#9A7B2C]">
-                    Newly registered VIP users see a REQUEST ACCESS CODE button on their activation screen that opens this link with their 7-digit User ID prefilled. Falls back to the Store Support Link below if left empty.
+                    {tr(
+                      'Newly registered VIP users see a REQUEST ACCESS CODE button on their activation screen that opens this link with their 7-digit User ID prefilled. Falls back to the Store Support Link below if left empty.',
+                      'يرى مستخدمو VIP الجدد زر طلب كود الدخول على شاشة التفعيل الذي يفتح هذا الرابط مع تعبئة معرفهم تلقائياً. يستخدم رابط الدعم العام أدناه إذا تُرك فارغاً.'
+                    )}
                   </p>
                 </div>
 
                 {(
                   [
-                    ['payment_url', 'Payment URL (External Store Payment Link)', 'https://t.me/...'],
+                    [
+                      'payment_url',
+                      tr('Payment URL (External Store Payment Link)', 'رابط الدفع (رابط الدفع الخارجي للمتجر)'),
+                      'https://t.me/...',
+                    ],
                     ['telegram_link', t.telegramLink, 'https://t.me/...'],
                     ['whatsapp_link', t.whatsappLink, 'https://wa.me/...'],
                     ['support_link', t.supportLink, 'https://t.me/...'],
@@ -2982,10 +3160,13 @@ export function AdminDashboard({
             <div className="space-y-6 max-w-4xl">
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-                  ADMIN ACCOUNT SETTINGS & SECURITY
+                  {tr('ADMIN ACCOUNT SETTINGS & SECURITY', 'إعدادات حساب المدير والأمان')}
                 </h1>
                 <p className="mt-1 text-xs text-[#9A7B2C]">
-                  Manage administrator credentials, Two-Factor Authentication (TOTP), sensitive-action session verification, and recent security audit logs.
+                  {tr(
+                    'Manage administrator credentials, Two-Factor Authentication (TOTP), sensitive-action session verification, and recent security audit logs.',
+                    'إدارة بيانات دخول المدير والتحقق بخطوتين (TOTP) وتأكيد الجلسة للعمليات الحساسة وسجلات التدقيق الأمني.'
+                  )}
                 </p>
               </div>
 
@@ -2996,12 +3177,14 @@ export function AdminDashboard({
                 >
                   <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-3">
                     <UserCog className="w-4 h-4 text-[#C69316]" />
-                    <h2 className="text-sm font-bold text-[#7A5B11]">Administrator Credentials</h2>
+                    <h2 className="text-sm font-bold text-[#7A5B11]">
+                      {tr('Administrator Credentials', 'بيانات دخول المدير')}
+                    </h2>
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                      {t.currentPassword} (Required)
+                      {t.currentPassword} ({tr('Required', 'مطلوب')})
                     </label>
                     <div className="relative">
                       <input
@@ -3011,13 +3194,13 @@ export function AdminDashboard({
                         autoCorrect="off"
                         value={adminCurrentPwd}
                         onChange={(e) => setAdminCurrentPwd(e.target.value)}
-                        placeholder="Enter current admin password"
+                        placeholder={tr('Enter current admin password', 'أدخل كلمة مرور المدير الحالية')}
                         className="w-full ps-3.5 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                       />
                       <button
                         type="button"
                         onClick={() => setShowAdminPwds((v) => !v)}
-                        aria-label={showAdminPwds ? 'Hide passwords' : 'Show passwords'}
+                        aria-label={showAdminPwds ? tr('Hide passwords', 'إخفاء') : tr('Show passwords', 'إظهار')}
                         className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
                       >
                         {showAdminPwds ? (
@@ -3031,7 +3214,10 @@ export function AdminDashboard({
 
                   <div>
                     <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                      Admin Username (English letters, case-insensitive)
+                      {tr(
+                        'Admin Username (English letters, case-insensitive)',
+                        'اسم مستخدم المدير (أحرف إنجليزية، غير حساس لحالة الأحرف)'
+                      )}
                     </label>
                     <input
                       type="text"
@@ -3047,7 +3233,8 @@ export function AdminDashboard({
 
                   <div>
                     <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                      {t.newPassword} (Optional — leave blank to keep current)
+                      {t.newPassword}{' '}
+                      {tr('(Optional — leave blank to keep current)', '(اختياري — اتركه فارغاً للإبقاء على الحالية)')}
                     </label>
                     <input
                       type={showAdminPwds ? 'text' : 'password'}
@@ -3056,7 +3243,7 @@ export function AdminDashboard({
                       autoCorrect="off"
                       value={adminNewPwd}
                       onChange={(e) => setAdminNewPwd(e.target.value)}
-                      placeholder="Enter new password (case-sensitive)"
+                      placeholder={tr('Enter new password (case-sensitive)', 'أدخل كلمة المرور الجديدة')}
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
                   </div>
@@ -3073,7 +3260,7 @@ export function AdminDashboard({
                       autoCorrect="off"
                       value={adminConfirmPwd}
                       onChange={(e) => setAdminConfirmPwd(e.target.value)}
-                      placeholder="Confirm new password"
+                      placeholder={tr('Confirm new password', 'تأكيد كلمة المرور الجديدة')}
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
                   </div>
@@ -3081,7 +3268,7 @@ export function AdminDashboard({
                   {twoFactorEnabled && Boolean(adminNewPwd) && (
                     <div>
                       <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                        2FA Code (Required to change password)
+                        {tr('2FA Code (Required to change password)', 'رمز التحقق بخطوتين (مطلوب لتغيير كلمة المرور)')}
                       </label>
                       <input
                         type="text"
@@ -3089,7 +3276,7 @@ export function AdminDashboard({
                         autoComplete="one-time-code"
                         value={adminAccountTotp}
                         onChange={(e) => setAdminAccountTotp(e.target.value)}
-                        placeholder="6-digit authenticator code"
+                        placeholder={tr('6-digit authenticator code', 'رمز من 6 أرقام')}
                         className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                       />
                     </div>
@@ -3112,7 +3299,7 @@ export function AdminDashboard({
                       <div className="flex items-center gap-2">
                         <ShieldCheck className="w-4 h-4 text-[#C69316]" />
                         <h2 className="text-sm font-bold text-[#7A5B11]">
-                          Two-Factor Authentication (TOTP)
+                          {tr('Two-Factor Authentication (TOTP)', 'المصادقة الثنائية (TOTP)')}
                         </h2>
                       </div>
                       <span
@@ -3122,14 +3309,17 @@ export function AdminDashboard({
                             : 'bg-amber-50 text-amber-800 border border-amber-200'
                         }`}
                       >
-                        {twoFactorEnabled ? 'ENABLED' : 'NOT ENABLED'}
+                        {twoFactorEnabled ? tr('ENABLED', 'مفعّلة') : tr('NOT ENABLED', 'غير مفعّلة')}
                       </span>
                     </div>
 
                     {!twoFactorEnabled && !twoFactorSetup && (
                       <div className="space-y-3">
                         <p className="text-xs text-[#9A7B2C]">
-                          Protect your administrator dashboard with an authenticator app (Google Authenticator, 1Password, or Authy). One-time recovery codes are issued when enabled.
+                          {tr(
+                            'Protect your administrator dashboard with an authenticator app (Google Authenticator, 1Password, or Authy). One-time recovery codes are issued when enabled.',
+                            'احمِ لوحة تحكم المدير بتطبيق المصادقة (Google Authenticator أو 1Password أو Authy). يتم إصدار رموز استرداد لمرة واحدة عند التفعيل.'
+                          )}
                         </p>
                         <button
                           type="button"
@@ -3138,7 +3328,7 @@ export function AdminDashboard({
                           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                         >
                           <KeyRound className="w-3.5 h-3.5" />
-                          <span>Set Up 2FA Authenticator</span>
+                          <span>{tr('Set Up 2FA Authenticator', 'إعداد تطبيق المصادقة 2FA')}</span>
                         </button>
                       </div>
                     )}
@@ -3147,7 +3337,10 @@ export function AdminDashboard({
                       <form onSubmit={handleEnable2fa} className="space-y-3">
                         <div className="p-3 rounded-lg bg-[#FCFBF7] border border-[#E8DFC8] space-y-2">
                           <p className="text-[11px] font-bold text-[#7A5B11]">
-                            1. Add this Setup Key to your Authenticator App
+                            {tr(
+                              '1. Add this Setup Key to your Authenticator App',
+                              '1. أضف مفتاح الإعداد هذا إلى تطبيق المصادقة'
+                            )}
                           </p>
                           <div className="flex items-center justify-between gap-2 bg-white border border-[#DFD2B2] rounded px-2.5 py-1.5">
                             <code className="text-xs font-mono-tabular font-bold text-[#5F4509] break-all">
@@ -3169,12 +3362,12 @@ export function AdminDashboard({
                               {copied2faKey ? (
                                 <>
                                   <Check className="w-3 h-3 text-emerald-700" />
-                                  <span>Copied</span>
+                                  <span>{tr('Copied', 'تم النسخ')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-3 h-3" />
-                                  <span>Copy</span>
+                                  <span>{tr('Copy', 'نسخ')}</span>
                                 </>
                               )}
                             </button>
@@ -3186,7 +3379,7 @@ export function AdminDashboard({
 
                         <div>
                           <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                            2. Confirm Current Admin Password
+                            {tr('2. Confirm Current Admin Password', '2. تأكيد كلمة مرور المدير الحالية')}
                           </label>
                           <input
                             type="password"
@@ -3199,7 +3392,7 @@ export function AdminDashboard({
 
                         <div>
                           <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                            3. Enter 6-Digit Authenticator Code
+                            {tr('3. Enter 6-Digit Authenticator Code', '3. أدخل رمز التطبيق المكون من 6 أرقام')}
                           </label>
                           <input
                             type="text"
@@ -3218,7 +3411,7 @@ export function AdminDashboard({
                             disabled={busy}
                             className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
                           >
-                            Verify & Enable 2FA
+                            {tr('Verify & Enable 2FA', 'تحقق وفعّل 2FA')}
                           </button>
                           <button
                             type="button"
@@ -3235,7 +3428,7 @@ export function AdminDashboard({
                       <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-amber-900">
-                            Save Your One-Time Recovery Codes Now
+                            {tr('Save Your One-Time Recovery Codes Now', 'احفظ رموز الاسترداد لمرة واحدة الآن')}
                           </span>
                           <button
                             type="button"
@@ -3244,14 +3437,14 @@ export function AdminDashboard({
                                 await navigator.clipboard.writeText(
                                   generatedRecoveryCodes.join('\n')
                                 );
-                                notify('ok', 'Recovery codes copied to clipboard.');
+                                notify('ok', tr('Recovery codes copied to clipboard.', 'تم نسخ رموز الاسترداد.'));
                               } catch {
                                 // ignore
                               }
                             }}
                             className="px-2 py-1 rounded bg-white border border-amber-300 text-[10px] font-bold text-amber-900 cursor-pointer"
                           >
-                            Copy All
+                            {tr('Copy All', 'نسخ الكل')}
                           </button>
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-xs text-amber-950">
@@ -3270,7 +3463,7 @@ export function AdminDashboard({
                     {twoFactorEnabled && (
                       <form onSubmit={handleDisable2fa} className="space-y-3">
                         <p className="text-xs text-[#9A7B2C]">
-                          2FA is active. Remaining unused recovery codes:{' '}
+                          {tr('2FA is active. Remaining unused recovery codes:', 'المصادقة الثنائية نشطة. رموز الاسترداد المتبقية:')}{' '}
                           <strong className="font-mono-tabular text-[#7A5B11]">
                             {recoveryCodesRemaining}
                           </strong>
@@ -3279,7 +3472,7 @@ export function AdminDashboard({
                           <input
                             type="password"
                             required
-                            placeholder="Current password"
+                            placeholder={tr('Current password', 'كلمة المرور الحالية')}
                             value={disable2faPwd}
                             onChange={(e) => setDisable2faPwd(e.target.value)}
                             className="px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
@@ -3287,7 +3480,7 @@ export function AdminDashboard({
                           <input
                             type="text"
                             required
-                            placeholder="6-digit or recovery code"
+                            placeholder={tr('6-digit or recovery code', 'رمز من 6 أرقام أو رمز استرداد')}
                             value={disable2faCode}
                             onChange={(e) => setDisable2faCode(e.target.value)}
                             className="px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
@@ -3298,7 +3491,7 @@ export function AdminDashboard({
                           disabled={busy}
                           className="px-3.5 py-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
                         >
-                          Disable 2FA
+                          {tr('Disable 2FA', 'تعطيل 2FA')}
                         </button>
                       </form>
                     )}
@@ -3313,23 +3506,26 @@ export function AdminDashboard({
                       <div className="flex items-center gap-2">
                         <Lock className="w-4 h-4 text-[#C69316]" />
                         <h2 className="text-sm font-bold text-[#7A5B11]">
-                          Sensitive Action Unlock (15 min)
+                          {tr('Sensitive Action Unlock (15 min)', 'فتح العمليات الحساسة (15 دقيقة)')}
                         </h2>
                       </div>
                       {reauthConfirmedAt && (
                         <span className="text-[10px] font-semibold text-emerald-700">
-                          Unlocked {new Date(reauthConfirmedAt).toLocaleTimeString()}
+                          {tr('Unlocked', 'تم الفتح')} {new Date(reauthConfirmedAt).toLocaleTimeString()}
                         </span>
                       )}
                     </div>
                     <p className="text-xs text-[#9A7B2C]">
-                      Re-verify your identity to unlock Delivery Bot token updates, balance/points adjustments, and ad reward settings if your session is older than 15 minutes.
+                      {tr(
+                        'Re-verify your identity to unlock Delivery Bot token updates, balance/points adjustments, and ad reward settings if your session is older than 15 minutes.',
+                        'أعد التحقق من هويتك لتحديث رمز بوت التسليم وتعديل الأرصدة/النقاط وإعدادات مكافآت الإعلانات إذا مضى أكثر من 15 دقيقة على جلستك.'
+                      )}
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
                         type="password"
                         required
-                        placeholder="Current admin password"
+                        placeholder={tr('Current admin password', 'كلمة مرور المدير الحالية')}
                         value={reauthPwd}
                         onChange={(e) => setReauthPwd(e.target.value)}
                         className="px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
@@ -3338,7 +3534,7 @@ export function AdminDashboard({
                         <input
                           type="text"
                           required
-                          placeholder="2FA code"
+                          placeholder={tr('2FA code', 'رمز 2FA')}
                           value={reauthTotp}
                           onChange={(e) => setReauthTotp(e.target.value)}
                           className="px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
@@ -3350,7 +3546,7 @@ export function AdminDashboard({
                       disabled={busy}
                       className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
                     >
-                      Verify Session Now
+                      {tr('Verify Session Now', 'تحقق من الجلسة الآن')}
                     </button>
                   </form>
                 </div>
@@ -3361,10 +3557,13 @@ export function AdminDashboard({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-bold text-[#7A5B11]">
-                      Recent Administrator Audit & Security Events
+                      {tr('Recent Administrator Audit & Security Events', 'أحدث سجلات تدقيق المدير والأحداث الأمنية')}
                     </h2>
                     <p className="text-xs text-[#9A7B2C]">
-                      Tracks privileged changes, lockouts, bot token updates, and manual adjustments.
+                      {tr(
+                        'Tracks privileged changes, lockouts, bot token updates, and manual adjustments.',
+                        'يتتبع التغييرات الحساسة وحالات الحظر وتحديثات رمز البوت والتعديلات اليدوية.'
+                      )}
                     </p>
                   </div>
                   <button
@@ -3376,18 +3575,20 @@ export function AdminDashboard({
                     <RefreshCw
                       className={`w-3.5 h-3.5 ${securityLogsLoading ? 'animate-spin' : ''}`}
                     />
-                    <span>Refresh</span>
+                    <span>{tr('Refresh', 'تحديث')}</span>
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="border border-[#E8DFC8] rounded-lg overflow-hidden">
                     <div className="bg-[#FAF7F0] px-3 py-2 border-b border-[#E8DFC8] text-xs font-bold text-[#7A5B11]">
-                      Admin Audit Trail ({auditLogs.length})
+                      {tr('Admin Audit Trail', 'سجل تدقيق المدير')} ({auditLogs.length})
                     </div>
                     <div className="max-h-64 overflow-y-auto divide-y divide-[#EFE7D4]">
                       {auditLogs.length === 0 ? (
-                        <p className="p-3 text-xs text-[#9A7B2C]">No audit entries recorded yet.</p>
+                        <p className="p-3 text-xs text-[#9A7B2C]">
+                          {tr('No audit entries recorded yet.', 'لا توجد سجلات تدقيق بعد.')}
+                        </p>
                       ) : (
                         auditLogs.slice(0, 25).map((log) => (
                           <div key={log.id} className="p-2.5 text-xs space-y-0.5">
@@ -3411,11 +3612,13 @@ export function AdminDashboard({
 
                   <div className="border border-[#E8DFC8] rounded-lg overflow-hidden">
                     <div className="bg-[#FAF7F0] px-3 py-2 border-b border-[#E8DFC8] text-xs font-bold text-[#7A5B11]">
-                      Security Events ({securityEvents.length})
+                      {tr('Security Events', 'الأحداث الأمنية')} ({securityEvents.length})
                     </div>
                     <div className="max-h-64 overflow-y-auto divide-y divide-[#EFE7D4]">
                       {securityEvents.length === 0 ? (
-                        <p className="p-3 text-xs text-[#9A7B2C]">No security events recorded yet.</p>
+                        <p className="p-3 text-xs text-[#9A7B2C]">
+                          {tr('No security events recorded yet.', 'لا توجد أحداث أمنية مسجلة بعد.')}
+                        </p>
                       ) : (
                         securityEvents.slice(0, 25).map((ev) => (
                           <div key={ev.id} className="p-2.5 text-xs space-y-0.5">
@@ -3442,18 +3645,18 @@ export function AdminDashboard({
             </div>
           )}
           {/* ================= BALANCE & TOP-UP MANAGEMENT ================= */}
-          {section === 'topup-packages' && <AdminTopupPackagesPanel />}
-          {section === 'topup-requests' && <AdminTopupRequestsPanel />}
-          {section === 'balance-history' && <AdminBalanceHistoryPanel users={users} />}
+          {section === 'topup-packages' && <AdminTopupPackagesPanel lang={lang} />}
+          {section === 'topup-requests' && <AdminTopupRequestsPanel lang={lang} />}
+          {section === 'balance-history' && <AdminBalanceHistoryPanel users={users} lang={lang} />}
 
           {/* ================= DELIVERY BOT SETTINGS ================= */}
-          {section === 'delivery-bot' && <AdminDeliveryBotPanel />}
+          {section === 'delivery-bot' && <AdminDeliveryBotPanel lang={lang} />}
 
           {/* ================= GET FREE MANAGEMENT ================= */}
-          {section === 'get-free' && <AdminGetFreePanel />}
+          {section === 'get-free' && <AdminGetFreePanel lang={lang} />}
 
           {/* ================= DEVICE & REFERRAL FRAUD PROTECTION ================= */}
-          {section === 'fraud-protection' && <AdminFraudProtectionPanel />}
+          {section === 'fraud-protection' && <AdminFraudProtectionPanel lang={lang} />}
         </main>
       </div>
 
@@ -3475,7 +3678,9 @@ export function AdminDashboard({
             </div>
             <dl className="space-y-2 text-xs">
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">7-Digit User ID</dt>
+                <dt className="text-[#A68942]">
+                  {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
+                </dt>
                 <dd className="font-mono-tabular font-bold text-[#7A5B11]">
                   {detailUser.user_code}
                 </dd>
@@ -3497,28 +3702,34 @@ export function AdminDashboard({
                 <dd className="font-mono-tabular font-bold">
                   {detailUser.access_code || '—'}
                   {detailUser.access_code && detailUser.access_code_used === 1
-                    ? ' (Used)'
+                    ? tr(' (Used)', ' (مستخدم)')
                     : ''}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">Account Stage / Status</dt>
+                <dt className="text-[#A68942]">
+                  {tr('Account Stage / Status', 'مرحلة / حالة الحساب')}
+                </dt>
                 <dd className="font-semibold uppercase">
                   {detailUser.account_stage} · {detailUser.status}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">Failed Login Attempts</dt>
+                <dt className="text-[#A68942]">
+                  {tr('Failed Login Attempts', 'محاولات الدخول الفاشلة')}
+                </dt>
                 <dd className="font-mono-tabular font-bold">
                   {detailUser.login_failed_attempts} / 5
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">Failed Download Attempts</dt>
+                <dt className="text-[#A68942]">
+                  {tr('Failed Download Attempts', 'محاولات التنزيل الفاشلة')}
+                </dt>
                 <dd className="font-mono-tabular font-bold">{detailUser.failed_attempts} / 5</dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">Activated At</dt>
+                <dt className="text-[#A68942]">{tr('Activated At', 'تاريخ التفعيل')}</dt>
                 <dd className="font-mono-tabular">
                   {detailUser.activated_at
                     ? new Date(detailUser.activated_at).toLocaleString()
@@ -3635,7 +3846,7 @@ export function AdminDashboard({
               >
                 <option value="telegram">{t.telegramUsername}</option>
                 <option value="whatsapp">{t.whatsappNumber}</option>
-                <option value="email">Email</option>
+                <option value="email">{tr('Email', 'البريد الإلكتروني')}</option>
               </select>
               <input
                 type={newUserForm.contactType === 'email' ? 'email' : 'text'}
@@ -3649,7 +3860,7 @@ export function AdminDashboard({
                     ? '@username'
                     : newUserForm.contactType === 'whatsapp'
                     ? '+967771234567'
-                    : 'Enter your email address.'
+                    : tr('Enter your email address.', 'أدخل البريد الإلكتروني.')
                 }
                 className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
               />
@@ -3823,7 +4034,7 @@ export function AdminDashboard({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {t.price} (Telegram Stars)
+                  {t.price} ({tr('Telegram Stars', 'نجوم تيليجرام')})
                 </label>
                 <input
                   type="text"
@@ -3839,7 +4050,9 @@ export function AdminDashboard({
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                   {t.downloadCode}{' '}
-                  {fileModal.mode === 'edit' ? '(leave blank to keep current)' : ''}
+                  {fileModal.mode === 'edit'
+                    ? tr('(leave blank to keep current)', '(اتركه فارغاً للإبقاء على الحالي)')
+                    : ''}
                 </label>
                 <input
                   type="text"
@@ -3854,7 +4067,7 @@ export function AdminDashboard({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {t.downloadLink} (Full URL or Short Delivery Reference)
+                  {t.downloadLink} ({tr('Full URL or Short Delivery Reference', 'رابط كامل أو مرجع تسليم مختصر')})
                 </label>
                 <input
                   type="text"
@@ -3867,8 +4080,10 @@ export function AdminDashboard({
                   className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
                 <p className="mt-1 text-[11px] text-[#9A7B2C]">
-                  Accepts a bot-independent short reference from /addlink or any existing https://
-                  URL.
+                  {tr(
+                    'Accepts a bot-independent short reference from /addlink or any existing https:// URL.',
+                    'يقبل مرجعاً مختصراً من /addlink أو أي رابط https://.'
+                  )}
                 </p>
               </div>
               <div>
@@ -3891,10 +4106,10 @@ export function AdminDashboard({
               <div className="pt-2 border-t border-[#EFE7D4] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold text-[#7A5B11]">
-                    Sample Images (Up to 3 — 3rd image optional)
+                    {tr('Sample Images (Up to 3 — 3rd image optional)', 'صور المعاينة (حتى 3 صور — الثالثة اختيارية)')}
                   </label>
                   <label className="px-2.5 py-1 rounded bg-[#FCFBF7] border border-[#DFD2B2] text-[11px] font-semibold text-[#7A5B11] hover:bg-[#FAF7F0] cursor-pointer">
-                    <span>Multi-Select (1-3)</span>
+                    <span>{tr('Multi-Select (1-3)', 'اختيار متعدد (1-3)')}</span>
                     <input
                       type="file"
                       multiple
@@ -3922,8 +4137,8 @@ export function AdminDashboard({
                         className="border border-[#E8DFC8] rounded-lg p-2 bg-[#FCFBF7] space-y-1.5"
                       >
                         <p className="text-[11px] font-bold text-[#7A5B11]">
-                          Image {slot}
-                          {slot === 3 ? ' (Opt)' : ''}
+                          {tr(`Image ${slot}`, `صورة ${slot}`)}
+                          {slot === 3 ? tr(' (Opt)', ' (اختياري)') : ''}
                         </p>
                         <div className="aspect-[4/3] rounded bg-black/90 flex items-center justify-center overflow-hidden">
                           {pendingUrl ? (
@@ -3940,12 +4155,18 @@ export function AdminDashboard({
                               className="w-full h-full object-contain"
                             />
                           ) : (
-                            <span className="text-[10px] text-[#BFA043]/70">Empty</span>
+                            <span className="text-[10px] text-[#BFA043]/70">
+                              {tr('Empty', 'فارغة')}
+                            </span>
                           )}
                         </div>
                         <div className="flex flex-col gap-1">
                           <label className="text-center py-1 px-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[10px] font-semibold cursor-pointer">
-                            <span>{pendingUrl || hasExisting ? 'Replace' : 'Select'}</span>
+                            <span>
+                              {pendingUrl || hasExisting
+                                ? tr('Replace', 'استبدال')
+                                : tr('Select', 'اختيار')}
+                            </span>
                             <input
                               type="file"
                               accept="image/jpeg,image/png,image/webp,image/gif"
@@ -3975,7 +4196,7 @@ export function AdminDashboard({
                               }}
                               className="py-1 px-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 text-[10px] font-semibold cursor-pointer"
                             >
-                              Remove
+                              {tr('Remove', 'إزالة')}
                             </button>
                           )}
                         </div>

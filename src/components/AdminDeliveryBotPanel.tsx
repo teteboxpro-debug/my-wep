@@ -9,6 +9,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import type { Language } from '../types';
 
 interface DeliveryBotSettingsData {
   botUsername: string;
@@ -44,7 +45,10 @@ interface AccessWarning {
   reason: string;
 }
 
-export function AdminDeliveryBotPanel() {
+export function AdminDeliveryBotPanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<DeliveryBotSettingsData | null>(null);
   const [runtime, setRuntime] = useState<BotRuntimeStatus | null>(null);
@@ -76,12 +80,15 @@ export function AdminDeliveryBotPanel() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load Delivery Bot settings.',
+        text:
+          err instanceof Error
+            ? err.message
+            : tr('Failed to load Delivery Bot settings.', 'فشل تحميل إعدادات بوت التسليم.'),
       });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     void loadData();
@@ -105,12 +112,17 @@ export function AdminDeliveryBotPanel() {
       setAccessWarnings(res.accessWarnings || []);
       setBanner({
         type: 'ok',
-        text: `Delivery Bot @${res.settings.botUsername} is connected and working.`,
+        text: isAr
+          ? `بوت التسليم @${res.settings.botUsername} متصل ويعمل بشكل سليم.`
+          : `Delivery Bot @${res.settings.botUsername} is connected and working.`,
       });
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Delivery Bot connection check failed.',
+        text:
+          err instanceof Error
+            ? err.message
+            : tr('Delivery Bot connection check failed.', 'فشل فحص اتصال بوت التسليم.'),
       });
       await loadData();
     } finally {
@@ -122,7 +134,10 @@ export function AdminDeliveryBotPanel() {
     e.preventDefault();
     const trimmed = botToken.trim();
     if (!trimmed) {
-      setBanner({ type: 'err', text: 'Please paste a valid Telegram Bot Token.' });
+      setBanner({
+        type: 'err',
+        text: tr('Please paste a valid Telegram Bot Token.', 'يرجى لصق رمز بوت تيليجرام صحيح.'),
+      });
       return;
     }
 
@@ -147,7 +162,9 @@ export function AdminDeliveryBotPanel() {
       setBotToken(''); // Clear plaintext input immediately after saving
       setBanner({
         type: 'ok',
-        text: `Token saved! Delivery Bot @${res.settings.botUsername} is connected and working. All existing products, short links, and administrator authorization were preserved.`,
+        text: isAr
+          ? `تم حفظ التوكن! بوت التسليم @${res.settings.botUsername} متصل ويعمل. تم الحفاظ على جميع المنتجات والروابط وصلاحية المدير.`
+          : `Token saved! Delivery Bot @${res.settings.botUsername} is connected and working. All existing products, short links, and administrator authorization were preserved.`,
       });
     } catch (err) {
       setBanner({
@@ -155,7 +172,10 @@ export function AdminDeliveryBotPanel() {
         text:
           err instanceof Error
             ? err.message
-            : 'Unable to verify token. Previous bot configuration was preserved.',
+            : tr(
+                'Unable to verify token. Previous bot configuration was preserved.',
+                'تعذر التحقق من التوكن. تم الإبقاء على إعدادات البوت السابقة.'
+              ),
       });
     } finally {
       setSaving(false);
@@ -167,16 +187,18 @@ export function AdminDeliveryBotPanel() {
 
   const statusBadge = isConnected
     ? {
-        label: runtime?.running ? 'CONNECTED & WORKING' : 'CONNECTED',
+        label: runtime?.running
+          ? tr('CONNECTED & WORKING', 'متصل ويعمل')
+          : tr('CONNECTED', 'متصل'),
         cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
       }
     : isError
     ? {
-        label: 'CONNECTION ERROR',
+        label: tr('CONNECTION ERROR', 'خطأ في الاتصال'),
         cls: 'bg-red-100 text-red-800 border-red-200',
       }
     : {
-        label: 'NOT CONFIGURED',
+        label: tr('NOT CONFIGURED', 'غير مهيّأ'),
         cls: 'bg-amber-100 text-amber-800 border-amber-200',
       };
 
@@ -186,12 +208,13 @@ export function AdminDeliveryBotPanel() {
         <div>
           <h1 className="font-display text-2xl font-bold text-[#7A5B11] flex items-center gap-2.5">
             <Bot className="w-6 h-6 text-[#1D4ED8]" />
-            <span>DELIVERY BOT SETTINGS</span>
+            <span>{tr('DELIVERY BOT SETTINGS', 'إعدادات بوت التسليم')}</span>
           </h1>
           <p className="mt-1 text-xs text-[#9A7B2C]">
-            Connect or replace your Telegram Delivery Bot by saving its Bot Token below. Changing
-            the token automatically restarts the bot while preserving all products, short links,
-            and your Telegram administrator authorization.
+            {tr(
+              'Connect or replace your Telegram Delivery Bot by saving its Bot Token below. Changing the token automatically restarts the bot while preserving all products, short links, and your Telegram administrator authorization.',
+              'قم بربط أو استبدال بوت التسليم عبر حفظ رمز البوت (Token) أدناه. يعيد النظام تشغيل البوت تلقائياً مع الحفاظ على جميع المنتجات والروابط القصيرة.'
+            )}
           </p>
         </div>
         <button
@@ -201,7 +224,7 @@ export function AdminDeliveryBotPanel() {
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] disabled:opacity-50 text-xs font-semibold cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${checking || loading ? 'animate-spin' : ''}`} />
-          <span>{checking ? 'Checking...' : 'Check Status'}</span>
+          <span>{checking ? tr('Checking...', 'جارٍ الفحص...') : tr('Check Status', 'فحص الحالة')}</span>
         </button>
       </div>
 
@@ -210,7 +233,7 @@ export function AdminDeliveryBotPanel() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <p className="text-[11px] font-bold uppercase tracking-wide text-[#9A7B2C]">
-              Bot Status
+              {tr('Bot Status', 'حالة البوت')}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <span
@@ -229,17 +252,21 @@ export function AdminDeliveryBotPanel() {
 
           <div className="text-start sm:text-end text-xs text-[#8C6D1F] space-y-0.5">
             <p className="font-semibold">
-              Telegram Admin:{' '}
+              {tr('Telegram Admin:', 'مدير تيليجرام:')}{' '}
               <span
                 className={
                   settings?.adminRegistered ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'
                 }
               >
-                {settings?.adminRegistered ? 'Registered' : 'Not Registered Yet'}
+                {settings?.adminRegistered
+                  ? tr('Registered', 'مسجّل')
+                  : tr('Not Registered Yet', 'غير مسجّل بعد')}
               </span>
             </p>
             <p className="text-[11px] text-[#9A7B2C] font-mono-tabular">
-              {stats.activeReferences} active links · {stats.totalDeliveries} deliveries
+              {isAr
+                ? `${stats.activeReferences} رابط نشط · ${stats.totalDeliveries} عملية تسليم`
+                : `${stats.activeReferences} active links · ${stats.totalDeliveries} deliveries`}
             </p>
           </div>
         </div>
@@ -248,7 +275,8 @@ export function AdminDeliveryBotPanel() {
           <div className="pt-2.5 border-t border-[#EFE7D4] text-[11px] space-y-1">
             {settings?.lastVerifiedAt && (
               <p className="text-[#9A7B2C] font-mono-tabular">
-                Last verified: {new Date(settings.lastVerifiedAt).toLocaleString()}
+                {tr('Last verified:', 'آخر تحقق:')}{' '}
+                {new Date(settings.lastVerifiedAt).toLocaleString()}
               </p>
             )}
             {(settings?.lastError || runtime?.lastError) && (
@@ -281,11 +309,18 @@ export function AdminDeliveryBotPanel() {
         <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs space-y-2">
           <div className="flex items-center gap-2 font-bold">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>Storage Channel / Group Access Attention Required</span>
+            <span>
+              {tr(
+                'Storage Channel / Group Access Attention Required',
+                'تنبيه صلاحية الوصول لقناة أو مجموعة التخزين'
+              )}
+            </span>
           </div>
           <p>
-            Your new Delivery Bot is connected, and all existing short links were preserved.
-            However, the new bot cannot currently access one or more existing storage chats:
+            {tr(
+              'Your new Delivery Bot is connected, and all existing short links were preserved. However, the new bot cannot currently access one or more existing storage chats:',
+              'تم ربط البوت الجديد وحفظ جميع الروابط القصيرة، لكن لا يملك البوت صلاحية الوصول إلى إحدى محادثات التخزين:'
+            )}
           </p>
           <ul className="list-disc ps-5 space-y-1">
             {accessWarnings.map((w) => (
@@ -293,8 +328,9 @@ export function AdminDeliveryBotPanel() {
             ))}
           </ul>
           <p className="font-semibold">
-            Add @{settings?.botUsername} as an Administrator in your storage channel and group to
-            restore full file delivery.
+            {isAr
+              ? `أضف @${settings?.botUsername} كمشرف في قناة ومجموعة التخزين لاستعادة التسليم الكامل.`
+              : `Add @${settings?.botUsername} as an Administrator in your storage channel and group to restore full file delivery.`}
           </p>
         </div>
       )}
@@ -310,10 +346,10 @@ export function AdminDeliveryBotPanel() {
             className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#7A5B11] mb-2"
           >
             <KeyRound className="w-3.5 h-3.5 text-[#1D4ED8]" />
-            <span>DELIVERY BOT TOKEN</span>
+            <span>{tr('DELIVERY BOT TOKEN', 'توكن بوت التسليم')}</span>
             {settings?.hasToken && settings.tokenHint && (
               <span className="ms-1 normal-case font-semibold text-emerald-700">
-                (Saved: {settings.tokenHint})
+                ({tr('Saved:', 'المحفوظ:')} {settings.tokenHint})
               </span>
             )}
           </label>
@@ -324,16 +360,24 @@ export function AdminDeliveryBotPanel() {
             onChange={(e) => setBotToken(e.target.value)}
             placeholder={
               settings?.hasToken
-                ? 'Paste a new Telegram Bot Token to replace the current bot'
-                : 'Paste your Telegram Bot Token from @BotFather'
+                ? tr(
+                    'Paste a new Telegram Bot Token to replace the current bot',
+                    'الصق رمز بوت جديداً لاستبدال البوت الحالي'
+                  )
+                : tr(
+                    'Paste your Telegram Bot Token from @BotFather',
+                    'الصق رمز بوت تيليجرام من @BotFather'
+                  )
             }
             autoComplete="new-password"
             spellCheck={false}
             className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
           />
           <p className="mt-1.5 text-[11px] text-[#9A7B2C]">
-            Stored encrypted on the server and never exposed publicly. Updating the token stops the
-            previous bot and starts the new bot automatically.
+            {tr(
+              'Stored encrypted on the server and never exposed publicly. Updating the token stops the previous bot and starts the new bot automatically.',
+              'يُحفظ مشفراً على الخادم ولا يُعرض أبداً. تحديث التوكن يوقف البوت السابق ويشغّل البوت الجديد تلقائياً.'
+            )}
           </p>
         </div>
 
@@ -345,24 +389,35 @@ export function AdminDeliveryBotPanel() {
           <ShieldCheck className="w-4 h-4" />
           <span>
             {saving
-              ? 'VERIFYING & CONNECTING...'
+              ? tr('VERIFYING & CONNECTING...', 'جارٍ التحقق والاتصال...')
               : settings?.hasToken
-              ? 'Update Token'
-              : 'Save Token'}
+              ? tr('Update Token', 'تحديث التوكن')
+              : tr('Save Token', 'حفظ التوكن')}
           </span>
         </button>
       </form>
 
       {/* Brief Workflow Reminder */}
       <div className="bg-[#FCFBF7] border border-[#E8DFC8] rounded-xl p-4 text-xs text-[#8C6D1F] space-y-1.5">
-        <p className="font-bold text-[#7A5B11]">Quick Setup Steps:</p>
+        <p className="font-bold text-[#7A5B11]">{tr('Quick Setup Steps:', 'خطوات الإعداد السريع:')}</p>
         <ol className="list-decimal ps-5 space-y-1 leading-relaxed">
-          <li>Add your Delivery Bot as an Administrator in your storage channel and/or group.</li>
-          <li>Register your Telegram account once with the Delivery Bot using your admin command.</li>
           <li>
-            Copy any file message link from your channel or group and send it directly to the bot —
-            it will reply immediately with a permanent short delivery link to paste into any
-            product&apos;s Download Link field.
+            {tr(
+              'Add your Delivery Bot as an Administrator in your storage channel and/or group.',
+              'أضف بوت التسليم كمشرف في قناة و/أو مجموعة التخزين.'
+            )}
+          </li>
+          <li>
+            {tr(
+              'Register your Telegram account once with the Delivery Bot using your admin command.',
+              'سجّل حسابك في تيليجرام مرة واحدة مع البوت باستخدام أمر الإدارة.'
+            )}
+          </li>
+          <li>
+            {tr(
+              "Copy any file message link from your channel or group and send it directly to the bot — it will reply immediately with a permanent short delivery link to paste into any product's Download Link field.",
+              'انسخ رابط رسالة أي ملف من قناتك وأرسله مباشرة للبوت — سيرد فوراً برابط تسليم قصير دائم يمكنك لصقه في حقل رابط التحميل للمنتج.'
+            )}
           </li>
         </ol>
       </div>

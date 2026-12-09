@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
-import type { AdminManagedUser } from '../types';
+import type { AdminManagedUser, Language } from '../types';
 
 interface AdminTopupPackage {
   id: number;
@@ -78,7 +78,10 @@ function formatPoints(val: number): string {
 // ============================================================
 // 1. TOP-UP PACKAGES MANAGEMENT
 // ============================================================
-export function AdminTopupPackagesPanel() {
+export function AdminTopupPackagesPanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [packages, setPackages] = useState<AdminTopupPackage[]>([]);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -107,12 +110,12 @@ export function AdminTopupPackagesPanel() {
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminTopupPackage | null>(null);
 
-  function notify(type: 'ok' | 'err', text: string) {
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setBanner({ type, text });
     window.setTimeout(() => {
       setBanner((prev) => (prev?.text === text ? null : prev));
     }, 5500);
-  }
+  }, []);
 
   const loadPackages = useCallback(async () => {
     setLoading(true);
@@ -122,11 +125,14 @@ export function AdminTopupPackagesPanel() {
       );
       setPackages(res.packages || []);
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load packages.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load packages.', 'فشل تحميل الباقات.')
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [notify, tr]);
 
   useEffect(() => {
     void loadPackages();
@@ -153,10 +159,13 @@ export function AdminTopupPackagesPanel() {
       setStarsAmount('');
       setCreditedBalance('');
       setSortOrder('0');
-      notify('ok', 'Top-up package created successfully.');
+      notify('ok', tr('Top-up package created successfully.', 'تم إنشاء باقة الشحن بنجاح.'));
       await loadPackages();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to create package.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to create package.', 'فشل إنشاء الباقة.')
+      );
     } finally {
       setBusy(false);
     }
@@ -180,10 +189,16 @@ export function AdminTopupPackagesPanel() {
         },
       });
       setEditModal(null);
-      notify('ok', 'Package updated. Historical orders remain intact.');
+      notify(
+        'ok',
+        tr('Package updated. Historical orders remain intact.', 'تم تحديث الباقة مع بقاء الطلبات السابقة سليمة.')
+      );
       await loadPackages();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update package.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to update package.', 'فشل تحديث الباقة.')
+      );
     } finally {
       setBusy(false);
     }
@@ -193,10 +208,13 @@ export function AdminTopupPackagesPanel() {
     setBusy(true);
     try {
       await apiRequest(`/api/admin/balance/packages/${pkg.id}/toggle`, { method: 'PATCH' });
-      notify('ok', `Package "${pkg.name}" updated.`);
+      notify('ok', isAr ? `تم تحديث الباقة "${pkg.name}".` : `Package "${pkg.name}" updated.`);
       await loadPackages();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to toggle package.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to toggle package.', 'فشل تغيير حالة الباقة.')
+      );
     } finally {
       setBusy(false);
     }
@@ -209,7 +227,10 @@ export function AdminTopupPackagesPanel() {
       );
       setHistoryModal({ pkg, orders: res.orders || [] });
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load package history.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load package history.', 'فشل تحميل سجل الباقة.')
+      );
     }
   }
 
@@ -221,10 +242,16 @@ export function AdminTopupPackagesPanel() {
         method: 'DELETE',
       });
       setDeleteTarget(null);
-      notify('ok', `Unused package "${deleteTarget.name}" deleted.`);
+      notify(
+        'ok',
+        isAr ? `تم حذف الباقة "${deleteTarget.name}".` : `Unused package "${deleteTarget.name}" deleted.`
+      );
       await loadPackages();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Unable to delete package.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Unable to delete package.', 'تعذر حذف الباقة.')
+      );
     } finally {
       setBusy(false);
     }
@@ -236,13 +263,14 @@ export function AdminTopupPackagesPanel() {
         <div className="flex items-center gap-2.5">
           <Package className="w-6 h-6 text-[#C69316]" />
           <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-            TOP-UP PACKAGES MANAGEMENT
+            {tr('TOP-UP PACKAGES MANAGEMENT', 'إدارة باقات الشحن')}
           </h1>
         </div>
         <p className="mt-1 text-xs text-[#9A7B2C]">
-          Manage balance recharge packages. Package identification codes are internal identifiers
-          only and can never credit customer accounts. Editing or deactivating a package preserves
-          all historical orders.
+          {tr(
+            'Manage balance recharge packages. Package identification codes are internal identifiers only and can never credit customer accounts. Editing or deactivating a package preserves all historical orders.',
+            'إدارة باقات شحن الرصيد. رموز الباقات هي معرفات داخلية فقط، وتعديل أو تعطيل الباقة يحافظ على جميع الطلبات السابقة.'
+          )}
         </p>
       </div>
 
@@ -263,10 +291,12 @@ export function AdminTopupPackagesPanel() {
 
       {/* Add Package Form */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4">
-        <h2 className="text-sm font-bold text-[#7A5B11]">Add New Package</h2>
+        <h2 className="text-sm font-bold text-[#7A5B11]">{tr('Add New Package', 'إضافة باقة جديدة')}</h2>
         <form onSubmit={handleAddPackage} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Package Name</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Package Name', 'اسم الباقة')}
+            </label>
             <input
               type="text"
               required
@@ -278,7 +308,7 @@ export function AdminTopupPackagesPanel() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-              Internal Package ID
+              {tr('Internal Package ID', 'المعرف الداخلي للباقة')}
             </label>
             <input
               type="text"
@@ -291,7 +321,7 @@ export function AdminTopupPackagesPanel() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-              Telegram Stars
+              {tr('Telegram Stars', 'نجوم تيليجرام')}
             </label>
             <input
               type="number"
@@ -306,7 +336,7 @@ export function AdminTopupPackagesPanel() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-              Credited Balance
+              {tr('Credited Balance', 'الرصيد المضاف')}
             </label>
             <input
               type="number"
@@ -320,7 +350,9 @@ export function AdminTopupPackagesPanel() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Sort Order</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Sort Order', 'الترتيب')}
+            </label>
             <input
               type="number"
               value={sortOrder}
@@ -334,7 +366,7 @@ export function AdminTopupPackagesPanel() {
             className="inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-bold uppercase cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>ADD</span>
+            <span>{tr('ADD', 'إضافة')}</span>
           </button>
         </form>
       </section>
@@ -342,23 +374,23 @@ export function AdminTopupPackagesPanel() {
       {/* Packages Table */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <table className="w-full text-start border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                <th className="py-3 px-4 font-bold">Internal Code</th>
-                <th className="py-3 px-4 font-bold">Package Name</th>
-                <th className="py-3 px-4 font-bold">Telegram Stars</th>
-                <th className="py-3 px-4 font-bold">Credited Balance</th>
-                <th className="py-3 px-4 font-bold">Orders</th>
-                <th className="py-3 px-4 font-bold">Status</th>
-                <th className="py-3 px-4 font-bold text-right">Actions</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Internal Code', 'الرمز الداخلي')}</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Package Name', 'اسم الباقة')}</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Telegram Stars', 'نجوم تيليجرام')}</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Credited Balance', 'الرصيد المضاف')}</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Orders', 'الطلبات')}</th>
+                <th className="py-3 px-4 text-start font-bold">{tr('Status', 'الحالة')}</th>
+                <th className="py-3 px-4 text-end font-bold">{tr('Actions', 'الإجراءات')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE7D4]">
               {loading ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                    Loading packages...
+                    {tr('Loading packages...', 'جارٍ تحميل الباقات...')}
                   </td>
                 </tr>
               ) : (
@@ -368,9 +400,11 @@ export function AdminTopupPackagesPanel() {
                       {pkg.package_code}
                     </td>
                     <td className="py-3 px-4 font-bold text-[#7A5B11]">{pkg.name}</td>
-                    <td className="py-3 px-4 font-mono-tabular">{pkg.stars_amount} Stars</td>
+                    <td className="py-3 px-4 font-mono-tabular">
+                      {pkg.stars_amount} {tr('Stars', 'نجمة')}
+                    </td>
                     <td className="py-3 px-4 font-mono-tabular font-bold text-emerald-700">
-                      {formatPoints(pkg.credited_balance)} pts
+                      {formatPoints(pkg.credited_balance)} {tr('pts', 'نقطة')}
                     </td>
                     <td className="py-3 px-4 font-mono-tabular text-xs">
                       <button
@@ -378,7 +412,9 @@ export function AdminTopupPackagesPanel() {
                         onClick={() => void handleOpenHistory(pkg)}
                         className="text-[#1D4ED8] hover:underline font-semibold cursor-pointer"
                       >
-                        {pkg.usage_count} orders ({pkg.completed_count || 0} completed)
+                        {isAr
+                          ? `${pkg.usage_count} طلب (${pkg.completed_count || 0} مكتمل)`
+                          : `${pkg.usage_count} orders (${pkg.completed_count || 0} completed)`}
                       </button>
                     </td>
                     <td className="py-3 px-4">
@@ -389,10 +425,10 @@ export function AdminTopupPackagesPanel() {
                             : 'bg-neutral-100 text-neutral-600'
                         }`}
                       >
-                        {pkg.is_active === 1 ? 'Active' : 'Inactive'}
+                        {pkg.is_active === 1 ? tr('Active', 'نشط') : tr('Inactive', 'غير نشط')}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                    <td className="py-3 px-4 text-end whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -410,7 +446,7 @@ export function AdminTopupPackagesPanel() {
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit</span>
+                          <span>{tr('Edit', 'تعديل')}</span>
                         </button>
                         <button
                           type="button"
@@ -419,21 +455,26 @@ export function AdminTopupPackagesPanel() {
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-semibold cursor-pointer"
                         >
                           <Power className="w-3.5 h-3.5" />
-                          <span>{pkg.is_active === 1 ? 'Deactivate' : 'Activate'}</span>
+                          <span>
+                            {pkg.is_active === 1 ? tr('Deactivate', 'تعطيل') : tr('Activate', 'تفعيل')}
+                          </span>
                         </button>
                         <button
                           type="button"
                           disabled={busy || pkg.usage_count > 0}
                           title={
                             pkg.usage_count > 0
-                              ? 'Packages with order history cannot be deleted; deactivate instead.'
-                              : 'Delete unused package'
+                              ? tr(
+                                  'Packages with order history cannot be deleted; deactivate instead.',
+                                  'لا يمكن حذف الباقات المرتبطة بطلبات؛ قم بتعطيلها بدلاً من ذلك.'
+                                )
+                              : tr('Delete unused package', 'حذف باقة غير مستخدمة')
                           }
                           onClick={() => setDeleteTarget(pkg)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
+                          <span>{tr('Delete', 'حذف')}</span>
                         </button>
                       </div>
                     </td>
@@ -450,7 +491,9 @@ export function AdminTopupPackagesPanel() {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#7A5B11]">Edit Top-Up Package</h3>
+              <h3 className="text-lg font-bold text-[#7A5B11]">
+                {tr('Edit Top-Up Package', 'تعديل باقة الشحن')}
+              </h3>
               <button
                 type="button"
                 onClick={() => setEditModal(null)}
@@ -462,7 +505,7 @@ export function AdminTopupPackagesPanel() {
             <form onSubmit={handleSaveEdit} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Package Name
+                  {tr('Package Name', 'اسم الباقة')}
                 </label>
                 <input
                   type="text"
@@ -476,7 +519,7 @@ export function AdminTopupPackagesPanel() {
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Internal Package ID
+                  {tr('Internal Package ID', 'المعرف الداخلي للباقة')}
                 </label>
                 <input
                   type="text"
@@ -493,7 +536,7 @@ export function AdminTopupPackagesPanel() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Telegram Stars
+                    {tr('Telegram Stars', 'نجوم تيليجرام')}
                   </label>
                   <input
                     type="number"
@@ -508,7 +551,7 @@ export function AdminTopupPackagesPanel() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Credited Balance
+                    {tr('Credited Balance', 'الرصيد المضاف')}
                   </label>
                   <input
                     type="number"
@@ -533,7 +576,7 @@ export function AdminTopupPackagesPanel() {
                     setEditModal((p) => (p ? { ...p, is_active: e.target.checked } : null))
                   }
                 />
-                <span>Active (visible to customers)</span>
+                <span>{tr('Active (visible to customers)', 'نشط (يظهر للعملاء)')}</span>
               </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -541,14 +584,14 @@ export function AdminTopupPackagesPanel() {
                   onClick={() => setEditModal(null)}
                   className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-xs font-semibold cursor-pointer"
                 >
-                  Cancel
+                  {tr('Cancel', 'إلغاء')}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
                   className="px-4 py-2 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
                 >
-                  Save Changes
+                  {tr('Save Changes', 'حفظ التغييرات')}
                 </button>
               </div>
             </form>
@@ -562,7 +605,7 @@ export function AdminTopupPackagesPanel() {
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-2xl p-6 shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-[#7A5B11]">
-                Usage History — {historyModal.pkg.name} ({historyModal.pkg.package_code})
+                {tr('Usage History', 'سجل الاستخدام')} — {historyModal.pkg.name} ({historyModal.pkg.package_code})
               </h3>
               <button
                 type="button"
@@ -574,18 +617,18 @@ export function AdminTopupPackagesPanel() {
             </div>
             {historyModal.orders.length === 0 ? (
               <p className="text-xs text-[#9A7B2C] py-6 text-center">
-                No customer requests have used this package yet.
+                {tr('No customer requests have used this package yet.', 'لم تُستخدم هذه الباقة في أي طلب بعد.')}
               </p>
             ) : (
               <div className="overflow-x-auto border border-[#EFE7D4] rounded-lg">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-start text-xs">
                   <thead>
                     <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                      <th className="py-2 px-3">Order ID</th>
-                      <th className="py-2 px-3">Customer</th>
-                      <th className="py-2 px-3">Snapshot</th>
-                      <th className="py-2 px-3">Status</th>
-                      <th className="py-2 px-3">Date</th>
+                      <th className="py-2 px-3 text-start">{tr('Order ID', 'رقم الطلب')}</th>
+                      <th className="py-2 px-3 text-start">{tr('Customer', 'العميل')}</th>
+                      <th className="py-2 px-3 text-start">{tr('Snapshot', 'التفاصيل')}</th>
+                      <th className="py-2 px-3 text-start">{tr('Status', 'الحالة')}</th>
+                      <th className="py-2 px-3 text-start">{tr('Date', 'التاريخ')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFE7D4]">
@@ -596,8 +639,8 @@ export function AdminTopupPackagesPanel() {
                           {o.username_snapshot} ({o.user_code_snapshot})
                         </td>
                         <td className="py-2 px-3 font-mono-tabular">
-                          {o.stars_amount_snapshot} Stars &rarr;{' '}
-                          {formatPoints(o.credited_balance_snapshot)} pts
+                          {o.stars_amount_snapshot} {tr('Stars', 'نجمة')} &rarr;{' '}
+                          {formatPoints(o.credited_balance_snapshot)} {tr('pts', 'نقطة')}
                         </td>
                         <td className="py-2 px-3 font-bold">{o.status}</td>
                         <td className="py-2 px-3 font-mono-tabular">
@@ -617,9 +660,11 @@ export function AdminTopupPackagesPanel() {
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-sm p-6 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-[#7A5B11]">Delete Unused Package?</h3>
+            <h3 className="text-base font-bold text-[#7A5B11]">
+              {tr('Delete Unused Package?', 'حذف الباقة غير المستخدمة؟')}
+            </h3>
             <p className="text-xs text-[#8C6D1F]">
-              Delete <strong>{deleteTarget.name}</strong> ({deleteTarget.package_code})?
+              {tr('Delete', 'حذف')} <strong>{deleteTarget.name}</strong> ({deleteTarget.package_code})?
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -627,7 +672,7 @@ export function AdminTopupPackagesPanel() {
                 onClick={() => setDeleteTarget(null)}
                 className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {tr('Cancel', 'إلغاء')}
               </button>
               <button
                 type="button"
@@ -635,7 +680,7 @@ export function AdminTopupPackagesPanel() {
                 onClick={() => void handleConfirmDelete()}
                 className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold cursor-pointer"
               >
-                Delete
+                {tr('Delete', 'حذف')}
               </button>
             </div>
           </div>
@@ -648,7 +693,10 @@ export function AdminTopupPackagesPanel() {
 // ============================================================
 // 2. MANUAL TOP-UP REQUEST MANAGEMENT
 // ============================================================
-export function AdminTopupRequestsPanel() {
+export function AdminTopupRequestsPanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [orders, setOrders] = useState<AdminTopupOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -659,12 +707,12 @@ export function AdminTopupRequestsPanel() {
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  function notify(type: 'ok' | 'err', text: string) {
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setBanner({ type, text });
     window.setTimeout(() => {
       setBanner((prev) => (prev?.text === text ? null : prev));
     }, 5500);
-  }
+  }, []);
 
   async function copyCode(code: string, key: string) {
     try {
@@ -693,11 +741,14 @@ export function AdminTopupRequestsPanel() {
         prev ? list.find((item) => item.id === prev.id) || null : null
       );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load top-up requests.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load top-up requests.', 'فشل تحميل طلبات الشحن.')
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [notify, tr]);
 
   useEffect(() => {
     void loadOrders();
@@ -725,11 +776,16 @@ export function AdminTopupRequestsPanel() {
       setSelectedOrder(res.order);
       notify(
         'ok',
-        `Payment link saved and sent to ${res.order.username_snapshot} for order ${res.order.order_uid}.`
+        isAr
+          ? `تم حفظ رابط الدفع وإرساله إلى ${res.order.username_snapshot} للطلب ${res.order.order_uid}.`
+          : `Payment link saved and sent to ${res.order.username_snapshot} for order ${res.order.order_uid}.`
       );
       await loadOrders();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save payment link.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to save payment link.', 'فشل حفظ رابط الدفع.')
+      );
     } finally {
       setBusy(false);
     }
@@ -747,6 +803,14 @@ export function AdminTopupRequestsPanel() {
     );
   });
 
+  const statusLabels: Record<string, string> = {
+    ALL: tr('ALL', 'الكل'),
+    PENDING: tr('PENDING', 'معلق'),
+    PAYMENT_LINK_SENT: tr('PAYMENT_LINK_SENT', 'تم إرسال الرابط'),
+    PAID: tr('PAID', 'مدفوع'),
+    COMPLETED: tr('COMPLETED', 'مكتمل'),
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -754,12 +818,14 @@ export function AdminTopupRequestsPanel() {
           <div className="flex items-center gap-2.5">
             <Coins className="w-6 h-6 text-[#C69316]" />
             <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-              MANUAL TOP-UP REQUEST MANAGEMENT
+              {tr('MANUAL TOP-UP REQUEST MANAGEMENT', 'إدارة طلبات شحن الرصيد اليدوية')}
             </h1>
           </div>
           <p className="mt-1 text-xs text-[#9A7B2C]">
-            Copy each order&apos;s website-generated package code into your Telegram payment bot,
-            create the Telegram Stars payment link, and send the link to the customer.
+            {tr(
+              "Copy each order's website-generated package code into your Telegram payment bot, create the Telegram Stars payment link, and send the link to the customer.",
+              'انسخ رمز الباقة المنشأ للطلب إلى بوت الدفع في تيليجرام لإنشاء رابط دفع النجوم، ثم أرسله للعميل.'
+            )}
           </p>
         </div>
         <button
@@ -768,7 +834,7 @@ export function AdminTopupRequestsPanel() {
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer self-start"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>Refresh</span>
+          <span>{tr('Refresh', 'تحديث')}</span>
         </button>
       </div>
 
@@ -801,7 +867,7 @@ export function AdminTopupRequestsPanel() {
                   : 'bg-white border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0]'
               }`}
             >
-              {st}
+              {statusLabels[st] || st}
             </button>
           ))}
         </div>
@@ -811,7 +877,7 @@ export function AdminTopupRequestsPanel() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search order, customer, code..."
+            placeholder={tr('Search order, customer, code...', 'بحث برقم الطلب، العميل، الرمز...')}
             className="w-full ps-9 pe-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
           />
         </div>
@@ -820,31 +886,31 @@ export function AdminTopupRequestsPanel() {
       {/* Orders Table */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <table className="w-full text-start border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Order ID</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Customer</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Package</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Stars / Credit</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Payment</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Recharge Code</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Status</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Date</th>
-                <th className="py-3 px-3 font-bold text-right">Manage</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Order ID', 'رقم الطلب')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Customer', 'العميل')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Package', 'الباقة')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Stars / Credit', 'النجوم / الرصيد')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Payment', 'الدفع')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Recharge Code', 'رمز الشحن')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Status', 'الحالة')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Date', 'التاريخ')}</th>
+                <th className="py-3 px-3 text-end font-bold">{tr('Manage', 'إدارة')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE7D4]">
               {loading ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-[#9A7B2C]">
-                    Loading top-up requests...
+                    {tr('Loading top-up requests...', 'جارٍ تحميل طلبات الشحن...')}
                   </td>
                 </tr>
               ) : filteredOrders.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-[#9A7B2C]">
-                    No top-up requests found.
+                    {tr('No top-up requests found.', 'لا توجد طلبات شحن.')}
                   </td>
                 </tr>
               ) : (
@@ -871,9 +937,11 @@ export function AdminTopupRequestsPanel() {
                       </div>
                     </td>
                     <td className="py-3 px-3 font-mono-tabular whitespace-nowrap">
-                      <div>{ord.stars_amount_snapshot} Stars</div>
+                      <div>
+                        {ord.stars_amount_snapshot} {tr('Stars', 'نجمة')}
+                      </div>
                       <div className="font-bold text-emerald-700">
-                        +{formatPoints(ord.credited_balance_snapshot)} pts
+                        +{formatPoints(ord.credited_balance_snapshot)} {tr('pts', 'نقطة')}
                       </div>
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
@@ -903,7 +971,7 @@ export function AdminTopupRequestsPanel() {
                             onClick={() =>
                               void copyCode(ord.recharge_code!, `tbl-code-${ord.id}`)
                             }
-                            title="Copy package code"
+                            title={tr('Copy package code', 'نسخ رمز الباقة')}
                             className="p-1.5 rounded-md border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] cursor-pointer"
                           >
                             {copiedCodeKey === `tbl-code-${ord.id}` ? (
@@ -925,13 +993,13 @@ export function AdminTopupRequestsPanel() {
                     <td className="py-3 px-3 font-mono-tabular text-[11px] text-[#9A7B2C] whitespace-nowrap">
                       {new Date(ord.created_at).toLocaleString()}
                     </td>
-                    <td className="py-3 px-3 text-right whitespace-nowrap">
+                    <td className="py-3 px-3 text-end whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => openOrderManager(ord)}
                         className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold cursor-pointer"
                       >
-                        Open
+                        {tr('Open', 'فتح')}
                       </button>
                     </td>
                   </tr>
@@ -942,19 +1010,20 @@ export function AdminTopupRequestsPanel() {
         </div>
       </section>
 
-      {/* Simplified Manage Order Modal: Website-Generated Package Code + Payment Link */}
+      {/* Manage Order Modal */}
       {selectedOrder && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-2xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 border-b border-[#EFE7D4] pb-3">
               <div>
                 <h3 className="font-display text-lg font-bold text-[#7A5B11]">
-                  Manage Order {selectedOrder.order_uid}
+                  {tr('Manage Order', 'إدارة الطلب')} {selectedOrder.order_uid}
                 </h3>
                 <p className="text-xs text-[#9A7B2C]">
                   {selectedOrder.username_snapshot} (ID: {selectedOrder.user_code_snapshot}) &middot;{' '}
                   {selectedOrder.package_name_snapshot} &middot; {selectedOrder.stars_amount_snapshot}{' '}
-                  Stars &rarr; +{formatPoints(selectedOrder.credited_balance_snapshot)} Stars
+                  {tr('Stars', 'نجمة')} &rarr; +{formatPoints(selectedOrder.credited_balance_snapshot)}{' '}
+                  {tr('Stars', 'نجمة')}
                 </p>
               </div>
               <button
@@ -969,53 +1038,54 @@ export function AdminTopupRequestsPanel() {
             {/* Order Snapshot Fields */}
             <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4 text-xs">
               <div>
-                <dt className="text-[#9A7B2C]">Associated Order ID</dt>
+                <dt className="text-[#9A7B2C]">{tr('Associated Order ID', 'رقم الطلب المرتبط')}</dt>
                 <dd className="font-mono-tabular font-bold text-[#5F4509]">
                   {selectedOrder.order_uid}
                 </dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Customer ID</dt>
+                <dt className="text-[#9A7B2C]">{tr('Customer ID', 'معرف العميل')}</dt>
                 <dd className="font-mono-tabular font-bold text-[#5F4509]">
                   {selectedOrder.user_code_snapshot}
                 </dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Package</dt>
+                <dt className="text-[#9A7B2C]">{tr('Package', 'الباقة')}</dt>
                 <dd className="font-bold text-[#7A5B11]">
                   {selectedOrder.package_name_snapshot}
                 </dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Credited Balance</dt>
+                <dt className="text-[#9A7B2C]">{tr('Credited Balance', 'الرصيد المضاف')}</dt>
                 <dd className="font-mono-tabular font-bold text-emerald-700">
-                  {formatPoints(selectedOrder.credited_balance_snapshot)} Stars
+                  {formatPoints(selectedOrder.credited_balance_snapshot)} {tr('Stars', 'نجمة')}
                 </dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Payment Status</dt>
+                <dt className="text-[#9A7B2C]">{tr('Payment Status', 'حالة الدفع')}</dt>
                 <dd className="font-bold text-[#5F4509]">{selectedOrder.payment_status}</dd>
               </div>
               <div>
-                <dt className="text-[#9A7B2C]">Order Status</dt>
+                <dt className="text-[#9A7B2C]">{tr('Order Status', 'حالة الطلب')}</dt>
                 <dd className="font-bold text-[#5F4509]">{selectedOrder.status}</dd>
               </div>
             </dl>
 
-            {/* Step 1: Website-Generated Package Code (Admin Only) */}
+            {/* Step 1: Website-Generated Package Code */}
             <div className="border-2 border-[#D4AF37]/70 bg-[#FCFBF7] rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-[#7A5B11]">
-                  Website-Generated Package Code (Admin Only)
+                  {tr('Website-Generated Package Code (Admin Only)', 'رمز الباقة المنشأ (للمدير فقط)')}
                 </h4>
                 <span className="px-2.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-bold">
                   {selectedOrder.recharge_code_status}
                 </span>
               </div>
               <p className="text-xs text-[#8C6D1F]">
-                Copy this exact code and paste it into your Telegram payment bot when generating the
-                Telegram Stars payment link. This code is hidden from the customer until the bot
-                delivers it after successful payment.
+                {tr(
+                  'Copy this exact code and paste it into your Telegram payment bot when generating the Telegram Stars payment link. This code is hidden from the customer until the bot delivers it after successful payment.',
+                  'انسخ هذا الرمز والصقه في بوت الدفع عند إنشاء رابط الدفع بنجوم تيليجرام.'
+                )}
               </p>
               {selectedOrder.recharge_code ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#DFD2B2] rounded-lg px-4 py-3">
@@ -1032,19 +1102,19 @@ export function AdminTopupRequestsPanel() {
                     {copiedCodeKey === `modal-code-${selectedOrder.id}` ? (
                       <>
                         <Check className="w-4 h-4" />
-                        <span>COPIED</span>
+                        <span>{tr('COPIED', 'تم النسخ')}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-4 h-4" />
-                        <span>COPY CODE</span>
+                        <span>{tr('COPY CODE', 'نسخ الرمز')}</span>
                       </>
                     )}
                   </button>
                 </div>
               ) : (
                 <p className="text-xs text-[#9A7B2C]">
-                  Legacy order created prior to automatic code generation.
+                  {tr('Legacy order created prior to automatic code generation.', 'طلب قديم تم إنشاؤه قبل التوليد التلقائي للرمز.')}
                 </p>
               )}
             </div>
@@ -1056,7 +1126,7 @@ export function AdminTopupRequestsPanel() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-[#7A5B11]">
-                  Telegram Stars Payment Link
+                  {tr('Telegram Stars Payment Link', 'رابط الدفع بنجوم تيليجرام')}
                 </h4>
                 {selectedOrder.payment_url && (
                   <a
@@ -1065,14 +1135,16 @@ export function AdminTopupRequestsPanel() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-[#1D4ED8] hover:underline"
                   >
-                    <span>Open Link</span>
+                    <span>{tr('Open Link', 'فتح الرابط')}</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
               </div>
               <p className="text-xs text-[#9A7B2C]">
-                Paste the Telegram Stars payment link generated by your bot for this order, then
-                click SAVE AND SEND PAYMENT LINK.
+                {tr(
+                  'Paste the Telegram Stars payment link generated by your bot for this order, then click SAVE AND SEND PAYMENT LINK.',
+                  'الصق رابط الدفع بنجوم تيليجرام الذي أنشأه البوت لهذا الطلب ثم اضغط حفظ وإرسال.'
+                )}
               </p>
               <input
                 type="url"
@@ -1095,7 +1167,7 @@ export function AdminTopupRequestsPanel() {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>SAVE AND SEND PAYMENT LINK</span>
+                <span>{tr('SAVE AND SEND PAYMENT LINK', 'حفظ وإرسال رابط الدفع')}</span>
               </button>
             </form>
 
@@ -1103,8 +1175,13 @@ export function AdminTopupRequestsPanel() {
               <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>
-                  Order completed — customer redeemed code and received +
-                  {formatPoints(selectedOrder.credited_balance_snapshot)} Stars.
+                  {isAr
+                    ? `اكتمل الطلب — قام العميل باستخدام الرمز وحصل على +${formatPoints(
+                        selectedOrder.credited_balance_snapshot
+                      )} نجمة.`
+                    : `Order completed — customer redeemed code and received +${formatPoints(
+                        selectedOrder.credited_balance_snapshot
+                      )} Stars.`}
                 </span>
               </div>
             )}
@@ -1118,7 +1195,16 @@ export function AdminTopupRequestsPanel() {
 // ============================================================
 // 3. BALANCE TRANSACTION HISTORY (+ AUDITED ADMIN ADJUSTMENT)
 // ============================================================
-export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] }) {
+export function AdminBalanceHistoryPanel({
+  users,
+  lang = 'en',
+}: {
+  users: AdminManagedUser[];
+  lang?: Language;
+}) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [transactions, setTransactions] = useState<AdminBalanceTx[]>([]);
   const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
@@ -1143,12 +1229,15 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load transactions.',
+        text:
+          err instanceof Error
+            ? err.message
+            : tr('Failed to load transactions.', 'فشل تحميل سجل المعاملات.'),
       });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     void loadTransactions();
@@ -1176,15 +1265,18 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
       setAdjNote('');
       setBanner({
         type: 'ok',
-        text: `Audited ADMIN ADJUSTMENT saved. Customer new balance: ${formatPoints(
-          res.newBalance
-        )} pts.`,
+        text: isAr
+          ? `تم حفظ التعديل الإداري. رصيد العميل الجديد: ${formatPoints(res.newBalance)} نقطة.`
+          : `Audited ADMIN ADJUSTMENT saved. Customer new balance: ${formatPoints(
+              res.newBalance
+            )} pts.`,
       });
       await loadTransactions();
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to adjust balance.',
+        text:
+          err instanceof Error ? err.message : tr('Failed to adjust balance.', 'فشل تعديل الرصيد.'),
       });
     } finally {
       setAdjBusy(false);
@@ -1203,6 +1295,13 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
     );
   });
 
+  const typeLabels: Record<string, string> = {
+    ALL: tr('ALL', 'الكل'),
+    'TOP-UP CREDIT': tr('TOP-UP CREDIT', 'شحن رصيد'),
+    'PRODUCT PURCHASE': tr('PRODUCT PURCHASE', 'شراء منتج'),
+    'ADMIN ADJUSTMENT': tr('ADMIN ADJUSTMENT', 'تعديل إداري'),
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1210,12 +1309,14 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
           <div className="flex items-center gap-2.5">
             <History className="w-6 h-6 text-[#C69316]" />
             <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-              BALANCE TRANSACTION HISTORY
+              {tr('BALANCE TRANSACTION HISTORY', 'سجل عمليات الرصيد')}
             </h1>
           </div>
           <p className="mt-1 text-xs text-[#9A7B2C]">
-            Complete immutable audit ledger of every TOP-UP CREDIT, PRODUCT PURCHASE, and ADMIN
-            ADJUSTMENT.
+            {tr(
+              'Complete immutable audit ledger of every TOP-UP CREDIT, PRODUCT PURCHASE, and ADMIN ADJUSTMENT.',
+              'سجل تدقيق كامل لجميع عمليات شحن الرصيد، شراء المنتجات، والتعديلات الإدارية.'
+            )}
           </p>
         </div>
 
@@ -1226,7 +1327,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Admin Adjustment</span>
+            <span>{tr('Admin Adjustment', 'تعديل إداري')}</span>
           </button>
           <button
             type="button"
@@ -1259,14 +1360,16 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
           className="bg-white border border-[#E8DFC8] rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
         >
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Customer</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Customer', 'العميل')}
+            </label>
             <select
               required
               value={adjUserId}
               onChange={(e) => setAdjUserId(e.target.value)}
               className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
             >
-              <option value="">Select customer...</option>
+              <option value="">{tr('Select customer...', 'اختر عميلاً...')}</option>
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.username} (ID: {u.user_code})
@@ -1275,18 +1378,22 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Action</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Action', 'الإجراء')}
+            </label>
             <select
               value={adjDirection}
               onChange={(e) => setAdjDirection(e.target.value as 'add' | 'deduct')}
               className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
             >
-              <option value="add">Add Balance (+)</option>
-              <option value="deduct">Deduct Balance (-)</option>
+              <option value="add">{tr('Add Balance (+)', 'إضافة رصيد (+)')}</option>
+              <option value="deduct">{tr('Deduct Balance (-)', 'خصم رصيد (-)')}</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Amount</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Amount', 'المبلغ')}
+            </label>
             <input
               type="number"
               required
@@ -1299,13 +1406,15 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Reason / Note</label>
+            <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+              {tr('Reason / Note', 'السبب / ملاحظة')}
+            </label>
             <input
               type="text"
               required
               value={adjNote}
               onChange={(e) => setAdjNote(e.target.value)}
-              placeholder="Support credit / correction"
+              placeholder={tr('Support credit / correction', 'إضافة دعم / تصحيح')}
               className="w-full px-3 py-2 text-xs border border-[#DFD2B2] rounded-lg"
             />
           </div>
@@ -1314,7 +1423,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
             disabled={adjBusy}
             className="py-2 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
           >
-            {adjBusy ? 'Saving...' : 'Record Adjustment'}
+            {adjBusy ? tr('Saving...', 'جارٍ الحفظ...') : tr('Record Adjustment', 'تسجيل التعديل')}
           </button>
         </form>
       )}
@@ -1333,7 +1442,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
                   : 'bg-white border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0]'
               }`}
             >
-              {tp}
+              {typeLabels[tp] || tp}
             </button>
           ))}
         </div>
@@ -1343,7 +1452,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tx, customer, order..."
+            placeholder={tr('Search tx, customer, order...', 'بحث بالعملية، العميل، الطلب...')}
             className="w-full ps-9 pe-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
           />
         </div>
@@ -1352,31 +1461,31 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
       {/* Transactions Table */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <table className="w-full text-start border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Transaction ID</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Customer</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Type</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Added</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Deducted</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Balance After</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Related Order</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Status</th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">Date</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Transaction ID', 'رقم العملية')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Customer', 'العميل')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Type', 'النوع')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Added', 'مضاف')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Deducted', 'مخصوم')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Balance After', 'الرصيد بعد')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Related Order', 'الطلب المرتبط')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Status', 'الحالة')}</th>
+                <th className="py-3 px-3 text-start font-bold whitespace-nowrap">{tr('Date', 'التاريخ')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE7D4]">
               {loading ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-[#9A7B2C]">
-                    Loading transaction history...
+                    {tr('Loading transaction history...', 'جارٍ تحميل سجل المعاملات...')}
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-[#9A7B2C]">
-                    No balance transactions recorded yet.
+                    {tr('No balance transactions recorded yet.', 'لا توجد معاملات رصيد مسجلة حتى الآن.')}
                   </td>
                 </tr>
               ) : (
@@ -1401,7 +1510,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
                             : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {tx.tx_type}
+                        {typeLabels[tx.tx_type] || tx.tx_type}
                       </span>
                     </td>
                     <td className="py-3 px-3 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
@@ -1411,7 +1520,7 @@ export function AdminBalanceHistoryPanel({ users }: { users: AdminManagedUser[] 
                       {tx.amount_deducted > 0 ? `-${formatPoints(tx.amount_deducted)}` : '—'}
                     </td>
                     <td className="py-3 px-3 font-mono-tabular font-bold text-[#7A5B11] whitespace-nowrap">
-                      {formatPoints(tx.balance_after)} pts
+                      {formatPoints(tx.balance_after)} {tr('pts', 'نقطة')}
                     </td>
                     <td className="py-3 px-3 font-mono-tabular text-xs whitespace-nowrap">
                       {tx.related_order_id || '—'}

@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import type { Language } from '../types';
 
 type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 
@@ -127,7 +128,10 @@ interface RelatedDeviceAccountsResponse {
   }>;
 }
 
-export function AdminFraudProtectionPanel() {
+export function AdminFraudProtectionPanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -172,12 +176,14 @@ export function AdminFraudProtectionPanel() {
     } catch (err) {
       showNotice(
         'err',
-        err instanceof Error ? err.message : 'Failed to load device fraud protection data.'
+        err instanceof Error
+          ? err.message
+          : tr('Failed to load device fraud protection data.', 'فشل تحميل بيانات الحماية من الاحتيال.')
       );
     } finally {
       setLoading(false);
     }
-  }, [showNotice]);
+  }, [showNotice, tr]);
 
   useEffect(() => {
     void loadData();
@@ -197,11 +203,18 @@ export function AdminFraudProtectionPanel() {
       });
       showNotice(
         'ok',
-        `Approved referral for ${res.referred_user_code}: +${res.points_awarded} pts credited to ${res.referrer_user_code}.`
+        isAr
+          ? `تمت الموافقة على إحالة ${res.referred_user_code}: أضيفت +${res.points_awarded} نقطة إلى ${res.referrer_user_code}.`
+          : `Approved referral for ${res.referred_user_code}: +${res.points_awarded} pts credited to ${res.referrer_user_code}.`
       );
       await loadData();
     } catch (err) {
-      showNotice('err', err instanceof Error ? err.message : 'Failed to approve referral reward.');
+      showNotice(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to approve referral reward.', 'فشل قبول مكافأة الإحالة.')
+      );
     } finally {
       setBusyKey(null);
     }
@@ -221,10 +234,20 @@ export function AdminFraudProtectionPanel() {
           },
         }
       );
-      showNotice('ok', `Rejected referral reward for ${res.referred_user_code}.`);
+      showNotice(
+        'ok',
+        isAr
+          ? `تم رفض مكافأة الإحالة للمستخدم ${res.referred_user_code}.`
+          : `Rejected referral reward for ${res.referred_user_code}.`
+      );
       await loadData();
     } catch (err) {
-      showNotice('err', err instanceof Error ? err.message : 'Failed to reject referral reward.');
+      showNotice(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to reject referral reward.', 'فشل رفض مكافأة الإحالة.')
+      );
     } finally {
       setBusyKey(null);
     }
@@ -240,12 +263,19 @@ export function AdminFraudProtectionPanel() {
           method: 'POST',
         }
       );
-      showNotice('ok', `Marked registration ${res.user_code} as legitimate.`);
+      showNotice(
+        'ok',
+        isAr
+          ? `تم تصنيف تسجيل ${res.user_code} كحساب شرعي.`
+          : `Marked registration ${res.user_code} as legitimate.`
+      );
       await loadData();
     } catch (err) {
       showNotice(
         'err',
-        err instanceof Error ? err.message : 'Failed to mark registration as legitimate.'
+        err instanceof Error
+          ? err.message
+          : tr('Failed to mark registration as legitimate.', 'فشل تحديث حالة الحساب.')
       );
     } finally {
       setBusyKey(null);
@@ -270,9 +300,13 @@ export function AdminFraudProtectionPanel() {
       );
       showNotice(
         'ok',
-        `${res.referral_restricted ? 'Restricted' : 'Restored'} referral eligibility for ${
-          res.masked_device_id
-        }.`
+        isAr
+          ? `${res.referral_restricted ? 'تم تقييد' : 'تم رفع التقييد عن'} أهلية الإحالة للجهاز ${
+              res.masked_device_id
+            }.`
+          : `${res.referral_restricted ? 'Restricted' : 'Restored'} referral eligibility for ${
+              res.masked_device_id
+            }.`
       );
       await loadData();
       if (relatedModal?.device.device_id === deviceId) {
@@ -284,7 +318,9 @@ export function AdminFraudProtectionPanel() {
     } catch (err) {
       showNotice(
         'err',
-        err instanceof Error ? err.message : 'Failed to update device restriction.'
+        err instanceof Error
+          ? err.message
+          : tr('Failed to update device restriction.', 'فشل تحديث تقييد الجهاز.')
       );
     } finally {
       setBusyKey(null);
@@ -302,7 +338,9 @@ export function AdminFraudProtectionPanel() {
     } catch (err) {
       showNotice(
         'err',
-        err instanceof Error ? err.message : 'Failed to load related accounts for device.'
+        err instanceof Error
+          ? err.message
+          : tr('Failed to load related accounts for device.', 'فشل تحميل الحسابات المرتبطة بالجهاز.')
       );
     } finally {
       setBusyKey(null);
@@ -314,7 +352,7 @@ export function AdminFraudProtectionPanel() {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-800 text-[11px] font-bold">
           <ShieldAlert className="w-3 h-3" />
-          HIGH
+          {tr('HIGH', 'عالي')}
         </span>
       );
     }
@@ -322,14 +360,14 @@ export function AdminFraudProtectionPanel() {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">
           <AlertTriangle className="w-3 h-3" />
-          MEDIUM
+          {tr('MEDIUM', 'متوسط')}
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
         <ShieldCheck className="w-3 h-3" />
-        LOW
+        {tr('LOW', 'منخفض')}
       </span>
     );
   }
@@ -339,31 +377,31 @@ export function AdminFraudProtectionPanel() {
       case 'CREDITED':
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-            CREDITED
+            {tr('CREDITED', 'مقبولة')}
           </span>
         );
       case 'PENDING':
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">
-            PENDING REVIEW
+            {tr('PENDING REVIEW', 'قيد المراجعة')}
           </span>
         );
       case 'BLOCKED_ABUSE':
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-800 text-[11px] font-bold">
-            BLOCKED ABUSE
+            {tr('BLOCKED ABUSE', 'محظور إساءة استخدام')}
           </span>
         );
       case 'REJECTED':
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-800 text-[11px] font-bold">
-            REJECTED
+            {tr('REJECTED', 'مرفوضة')}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-stone-100 text-stone-700 text-[11px] font-semibold">
-            NO REFERRAL
+            {tr('NO REFERRAL', 'بدون إحالة')}
           </span>
         );
     }
@@ -417,10 +455,13 @@ export function AdminFraudProtectionPanel() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-            DEVICE &amp; REFERRAL FRAUD PROTECTION
+            {tr('DEVICE & REFERRAL FRAUD PROTECTION', 'حماية الأجهزة ومكافحة احتيال الإحالات')}
           </h1>
           <p className="text-xs text-[#9A7B2C] mt-1">
-            Website-only device tracking, one-device-one-referral-reward enforcement, pending referral review queue, and multi-account controls.
+            {tr(
+              'Website-only device tracking, one-device-one-referral-reward enforcement, pending referral review queue, and multi-account controls.',
+              'تتبع الأجهزة عبر الموقع فقط، تطبيق قاعدة مكافأة إحالة واحدة لكل جهاز، قائمة مراجعة الإحالات المعلقة، وضبط تعدد الحسابات.'
+            )}
           </p>
         </div>
 
@@ -431,7 +472,7 @@ export function AdminFraudProtectionPanel() {
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-semibold cursor-pointer self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <span>{tr('Refresh', 'تحديث')}</span>
         </button>
       </div>
 
@@ -457,37 +498,49 @@ export function AdminFraudProtectionPanel() {
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Tracked Devices</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Tracked Devices', 'الأجهزة المتتبعة')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-[#7A5B11]">
             {summary.totalTrackedDevices}
           </p>
         </div>
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Multi-Account</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Multi-Account', 'تعدد الحسابات')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-amber-700">
             {summary.multiAccountDevices}
           </p>
         </div>
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Pending Reviews</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Pending Reviews', 'مراجعات معلقة')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-[#1D4ED8]">
             {summary.pendingReferralReviews}
           </p>
         </div>
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Blocked Abuse</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Blocked Abuse', 'إساءة محظورة')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-red-700">
             {summary.blockedAbuseReferrals}
           </p>
         </div>
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Restricted Devices</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Restricted Devices', 'أجهزة مقيدة')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-red-700">
             {summary.restrictedDevices}
           </p>
         </div>
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">Suspicious Attempts</p>
+          <p className="text-[11px] font-semibold text-[#9A7B2C] uppercase">
+            {tr('Suspicious Attempts', 'محاولات مشبوهة')}
+          </p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-[#7A5B11]">
             {summary.totalFraudAttempts}
           </p>
@@ -507,7 +560,7 @@ export function AdminFraudProtectionPanel() {
                   : 'bg-[#FCFBF7] text-[#7A5B11] border border-[#DFD2B2] hover:bg-[#F5EEDB]'
               }`}
             >
-              Registrations &amp; Referrals ({registrations.length})
+              {tr('Registrations & Referrals', 'التسجيلات والإحالات')} ({registrations.length})
             </button>
             <button
               type="button"
@@ -518,7 +571,7 @@ export function AdminFraudProtectionPanel() {
                   : 'bg-[#FCFBF7] text-[#7A5B11] border border-[#DFD2B2] hover:bg-[#F5EEDB]'
               }`}
             >
-              Tracked Devices ({devices.length})
+              {tr('Tracked Devices', 'الأجهزة المتتبعة')} ({devices.length})
             </button>
             <button
               type="button"
@@ -529,7 +582,7 @@ export function AdminFraudProtectionPanel() {
                   : 'bg-[#FCFBF7] text-[#7A5B11] border border-[#DFD2B2] hover:bg-[#F5EEDB]'
               }`}
             >
-              Suspicious Attempts Log ({attempts.length})
+              {tr('Suspicious Attempts Log', 'سجل المحاولات المشبوهة')} ({attempts.length})
             </button>
           </div>
 
@@ -540,7 +593,7 @@ export function AdminFraudProtectionPanel() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search User ID, device, referrer..."
+                placeholder={tr('Search User ID, device, referrer...', 'بحث بالمعرف، الجهاز، المُحيل...')}
                 className="ps-8 pe-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
               />
             </div>
@@ -550,11 +603,11 @@ export function AdminFraudProtectionPanel() {
               onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
               className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
             >
-              <option value="ALL">All Records</option>
-              <option value="PENDING">Pending Review</option>
-              <option value="BLOCKED_ABUSE">Blocked Abuse</option>
-              <option value="HIGH">High Risk</option>
-              <option value="MULTI_ACCOUNT">Multi-Account Devices</option>
+              <option value="ALL">{tr('All Records', 'كل السجلات')}</option>
+              <option value="PENDING">{tr('Pending Review', 'قيد المراجعة')}</option>
+              <option value="BLOCKED_ABUSE">{tr('Blocked Abuse', 'إساءة محظورة')}</option>
+              <option value="HIGH">{tr('High Risk', 'خطورة عالية')}</option>
+              <option value="MULTI_ACCOUNT">{tr('Multi-Account Devices', 'أجهزة متعددة الحسابات')}</option>
             </select>
           </div>
         </div>
@@ -564,23 +617,25 @@ export function AdminFraudProtectionPanel() {
       {subTab === 'registrations' && (
         <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-[#FAF7F0] border-b border-[#E8DFC8] text-[#7A5B11] uppercase text-[11px]">
                 <tr>
-                  <th className="px-4 py-3 font-bold">User</th>
-                  <th className="px-4 py-3 font-bold">Referrer</th>
-                  <th className="px-4 py-3 font-bold">Date</th>
-                  <th className="px-4 py-3 font-bold">Device (Masked)</th>
-                  <th className="px-4 py-3 font-bold">Accounts / Risk</th>
-                  <th className="px-4 py-3 font-bold">Reward Status</th>
-                  <th className="px-4 py-3 font-bold">Admin Actions</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('User', 'المستخدم')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Referrer', 'المُحيل')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Date', 'التاريخ')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Device (Masked)', 'الجهاز (مقنّع)')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Accounts / Risk', 'الحسابات / الخطورة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Reward Status', 'حالة المكافأة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Admin Actions', 'الإجراءات')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
                 {filteredRegistrations.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-[#9A7B2C]">
-                      {loading ? 'Loading fraud protection records...' : 'No matching registrations found.'}
+                      {loading
+                        ? tr('Loading fraud protection records...', 'جارٍ تحميل السجلات...')
+                        : tr('No matching registrations found.', 'لا توجد سجلات مطابقة.')}
                     </td>
                   </tr>
                 ) : (
@@ -607,7 +662,9 @@ export function AdminFraudProtectionPanel() {
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[#B59B5C]">Direct (No Referrer)</span>
+                          <span className="text-[#B59B5C]">
+                            {tr('Direct (No Referrer)', 'مباشر (بدون مُحيل)')}
+                          </span>
                         )}
                       </td>
 
@@ -617,12 +674,12 @@ export function AdminFraudProtectionPanel() {
 
                       <td className="px-4 py-3 space-y-1">
                         <div className="font-mono-tabular font-semibold text-[#5F4509]">
-                          {row.masked_device_id || 'Unknown'}
+                          {row.masked_device_id || tr('Unknown', 'غير معروف')}
                         </div>
                         {row.referral_restricted && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
                             <Ban className="w-3 h-3" />
-                            DEVICE RESTRICTED
+                            {tr('DEVICE RESTRICTED', 'الجهاز مقيد')}
                           </span>
                         )}
                       </td>
@@ -630,13 +687,13 @@ export function AdminFraudProtectionPanel() {
                       <td className="px-4 py-3 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono-tabular font-bold text-[#7A5B11]">
-                            {row.accounts_on_device} acct(s)
+                            {row.accounts_on_device} {tr('acct(s)', 'حساب')}
                           </span>
                           {renderRiskBadge(row.risk_level)}
                         </div>
                         {row.legitimate_override && (
                           <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
-                            Legitimate Override
+                            {tr('Legitimate Override', 'تم التوثيق كحساب شرعي')}
                           </span>
                         )}
                         {row.risk_flags.length > 0 && (
@@ -658,7 +715,7 @@ export function AdminFraudProtectionPanel() {
                           {renderRewardStatusBadge(row.reward_status)}
                           {row.points_awarded > 0 && (
                             <span className="font-mono-tabular text-[11px] font-bold text-emerald-700">
-                              +{row.points_awarded} pts
+                              +{row.points_awarded} {tr('pts', 'نقطة')}
                             </span>
                           )}
                         </div>
@@ -669,7 +726,7 @@ export function AdminFraudProtectionPanel() {
                         )}
                         {row.reviewed_by_admin && (
                           <p className="text-[10px] text-[#9A7B2C]">
-                            Reviewed by {row.reviewed_by_admin}
+                            {tr('Reviewed by', 'تمت المراجعة بواسطة')} {row.reviewed_by_admin}
                           </p>
                         )}
                       </td>
@@ -684,7 +741,7 @@ export function AdminFraudProtectionPanel() {
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
                             >
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Approve</span>
+                              <span>{tr('Approve', 'موافقة')}</span>
                             </button>
                           )}
 
@@ -698,7 +755,7 @@ export function AdminFraudProtectionPanel() {
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
                               >
                                 <XCircle className="w-3 h-3" />
-                                <span>Reject</span>
+                                <span>{tr('Reject', 'رفض')}</span>
                               </button>
                             )}
 
@@ -711,7 +768,7 @@ export function AdminFraudProtectionPanel() {
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-[11px] font-bold cursor-pointer"
                               >
                                 <ShieldCheck className="w-3 h-3" />
-                                <span>Mark Legitimate</span>
+                                <span>{tr('Mark Legitimate', 'توثيق كحساب شرعي')}</span>
                               </button>
                             )}
 
@@ -735,12 +792,12 @@ export function AdminFraudProtectionPanel() {
                                 {row.referral_restricted ? (
                                   <>
                                     <Unlock className="w-3 h-3" />
-                                    <span>Unrestrict</span>
+                                    <span>{tr('Unrestrict', 'رفع التقييد')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Lock className="w-3 h-3" />
-                                    <span>Restrict</span>
+                                    <span>{tr('Restrict', 'تقييد')}</span>
                                   </>
                                 )}
                               </button>
@@ -752,7 +809,7 @@ export function AdminFraudProtectionPanel() {
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-[11px] font-bold cursor-pointer"
                               >
                                 <Eye className="w-3 h-3" />
-                                <span>Related Accounts</span>
+                                <span>{tr('Related Accounts', 'الحسابات المرتبطة')}</span>
                               </button>
                             </>
                           )}
@@ -771,23 +828,23 @@ export function AdminFraudProtectionPanel() {
       {subTab === 'devices' && (
         <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-[#FAF7F0] border-b border-[#E8DFC8] text-[#7A5B11] uppercase text-[11px]">
                 <tr>
-                  <th className="px-4 py-3 font-bold">Masked Device ID</th>
-                  <th className="px-4 py-3 font-bold">Accounts</th>
-                  <th className="px-4 py-3 font-bold">Reward Claimed</th>
-                  <th className="px-4 py-3 font-bold">Risk Level</th>
-                  <th className="px-4 py-3 font-bold">Status</th>
-                  <th className="px-4 py-3 font-bold">Last Seen</th>
-                  <th className="px-4 py-3 font-bold">Actions</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Masked Device ID', 'معرف الجهاز (مقنّع)')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Accounts', 'الحسابات')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Reward Claimed', 'استلام المكافأة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Risk Level', 'مستوى الخطورة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Status', 'الحالة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Last Seen', 'آخر ظهور')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Actions', 'الإجراءات')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
                 {filteredDevices.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-[#9A7B2C]">
-                      No tracked devices found.
+                      {tr('No tracked devices found.', 'لا توجد أجهزة متتبعة.')}
                     </td>
                   </tr>
                 ) : (
@@ -802,21 +859,21 @@ export function AdminFraudProtectionPanel() {
                       <td className="px-4 py-3">
                         {d.referral_reward_claimed ? (
                           <span className="font-mono-tabular font-bold text-emerald-700">
-                            YES ({d.first_rewarded_user_code || 'Claimed'})
+                            {tr('YES', 'نعم')} ({d.first_rewarded_user_code || tr('Claimed', 'مستلمة')})
                           </span>
                         ) : (
-                          <span className="text-[#9A7B2C]">NO</span>
+                          <span className="text-[#9A7B2C]">{tr('NO', 'لا')}</span>
                         )}
                       </td>
                       <td className="px-4 py-3">{renderRiskBadge(d.risk_level)}</td>
                       <td className="px-4 py-3">
                         {d.referral_restricted ? (
                           <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 text-[11px] font-bold">
-                            RESTRICTED
+                            {tr('RESTRICTED', 'مقيد')}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                            ELIGIBLE
+                            {tr('ELIGIBLE', 'مؤهل')}
                           </span>
                         )}
                       </td>
@@ -831,7 +888,7 @@ export function AdminFraudProtectionPanel() {
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-[11px] font-bold cursor-pointer"
                           >
                             <Users className="w-3 h-3" />
-                            <span>Related Accounts</span>
+                            <span>{tr('Related Accounts', 'الحسابات المرتبطة')}</span>
                           </button>
                           <button
                             type="button"
@@ -845,7 +902,9 @@ export function AdminFraudProtectionPanel() {
                                 : 'border-red-300 bg-red-50 text-red-800'
                             }`}
                           >
-                            {d.referral_restricted ? 'Unrestrict' : 'Restrict'}
+                            {d.referral_restricted
+                              ? tr('Unrestrict', 'رفع التقييد')
+                              : tr('Restrict', 'تقييد')}
                           </button>
                         </div>
                       </td>
@@ -862,22 +921,22 @@ export function AdminFraudProtectionPanel() {
       {subTab === 'attempts' && (
         <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-[#FAF7F0] border-b border-[#E8DFC8] text-[#7A5B11] uppercase text-[11px]">
                 <tr>
-                  <th className="px-4 py-3 font-bold">Time</th>
-                  <th className="px-4 py-3 font-bold">Attempt Type</th>
-                  <th className="px-4 py-3 font-bold">User / Referrer</th>
-                  <th className="px-4 py-3 font-bold">Device (Masked)</th>
-                  <th className="px-4 py-3 font-bold">Risk</th>
-                  <th className="px-4 py-3 font-bold">Details</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Time', 'الوقت')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Attempt Type', 'نوع المحاولة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('User / Referrer', 'المستخدم / المُحيل')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Device (Masked)', 'الجهاز (مقنّع)')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Risk', 'الخطورة')}</th>
+                  <th className="px-4 py-3 text-start font-bold">{tr('Details', 'التفاصيل')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
                 {filteredAttempts.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-[#9A7B2C]">
-                      No suspicious attempts logged.
+                      {tr('No suspicious attempts logged.', 'لا توجد محاولات مشبوهة مسجلة.')}
                     </td>
                   </tr>
                 ) : (
@@ -890,8 +949,12 @@ export function AdminFraudProtectionPanel() {
                         {a.attempt_type}
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-[11px] text-[#5F4509]">
-                        <div>User: {a.free_user_code || '—'}</div>
-                        <div>Referrer: {a.referrer_user_code || '—'}</div>
+                        <div>
+                          {tr('User:', 'المستخدم:')} {a.free_user_code || '—'}
+                        </div>
+                        <div>
+                          {tr('Referrer:', 'المُحيل:')} {a.referrer_user_code || '—'}
+                        </div>
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-[#5F4509]">
                         {a.masked_device_id || '—'}
@@ -914,16 +977,23 @@ export function AdminFraudProtectionPanel() {
             <div className="flex items-start justify-between gap-4 border-b border-[#EFE7D4] pb-3">
               <div>
                 <h3 className="text-lg font-bold text-[#7A5B11] flex items-center gap-2">
-                  <span>Related Accounts — {relatedModal.device.masked_device_id}</span>
+                  <span>
+                    {tr('Related Accounts', 'الحسابات المرتبطة')} — {relatedModal.device.masked_device_id}
+                  </span>
                   {renderRiskBadge(relatedModal.device.risk_level)}
                 </h3>
                 <p className="text-xs text-[#9A7B2C] mt-1">
-                  Accounts Linked: <strong>{relatedModal.device.accounts_count}</strong> · Referral
-                  Reward Claimed:{' '}
-                  <strong>{relatedModal.device.referral_reward_claimed ? 'YES' : 'NO'}</strong> ·
-                  Status:{' '}
+                  {tr('Accounts Linked:', 'الحسابات المرتبطة:')}{' '}
+                  <strong>{relatedModal.device.accounts_count}</strong> ·{' '}
+                  {tr('Referral Reward Claimed:', 'تم استلام مكافأة الإحالة:')}{' '}
                   <strong>
-                    {relatedModal.device.referral_restricted ? 'RESTRICTED' : 'ELIGIBLE'}
+                    {relatedModal.device.referral_reward_claimed ? tr('YES', 'نعم') : tr('NO', 'لا')}
+                  </strong>{' '}
+                  · {tr('Status:', 'الحالة:')}{' '}
+                  <strong>
+                    {relatedModal.device.referral_restricted
+                      ? tr('RESTRICTED', 'مقيد')
+                      : tr('ELIGIBLE', 'مؤهل')}
                   </strong>
                 </p>
               </div>
@@ -939,7 +1009,10 @@ export function AdminFraudProtectionPanel() {
             <div className="flex items-center justify-between gap-3 bg-[#FCFBF7] border border-[#E8DFC8] rounded-lg p-3">
               <span className="text-xs text-[#7A5B11]">
                 {relatedModal.device.restriction_reason ||
-                  'All accounts registered or accessed on this first-party browser device ID are listed below.'}
+                  tr(
+                    'All accounts registered or accessed on this first-party browser device ID are listed below.',
+                    'جميع الحسابات المسجلة أو المستخدمة من معرف الجهاز هذا معروضة أدناه.'
+                  )}
               </span>
               <button
                 type="button"
@@ -956,24 +1029,27 @@ export function AdminFraudProtectionPanel() {
                     : 'bg-red-600 text-white'
                 }`}
               >
-                {relatedModal.device.referral_restricted ? 'Unrestrict Device' : 'Restrict Device'}
+                {relatedModal.device.referral_restricted
+                  ? tr('Unrestrict Device', 'رفع تقييد الجهاز')
+                  : tr('Restrict Device', 'تقييد الجهاز')}
               </button>
             </div>
 
             <div>
               <h4 className="text-xs font-bold uppercase text-[#7A5B11] mb-2">
-                Linked FREE STORE Accounts ({relatedModal.accounts.length})
+                {tr('Linked FREE STORE Accounts', 'حسابات المتجر المجاني المرتبطة')} (
+                {relatedModal.accounts.length})
               </h4>
               <div className="border border-[#E8DFC8] rounded-lg overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-start text-xs">
                   <thead className="bg-[#FAF7F0] border-b border-[#E8DFC8] text-[#7A5B11] text-[11px] uppercase">
                     <tr>
-                      <th className="px-3 py-2 font-bold">User ID</th>
-                      <th className="px-3 py-2 font-bold">Username</th>
-                      <th className="px-3 py-2 font-bold">Contact</th>
-                      <th className="px-3 py-2 font-bold">Referrer</th>
-                      <th className="px-3 py-2 font-bold">Reward</th>
-                      <th className="px-3 py-2 font-bold">Source</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('User ID', 'معرف المستخدم')}</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('Username', 'اسم المستخدم')}</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('Contact', 'التواصل')}</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('Referrer', 'المُحيل')}</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('Reward', 'المكافأة')}</th>
+                      <th className="px-3 py-2 text-start font-bold">{tr('Source', 'المصدر')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFE7D4]">
@@ -1005,7 +1081,7 @@ export function AdminFraudProtectionPanel() {
             {relatedModal.attempts.length > 0 && (
               <div>
                 <h4 className="text-xs font-bold uppercase text-[#7A5B11] mb-2">
-                  Device Risk Events ({relatedModal.attempts.length})
+                  {tr('Device Risk Events', 'سجل مخاطر الجهاز')} ({relatedModal.attempts.length})
                 </h4>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
                   {relatedModal.attempts.map((ev) => (

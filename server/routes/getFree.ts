@@ -1,3 +1,4 @@
+import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import express from 'express';
 import {
@@ -5,20 +6,27 @@ import {
   deleteGetFreeVideoCode,
   findGetFreeVideoCodeByCode,
   findGetFreeVideoCodeById,
+  getFreeStoreDashboardCounters,
   getGetFreeSettings,
   listCloudStorageButtons,
   listGetFreeVideoCodes,
+  logFreeVideoDownloadAttempt,
+  toAdminGetFreeSettings,
   toggleGetFreeVideoCode,
   updateCloudStorageButtons,
   updateGetFreeSettings,
   updateGetFreeVideoCode,
+  type GetFreeSettingsRow,
 } from '../getFreeDb.ts';
+import { listPointsProducts } from '../getFreeRewardsDb.ts';
 import { getDb } from '../db.ts';
 import { requireAdmin } from '../middleware.ts';
 import {
   createRateLimiter,
   derivePurposeSecret,
+  signServerPayload,
   validateSafeUrl,
+  verifyServerPayload,
 } from '../security.ts';
 import { logAdminAudit } from '../securityDb.ts';
 
@@ -101,6 +109,44 @@ function validateCodeText(raw: unknown): string | null {
   return trimmed;
 }
 
+function getSampleProtectionFlags(settings: GetFreeSettingsRow) {
+  const sampleAccessRequired =
+    settings.sample_access_enabled === 1 && Boolean(settings.sample_access_password_hash);
+  return {
+    sampleAccessRequired,
+    screenProtection: {
+      watermark_enabled: settings.screen_watermark_enabled === 1,
+      capture_detection_enabled: settings.screen_capture_detection_enabled === 1,
+      protected_media_enabled: settings.screen_protected_media_enabled === 1,
+    },
+  };
+}
+
+function signSampleAccessToken(settings: GetFreeSettingsRow): string {
+  return signServerPayload(
+    {
+      purpose: 'get_free_sample',
+      entryDigest: sha256Hex((settings.access_code || '').trim()),
+      sampleDigest: sha256Hex(settings.sample_access_password_hash || ''),
+    },
+    TOKEN_TTL_MS
+  );
+}
+
+function verifySampleAccessToken(token: string, settings: GetFreeSettingsRow): boolean {
+  const parsed = verifyServerPayload(token, 'get_free_sample');
+  if (!parsed) return false;
+  if (typeof parsed.entryDigest !== 'string' || typeof parsed.sampleDigest !== 'string') {
+    return false;
+  }
+  const expectedEntryDigest = sha256Hex((settings.access_code || '').trim());
+  const expectedSampleDigest = sha256Hex(settings.sample_access_password_hash || '');
+  return (
+    timingSafeCompareCode(parsed.entryDigest, expectedEntryDigest) &&
+    timingSafeCompareCode(parsed.sampleDigest, expectedSampleDigest)
+  );
+}
+
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
   if (!Number.isInteger(num) || num <= 0) return null;
@@ -135,10 +181,17 @@ getFreePublicRouter.get('/public', (_req, res) => {
       ? validateSafeUrl(settings.entry_get_code_url, false) || ''
       : '';
   const getCodeEnabled = settings.entry_get_code_enabled === 1 && Boolean(safeGetCodeUrl);
+  const safeTelegramUrl = validateSafeUrl(settings.telegram_channel_url, true) || '';
+  const channelEnabled = settings.channel_enabled === 1 && Boolean(safeTelegramUrl);
+  const { sampleAccessRequired, screenProtection } = getSampleProtectionFlags(settings);
+
   res.json({
     ok: true,
     get_code_enabled: getCodeEnabled,
     get_code_url: getCodeEnabled ? safeGetCodeUrl : '',
+    channel_enabled: channelEnabled,
+    sample_access_required: sampleAccessRequired,
+    screen_protection: screenProtection,
   });
 });
 
@@ -168,8 +221,10 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
 
   const token = signGetFreeToken(expectedCode);
   const safeTelegramUrl = validateSafeUrl(settings.telegram_channel_url, true) || '';
+  const channelEnabled = settings.channel_enabled === 1 && Boolean(safeTelegramUrl);
   const safeStorageUrl = validateSafeUrl(settings.free_storage_url, true) || '';
   const safeSupportUrl = validateSafeUrl(settings.support_contact_url, true) || '';
+  const { sampleAccessRequired, screenProtection } = getSampleProtectionFlags(settings);
   const cloudButtons = listCloudStorageButtons(false).map((btn) => ({
     slot: btn.slot,
     label: btn.label,
@@ -180,12 +235,143 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
     ok: true,
     token,
     content: {
-      telegram_channel_url: safeTelegramUrl,
+      telegram_channel_url: channelEnabled ? safeTelegramUrl : '',
+      channel_enabled: channelEnabled ? 1 : 0,
       free_storage_url: safeStorageUrl,
       support_contact_url: safeSupportUrl,
       request_access_enabled: settings.request_access_enabled === 1 ? 1 : 0,
+      sample_access_required: sampleAccessRequired ? 1 : 0,
+      screen_protection: screenProtection,
       cloud_buttons: cloudButtons,
     },
+  });
+});
+
+/**
+ * Verifies the separate SAMPLE ACCESS password on the server (never exposes plaintext password).
+ */
+getFreePublicRouter.post('/verify-sample-access', verifyAccessLimiter, async (req, res) => {
+  const settings = getGetFreeSettings();
+  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
+  const tokenFromHeader =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  const entryToken = tokenFromBody || tokenFromHeader;
+
+  if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const { sampleAccessRequired } = getSampleProtectionFlags(settings);
+  if (!sampleAccessRequired) {
+    res.json({
+      ok: true,
+      sampleRequired: false,
+      sampleToken: '',
+    });
+    return;
+  }
+
+  const providedPassword = validateCodeText(req.body?.samplePassword);
+  if (!providedPassword) {
+    res.status(400).json({
+      ok: false,
+      error: 'Please enter the Sample Access password.',
+    });
+    return;
+  }
+
+  const matched = await bcrypt.compare(providedPassword, settings.sample_access_password_hash);
+  if (!matched) {
+    res.status(401).json({
+      ok: false,
+      error: 'Incorrect Sample Access password. Please check and try again.',
+    });
+    return;
+  }
+
+  const sampleToken = signSampleAccessToken(settings);
+  res.json({
+    ok: true,
+    sampleRequired: true,
+    sampleToken,
+    expiresInMs: TOKEN_TTL_MS,
+  });
+});
+
+/**
+ * Issues short-lived (5-minute) HMAC-signed URLs for product sample images after verifying
+ * FREE STORE entry access AND Sample Access password (when Sample Access protection is enabled).
+ */
+getFreePublicRouter.post('/sample-media-urls', (req, res) => {
+  const settings = getGetFreeSettings();
+  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
+  const tokenFromHeader =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  const entryToken = tokenFromBody || tokenFromHeader;
+
+  if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const { sampleAccessRequired } = getSampleProtectionFlags(settings);
+  if (sampleAccessRequired) {
+    const sampleFromBody =
+      typeof req.body?.sampleToken === 'string' ? req.body.sampleToken : '';
+    const sampleFromHeader =
+      typeof req.headers['x-sample-access-token'] === 'string'
+        ? req.headers['x-sample-access-token']
+        : '';
+    const sampleToken = sampleFromBody || sampleFromHeader;
+    if (!verifySampleAccessToken(sampleToken, settings)) {
+      res.status(403).json({
+        ok: false,
+        sampleLocked: true,
+        error: 'Sample Access password is required to view protected samples.',
+      });
+      return;
+    }
+  }
+
+  const mediaTtlMs = 5 * 60 * 1000;
+  const entryDigest = sha256Hex((settings.access_code || '').trim());
+  const sampleDigest = sampleAccessRequired
+    ? sha256Hex(settings.sample_access_password_hash || '')
+    : '';
+
+  const products = listPointsProducts(false);
+  const signedUrls: Record<string, string> = {};
+  for (const product of products) {
+    for (const slot of product.sample_slots) {
+      const mt = signServerPayload(
+        {
+          purpose: 'get_free_sample_media',
+          productId: product.id,
+          slot,
+          entryDigest,
+          sampleDigest,
+        },
+        mediaTtlMs
+      );
+      signedUrls[`${product.id}:${slot}`] = `/api/get-free/points-store/products/${product.id}/sample-image/${slot}?mt=${encodeURIComponent(mt)}`;
+    }
+  }
+
+  res.json({
+    ok: true,
+    ttlMs: mediaTtlMs,
+    signedUrls,
   });
 });
 
@@ -250,6 +436,11 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
 
   const row = findGetFreeVideoCodeByCode(videoCode);
   if (!row || row.is_active !== 1) {
+    logFreeVideoDownloadAttempt({
+      videoCode,
+      matchedCodeId: row?.id ?? null,
+      status: 'FAILED',
+    });
     res.status(404).json({
       ok: false,
       error: 'Invalid or inactive video code. Please check the code and try again.',
@@ -259,12 +450,23 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
 
   const safeDownloadUrl = validateSafeUrl(row.video_url, false);
   if (!safeDownloadUrl) {
+    logFreeVideoDownloadAttempt({
+      videoCode,
+      matchedCodeId: row.id,
+      status: 'FAILED',
+    });
     res.status(400).json({
       ok: false,
       error: 'This video link is currently unavailable.',
     });
     return;
   }
+
+  logFreeVideoDownloadAttempt({
+    videoCode: row.code,
+    matchedCodeId: row.id,
+    status: 'SUCCESS',
+  });
 
   res.json({
     ok: true,
@@ -281,10 +483,16 @@ getFreeAdminRouter.use(requireAdmin);
 
 getFreeAdminRouter.get('/settings', (_req, res) => {
   const settings = getGetFreeSettings();
-  res.json({ settings });
+  const counters = getFreeStoreDashboardCounters();
+  res.json({ settings: toAdminGetFreeSettings(settings), counters });
 });
 
-getFreeAdminRouter.put('/settings', (req, res) => {
+getFreeAdminRouter.get('/counters', (_req, res) => {
+  const counters = getFreeStoreDashboardCounters();
+  res.json({ ok: true, counters });
+});
+
+getFreeAdminRouter.put('/settings', async (req, res) => {
   const accessCode = validateCodeText(req.body?.access_code);
   if (!accessCode) {
     res.status(400).json({
@@ -324,19 +532,18 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     supportContactUrl = validatedSupport;
   }
 
-  let requestAccessEnabled: number | undefined;
-  if (req.body?.request_access_enabled !== undefined) {
-    const raw = req.body.request_access_enabled;
-    requestAccessEnabled =
-      raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
-  }
+  const parseBoolFlag = (raw: unknown): number =>
+    raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
 
-  let entryGetCodeEnabled: number | undefined;
-  if (req.body?.entry_get_code_enabled !== undefined) {
-    const raw = req.body.entry_get_code_enabled;
-    entryGetCodeEnabled =
-      raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
-  }
+  const requestAccessEnabled =
+    req.body?.request_access_enabled !== undefined
+      ? parseBoolFlag(req.body.request_access_enabled)
+      : undefined;
+
+  const entryGetCodeEnabled =
+    req.body?.entry_get_code_enabled !== undefined
+      ? parseBoolFlag(req.body.entry_get_code_enabled)
+      : undefined;
 
   let entryGetCodeUrl: string | undefined;
   if (req.body?.entry_get_code_url !== undefined) {
@@ -349,6 +556,31 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     }
     entryGetCodeUrl = validatedGetCode;
   }
+
+  const channelEnabled =
+    req.body?.channel_enabled !== undefined
+      ? parseBoolFlag(req.body.channel_enabled)
+      : undefined;
+
+  const sampleAccessEnabled =
+    req.body?.sample_access_enabled !== undefined
+      ? parseBoolFlag(req.body.sample_access_enabled)
+      : undefined;
+
+  const screenWatermarkEnabled =
+    req.body?.screen_watermark_enabled !== undefined
+      ? parseBoolFlag(req.body.screen_watermark_enabled)
+      : undefined;
+
+  const screenCaptureDetectionEnabled =
+    req.body?.screen_capture_detection_enabled !== undefined
+      ? parseBoolFlag(req.body.screen_capture_detection_enabled)
+      : undefined;
+
+  const screenProtectedMediaEnabled =
+    req.body?.screen_protected_media_enabled !== undefined
+      ? parseBoolFlag(req.body.screen_protected_media_enabled)
+      : undefined;
 
   const currentSettings = getGetFreeSettings();
   const finalGetCodeEnabled =
@@ -365,6 +597,33 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     return;
   }
 
+  let nextSamplePasswordHash: string | undefined;
+  if (typeof req.body?.sample_access_password === 'string' && req.body.sample_access_password.trim() !== '') {
+    const validatedSamplePw = validateCodeText(req.body.sample_access_password);
+    if (!validatedSamplePw) {
+      res.status(400).json({
+        error: 'Sample Access Password must be 1 to 64 valid characters.',
+      });
+      return;
+    }
+    nextSamplePasswordHash = await bcrypt.hash(validatedSamplePw, 10);
+  }
+
+  const finalSampleEnabled =
+    sampleAccessEnabled !== undefined
+      ? sampleAccessEnabled
+      : currentSettings.sample_access_enabled;
+  const finalHasSamplePassword = Boolean(
+    nextSamplePasswordHash ?? currentSettings.sample_access_password_hash
+  );
+
+  if (finalSampleEnabled === 1 && !finalHasSamplePassword) {
+    res.status(400).json({
+      error: 'Please enter a Sample Access Password before enabling Sample Access Protection.',
+    });
+    return;
+  }
+
   const updated = updateGetFreeSettings({
     access_code: accessCode,
     telegram_channel_url: telegramChannelUrl,
@@ -373,6 +632,12 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     request_access_enabled: requestAccessEnabled,
     entry_get_code_enabled: entryGetCodeEnabled,
     entry_get_code_url: entryGetCodeUrl,
+    channel_enabled: channelEnabled,
+    sample_access_enabled: sampleAccessEnabled,
+    sample_access_password_hash: nextSamplePasswordHash,
+    screen_watermark_enabled: screenWatermarkEnabled,
+    screen_capture_detection_enabled: screenCaptureDetectionEnabled,
+    screen_protected_media_enabled: screenProtectedMediaEnabled,
   });
 
   logAdminAudit(getDb(), {
@@ -381,11 +646,15 @@ getFreeAdminRouter.put('/settings', (req, res) => {
     action: 'GET_FREE_SETTINGS_UPDATED',
     targetType: 'get_free_settings',
     targetId: 1,
-    details: 'Updated GET FREE general settings, support contact, and entry GET ACCESS CODE configuration.',
+    details: 'Updated FREE STORE settings, Sample Access protection, Channel visibility, and Screen Protection toggles.',
     req,
   });
 
-  res.json({ ok: true, settings: updated });
+  res.json({
+    ok: true,
+    settings: toAdminGetFreeSettings(updated),
+    counters: getFreeStoreDashboardCounters(),
+  });
 });
 
 getFreeAdminRouter.get('/video-codes', (_req, res) => {

@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Award,
   CheckCircle2,
   Cloud,
   ExternalLink,
+  Lock,
+  Package,
   Pencil,
   Plus,
   Power,
+  RefreshCw,
   Search,
+  Shield,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import type { Language } from '../types';
 import {
   AdminGetFreeRewardsTabs,
   type RewardsAdminSubTab,
@@ -26,7 +33,39 @@ interface GetFreeSettings {
   request_access_enabled: number;
   entry_get_code_enabled?: number;
   entry_get_code_url?: string;
+  channel_enabled?: number;
+  sample_access_enabled?: number;
+  has_sample_password?: boolean;
+  screen_watermark_enabled?: number;
+  screen_capture_detection_enabled?: number;
+  screen_protected_media_enabled?: number;
   updated_at: string;
+}
+
+interface FreeStoreDashboardCounters {
+  users: {
+    totalUsers: number;
+    newRegistrations24h: number;
+    newRegistrations7d: number;
+    activeUsers: number;
+  };
+  pointsAndReferrals: {
+    totalPoints: number;
+    referralRegistrations: number;
+    approvedRewards: number;
+    pendingRewards: number;
+    rejectedRewards: number;
+  };
+  productsAndDownloads: {
+    totalProducts: number;
+    downloadRequests: number;
+    successfulDownloads: number;
+  };
+  security: {
+    suspiciousRegistrations: number;
+    duplicateDeviceWarnings: number;
+    pendingFraudReviews: number;
+  };
 }
 
 interface FreeStoreActivationCode {
@@ -69,27 +108,69 @@ const DEFAULT_CLOUD_BUTTONS: CloudStorageButtonAdmin[] = [1, 2, 3, 4, 5].map((sl
   is_enabled: 0,
 }));
 
-export function AdminGetFreePanel() {
+const EMPTY_COUNTERS: FreeStoreDashboardCounters = {
+  users: {
+    totalUsers: 0,
+    newRegistrations24h: 0,
+    newRegistrations7d: 0,
+    activeUsers: 0,
+  },
+  pointsAndReferrals: {
+    totalPoints: 0,
+    referralRegistrations: 0,
+    approvedRewards: 0,
+    pendingRewards: 0,
+    rejectedRewards: 0,
+  },
+  productsAndDownloads: {
+    totalProducts: 0,
+    downloadRequests: 0,
+    successfulDownloads: 0,
+  },
+  security: {
+    suspiciousRegistrations: 0,
+    duplicateDeviceWarnings: 0,
+    pendingFraudReviews: 0,
+  },
+};
+
+export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [subTab, setSubTab] = useState<
     'access_codes' | 'fs_activation_codes' | 'cloud_storage' | RewardsAdminSubTab
   >('access_codes');
   const [loading, setLoading] = useState(true);
+  const [refreshingCounters, setRefreshingCounters] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingCloudButtons, setSavingCloudButtons] = useState(false);
   const [addingCode, setAddingCode] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Counters
+  const [counters, setCounters] = useState<FreeStoreDashboardCounters>(EMPTY_COUNTERS);
+
   // Section A: General Settings
   const [accessCode, setAccessCode] = useState('00000');
   const [telegramChannelUrl, setTelegramChannelUrl] = useState('');
+  const [channelEnabled, setChannelEnabled] = useState(true);
   const [freeStorageUrl, setFreeStorageUrl] = useState('');
   const [supportContactUrl, setSupportContactUrl] = useState('');
   const [requestAccessEnabled, setRequestAccessEnabled] = useState(true);
   const [entryGetCodeEnabled, setEntryGetCodeEnabled] = useState(false);
   const [entryGetCodeUrl, setEntryGetCodeUrl] = useState('');
 
-  // Section A1: FREE STORE Registration Activation Codes (Admin-Created Only)
+  // Sample Access & Screen Protection settings
+  const [sampleAccessEnabled, setSampleAccessEnabled] = useState(false);
+  const [hasSamplePassword, setHasSamplePassword] = useState(false);
+  const [sampleAccessPassword, setSampleAccessPassword] = useState('');
+  const [screenWatermarkEnabled, setScreenWatermarkEnabled] = useState(true);
+  const [screenCaptureDetectionEnabled, setScreenCaptureDetectionEnabled] = useState(true);
+  const [screenProtectedMediaEnabled, setScreenProtectedMediaEnabled] = useState(true);
+
+  // Section A1: FREE STORE Registration Activation Codes
   const [activationCodes, setActivationCodes] = useState<FreeStoreActivationCode[]>([]);
   const [newActCode, setNewActCode] = useState('');
   const [newActSingleUse, setNewActSingleUse] = useState(true);
@@ -118,77 +199,134 @@ export function AdminGetFreePanel() {
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GetFreeVideoCode | null>(null);
 
-  function notify(type: 'ok' | 'err', text: string) {
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setBanner({ type, text });
     window.setTimeout(() => {
       setBanner((prev) => (prev?.text === text ? null : prev));
     }, 5500);
-  }
+  }, []);
+
+  const applySettingsPayload = useCallback(
+    (s: GetFreeSettings, nextCounters?: FreeStoreDashboardCounters) => {
+      setAccessCode(s.access_code || '00000');
+      setTelegramChannelUrl(s.telegram_channel_url || '');
+      setChannelEnabled(s.channel_enabled !== 0);
+      setFreeStorageUrl(s.free_storage_url || '');
+      setSupportContactUrl(s.support_contact_url || '');
+      setRequestAccessEnabled(s.request_access_enabled !== 0);
+      setEntryGetCodeEnabled(s.entry_get_code_enabled === 1);
+      setEntryGetCodeUrl(s.entry_get_code_url || '');
+      setSampleAccessEnabled(s.sample_access_enabled === 1);
+      setHasSamplePassword(Boolean(s.has_sample_password));
+      setScreenWatermarkEnabled(s.screen_watermark_enabled !== 0);
+      setScreenCaptureDetectionEnabled(s.screen_capture_detection_enabled !== 0);
+      setScreenProtectedMediaEnabled(s.screen_protected_media_enabled !== 0);
+      if (nextCounters) {
+        setCounters(nextCounters);
+      }
+    },
+    []
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [settingsRes, codesRes, cloudRes, actRes] = await Promise.all([
-        apiRequest<{ settings: GetFreeSettings }>('/api/admin/get-free/settings'),
+        apiRequest<{ settings: GetFreeSettings; counters?: FreeStoreDashboardCounters }>(
+          '/api/admin/get-free/settings'
+        ),
         apiRequest<{ codes: GetFreeVideoCode[] }>('/api/admin/get-free/video-codes'),
         apiRequest<{ buttons: CloudStorageButtonAdmin[] }>('/api/admin/get-free/cloud-buttons'),
         apiRequest<{ ok: boolean; codes: FreeStoreActivationCode[] }>(
           '/api/admin/get-free/rewards/activation-codes'
         ),
       ]);
-      setAccessCode(settingsRes.settings.access_code || '00000');
-      setTelegramChannelUrl(settingsRes.settings.telegram_channel_url || '');
-      setFreeStorageUrl(settingsRes.settings.free_storage_url || '');
-      setSupportContactUrl(settingsRes.settings.support_contact_url || '');
-      setRequestAccessEnabled(settingsRes.settings.request_access_enabled !== 0);
-      setEntryGetCodeEnabled(settingsRes.settings.entry_get_code_enabled === 1);
-      setEntryGetCodeUrl(settingsRes.settings.entry_get_code_url || '');
+      applySettingsPayload(settingsRes.settings, settingsRes.counters);
       setVideoCodes(codesRes.codes || []);
       setActivationCodes(actRes.codes || []);
       if (Array.isArray(cloudRes.buttons) && cloudRes.buttons.length === 5) {
         setCloudButtons(cloudRes.buttons);
       }
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load FREE STORE configuration.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to load FREE STORE configuration.', 'فشل تحميل إعدادات المتجر المجاني.')
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applySettingsPayload, notify, tr]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  async function handleRefreshCounters() {
+    setRefreshingCounters(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; counters: FreeStoreDashboardCounters }>(
+        '/api/admin/get-free/counters'
+      );
+      if (res.counters) {
+        setCounters(res.counters);
+      }
+    } catch (err) {
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to refresh counters.', 'فشل تحديث العدادات.')
+      );
+    } finally {
+      setRefreshingCounters(false);
+    }
+  }
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
     setSavingSettings(true);
     setBanner(null);
     try {
-      const res = await apiRequest<{ ok: boolean; settings: GetFreeSettings }>(
-        '/api/admin/get-free/settings',
-        {
-          method: 'PUT',
-          body: {
-            access_code: accessCode.trim(),
-            telegram_channel_url: telegramChannelUrl.trim(),
-            free_storage_url: freeStorageUrl.trim(),
-            support_contact_url: supportContactUrl.trim(),
-            request_access_enabled: requestAccessEnabled ? 1 : 0,
-            entry_get_code_enabled: entryGetCodeEnabled ? 1 : 0,
-            entry_get_code_url: entryGetCodeUrl.trim(),
-          },
-        }
+      const payload: Record<string, unknown> = {
+        access_code: accessCode.trim(),
+        telegram_channel_url: telegramChannelUrl.trim(),
+        channel_enabled: channelEnabled ? 1 : 0,
+        free_storage_url: freeStorageUrl.trim(),
+        support_contact_url: supportContactUrl.trim(),
+        request_access_enabled: requestAccessEnabled ? 1 : 0,
+        entry_get_code_enabled: entryGetCodeEnabled ? 1 : 0,
+        entry_get_code_url: entryGetCodeUrl.trim(),
+        sample_access_enabled: sampleAccessEnabled ? 1 : 0,
+        screen_watermark_enabled: screenWatermarkEnabled ? 1 : 0,
+        screen_capture_detection_enabled: screenCaptureDetectionEnabled ? 1 : 0,
+        screen_protected_media_enabled: screenProtectedMediaEnabled ? 1 : 0,
+      };
+      if (sampleAccessPassword.trim()) {
+        payload.sample_access_password = sampleAccessPassword.trim();
+      }
+      const res = await apiRequest<{
+        ok: boolean;
+        settings: GetFreeSettings;
+        counters?: FreeStoreDashboardCounters;
+      }>('/api/admin/get-free/settings', {
+        method: 'PUT',
+        body: payload,
+      });
+      applySettingsPayload(res.settings, res.counters);
+      setSampleAccessPassword('');
+      notify(
+        'ok',
+        tr('FREE STORE settings saved successfully.', 'تم حفظ إعدادات المتجر المجاني بنجاح.')
       );
-      setAccessCode(res.settings.access_code);
-      setTelegramChannelUrl(res.settings.telegram_channel_url);
-      setFreeStorageUrl(res.settings.free_storage_url);
-      setSupportContactUrl(res.settings.support_contact_url || '');
-      setRequestAccessEnabled(res.settings.request_access_enabled === 1);
-      setEntryGetCodeEnabled(res.settings.entry_get_code_enabled === 1);
-      setEntryGetCodeUrl(res.settings.entry_get_code_url || '');
-      notify('ok', 'FREE STORE settings saved successfully.');
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save FREE STORE settings.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to save FREE STORE settings.', 'فشل حفظ إعدادات المتجر المجاني.')
+      );
     } finally {
       setSavingSettings(false);
     }
@@ -216,9 +354,19 @@ export function AdminGetFreePanel() {
       setNewActCode('');
       setNewActExpiresAt('');
       setNewActNote('');
-      notify('ok', `FREE STORE activation code "${res.code.code}" created.`);
+      notify(
+        'ok',
+        isAr
+          ? `تم إنشاء رمز التفعيل "${res.code.code}".`
+          : `FREE STORE activation code "${res.code.code}" created.`
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to create activation code.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to create activation code.', 'فشل إنشاء رمز التفعيل.')
+      );
     } finally {
       setAddingActCode(false);
     }
@@ -237,12 +385,21 @@ export function AdminGetFreePanel() {
       );
       notify(
         'ok',
-        `Activation code "${res.code.code}" is now ${
-          res.code.is_active === 1 ? 'Enabled' : 'Disabled'
-        }.`
+        isAr
+          ? `حالة رمز التفعيل "${res.code.code}" الآن: ${
+              res.code.is_active === 1 ? 'مفعّل' : 'معطّل'
+            }.`
+          : `Activation code "${res.code.code}" is now ${
+              res.code.is_active === 1 ? 'Enabled' : 'Disabled'
+            }.`
       );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update activation code.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to update activation code.', 'فشل تحديث رمز التفعيل.')
+      );
     } finally {
       setBusyActId(null);
     }
@@ -256,9 +413,19 @@ export function AdminGetFreePanel() {
         method: 'DELETE',
       });
       setActivationCodes((prev) => prev.filter((row) => row.id !== item.id));
-      notify('ok', `Activation code "${item.code}" deleted.`);
+      notify(
+        'ok',
+        isAr
+          ? `تم حذف رمز التفعيل "${item.code}".`
+          : `Activation code "${item.code}" deleted.`
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to delete activation code.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to delete activation code.', 'فشل حذف رمز التفعيل.')
+      );
     } finally {
       setBusyActId(null);
     }
@@ -286,9 +453,20 @@ export function AdminGetFreePanel() {
       if (Array.isArray(res.buttons)) {
         setCloudButtons(res.buttons);
       }
-      notify('ok', 'Cloud Storage Settings (5 buttons) saved successfully.');
+      notify(
+        'ok',
+        tr(
+          'Cloud Storage Settings (5 buttons) saved successfully.',
+          'تم حفظ إعدادات التخزين السحابي (5 أزرار) بنجاح.'
+        )
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save Cloud Storage settings.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to save Cloud Storage settings.', 'فشل حفظ إعدادات التخزين السحابي.')
+      );
     } finally {
       setSavingCloudButtons(false);
     }
@@ -313,9 +491,17 @@ export function AdminGetFreePanel() {
       setVideoCodes((prev) => [res.videoCode, ...prev]);
       setNewCode('');
       setNewVideoUrl('');
-      notify('ok', `Video code "${res.videoCode.code}" added.`);
+      notify(
+        'ok',
+        isAr
+          ? `تمت إضافة رمز الفيديو "${res.videoCode.code}".`
+          : `Video code "${res.videoCode.code}" added.`
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to add video code.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to add video code.', 'فشل إضافة رمز الفيديو.')
+      );
     } finally {
       setAddingCode(false);
     }
@@ -342,9 +528,19 @@ export function AdminGetFreePanel() {
         prev.map((item) => (item.id === res.videoCode.id ? res.videoCode : item))
       );
       setEditModal(null);
-      notify('ok', `Video code "${res.videoCode.code}" updated.`);
+      notify(
+        'ok',
+        isAr
+          ? `تم تحديث رمز الفيديو "${res.videoCode.code}".`
+          : `Video code "${res.videoCode.code}" updated.`
+      );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update video code.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to update video code.', 'فشل تحديث رمز الفيديو.')
+      );
     } finally {
       setSavingEdit(false);
     }
@@ -363,12 +559,19 @@ export function AdminGetFreePanel() {
       );
       notify(
         'ok',
-        `Video code "${res.videoCode.code}" is now ${
-          res.videoCode.is_active === 1 ? 'Active' : 'Inactive'
-        }.`
+        isAr
+          ? `حالة رمز الفيديو "${res.videoCode.code}" الآن: ${
+              res.videoCode.is_active === 1 ? 'نشط' : 'غير نشط'
+            }.`
+          : `Video code "${res.videoCode.code}" is now ${
+              res.videoCode.is_active === 1 ? 'Active' : 'Inactive'
+            }.`
       );
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to toggle status.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to toggle status.', 'فشل تغيير الحالة.')
+      );
     } finally {
       setBusyId(null);
     }
@@ -383,10 +586,20 @@ export function AdminGetFreePanel() {
         method: 'DELETE',
       });
       setVideoCodes((prev) => prev.filter((row) => row.id !== deleteTarget.id));
-      notify('ok', `Video code "${deleteTarget.code}" deleted.`);
+      notify(
+        'ok',
+        isAr
+          ? `تم حذف رمز الفيديو "${deleteTarget.code}".`
+          : `Video code "${deleteTarget.code}" deleted.`
+      );
       setDeleteTarget(null);
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to delete video code.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to delete video code.', 'فشل حذف رمز الفيديو.')
+      );
     } finally {
       setBusyId(null);
     }
@@ -403,23 +616,174 @@ export function AdminGetFreePanel() {
   if (loading) {
     return (
       <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 text-center text-sm text-[#9A7B2C]">
-        Loading GET FREE MANAGEMENT...
+        {tr('Loading FREE STORE management...', 'جارٍ تحميل إدارة المتجر المجاني...')}
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <div className="flex items-center gap-2.5">
-          <Sparkles className="w-6 h-6 text-[#C69316]" />
-          <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-            FREE STORE SETTINGS &amp; MANAGEMENT
-          </h1>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="w-6 h-6 text-[#C69316]" />
+            <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
+              {tr('FREE STORE SETTINGS & MANAGEMENT', 'إدارة وإعدادات المتجر المجاني')}
+            </h1>
+          </div>
+          <p className="mt-1 text-xs text-[#9A7B2C]">
+            {tr(
+              'Manage FREE STORE counters, entry password, Sample Access protection, screen protection, Cloud Storage buttons, Video codes, and Points & Rewards.',
+              'إدارة إحصائيات المتجر المجاني، كلمة مرور الدخول، حماية دخول العينات، حماية الشاشة، أزرار التخزين السحابي، أكواد الفيديو، والنقاط والمكافآت.'
+            )}
+          </p>
         </div>
-        <p className="mt-1 text-xs text-[#9A7B2C]">
-          Manage the FREE STORE shared entry code, 5 configurable Cloud Storage buttons, Video Download codes, and Points &amp; Rewards.
-        </p>
+        <button
+          type="button"
+          disabled={refreshingCounters}
+          onClick={() => void handleRefreshCounters()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-semibold cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshingCounters ? 'animate-spin' : ''}`} />
+          <span>{tr('Refresh Counters', 'تحديث العدادات')}</span>
+        </button>
+      </div>
+
+      {/* Organized FREE STORE Counters (4 Sections: Users, Points/Referrals, Products/Downloads, Security) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        {/* A. USERS */}
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2">
+            <Users className="w-4 h-4 text-[#C69316]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#7A5B11]">
+              {tr('Users', 'المستخدمون')}
+            </h2>
+          </div>
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Total Users', 'إجمالي المستخدمين')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#5F4509]">
+                {counters.users.totalUsers}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Active Users', 'المستخدمون النشطون')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-emerald-700">
+                {counters.users.activeUsers}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('New (24h)', 'جديد (24 ساعة)')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
+                {counters.users.newRegistrations24h}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('New (7d)', 'جديد (7 أيام)')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#7A5B11]">
+                {counters.users.newRegistrations7d}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* B. POINTS AND REFERRALS */}
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2">
+            <Award className="w-4 h-4 text-[#C69316]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#7A5B11]">
+              {tr('Points & Referrals', 'النقاط والإحالات')}
+            </h2>
+          </div>
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Total Points', 'إجمالي النقاط')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
+                {counters.pointsAndReferrals.totalPoints}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Referrals', 'تسجيلات الإحالة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#5F4509]">
+                {counters.pointsAndReferrals.referralRegistrations}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Approved / Pending', 'مقبولة / معلقة')}</dt>
+              <dd className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
+                <span className="text-emerald-700">{counters.pointsAndReferrals.approvedRewards}</span>
+                {' / '}
+                <span className="text-amber-700">{counters.pointsAndReferrals.pendingRewards}</span>
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Rejected Rewards', 'مكافآت مرفوضة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-red-700">
+                {counters.pointsAndReferrals.rejectedRewards}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* C. PRODUCTS AND DOWNLOADS */}
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2">
+            <Package className="w-4 h-4 text-[#C69316]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#7A5B11]">
+              {tr('Products & Downloads', 'المنتجات والتنزيلات')}
+            </h2>
+          </div>
+          <dl className="grid grid-cols-1 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Total Products', 'إجمالي المنتجات')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#5F4509]">
+                {counters.productsAndDownloads.totalProducts}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Download Requests', 'طلبات التنزيل')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
+                {counters.productsAndDownloads.downloadRequests}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Successful Downloads', 'التنزيلات الناجحة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-emerald-700">
+                {counters.productsAndDownloads.successfulDownloads}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* D. SECURITY */}
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2">
+            <Shield className="w-4 h-4 text-[#C69316]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#7A5B11]">
+              {tr('Security', 'الأمان')}
+            </h2>
+          </div>
+          <dl className="grid grid-cols-1 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Suspicious Registrations', 'تسجيلات مشبوهة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-red-700">
+                {counters.security.suspiciousRegistrations}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Duplicate-Device Warnings', 'تحذيرات تكرار الجهاز')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-amber-700">
+                {counters.security.duplicateDeviceWarnings}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Pending Fraud Reviews', 'مراجعات الاحتيال المعلقة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
+                {counters.security.pendingFraudReviews}
+              </dd>
+            </div>
+          </dl>
+        </div>
       </div>
 
       {banner && (
@@ -445,13 +809,34 @@ export function AdminGetFreePanel() {
       <div className="flex flex-wrap gap-2 border-b border-[#E8DFC8] pb-3">
         {(
           [
-            { id: 'access_codes', label: 'FREE STORE SETTINGS & Video Codes' },
-            { id: 'fs_activation_codes', label: 'FREE STORE ACTIVATION CODES' },
-            { id: 'cloud_storage', label: 'CLOUD STORAGE SETTINGS' },
-            { id: 'store', label: 'Points Store Management' },
-            { id: 'ads', label: 'Advertisement Management' },
-            { id: 'users', label: 'FREE STORE USERS' },
-            { id: 'referrals', label: 'Referral Management' },
+            {
+              id: 'access_codes',
+              label: tr('FREE STORE SETTINGS & Video Codes', 'إعدادات المتجر وأكواد الفيديو'),
+            },
+            {
+              id: 'fs_activation_codes',
+              label: tr('FREE STORE ACTIVATION CODES', 'أكواد التفعيل'),
+            },
+            {
+              id: 'cloud_storage',
+              label: tr('CLOUD STORAGE SETTINGS', 'إعدادات التخزين السحابي'),
+            },
+            {
+              id: 'store',
+              label: tr('Points Store Management', 'إدارة متجر النقاط'),
+            },
+            {
+              id: 'ads',
+              label: tr('Advertisement Management', 'إدارة إعلانات الفيديو'),
+            },
+            {
+              id: 'users',
+              label: tr('FREE STORE USERS', 'مستخدمو المتجر المجاني'),
+            },
+            {
+              id: 'referrals',
+              label: tr('Referral Management', 'إدارة الإحالات'),
+            },
           ] as const
         ).map((tab) => (
           <button
@@ -475,10 +860,16 @@ export function AdminGetFreePanel() {
             <Cloud className="w-5 h-5 text-[#C69316] shrink-0 mt-0.5" />
             <div>
               <h2 className="text-base font-bold text-[#7A5B11]">
-                CLOUD STORAGE SETTINGS (5 Configurable Buttons)
+                {tr(
+                  'CLOUD STORAGE SETTINGS (5 Configurable Buttons)',
+                  'إعدادات التخزين السحابي (5 أزرار قابلة للتخصيص)'
+                )}
               </h2>
               <p className="text-xs text-[#9A7B2C] mt-0.5">
-                Configure up to 5 buttons displayed on the separate FREE STORE Cloud Storage page. Only enabled buttons with valid URLs appear to visitors.
+                {tr(
+                  'Configure up to 5 buttons displayed on the separate FREE STORE Cloud Storage page. Only enabled buttons with valid URLs appear to visitors.',
+                  'إعداد حتى 5 أزرار تظهر داخل صفحة التخزين السحابي في المتجر المجاني. تظهر الأزرار المفعّلة التي تحتوي على روابط صحيحة فقط.'
+                )}
               </p>
             </div>
           </div>
@@ -493,7 +884,7 @@ export function AdminGetFreePanel() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
-                      Button {btn.slot}
+                      {isAr ? `زر رقم ${btn.slot}` : `Button ${btn.slot}`}
                     </span>
                     <button
                       type="button"
@@ -519,7 +910,7 @@ export function AdminGetFreePanel() {
                           enabled ? 'bg-emerald-600' : 'bg-[#C7B484]'
                         }`}
                       />
-                      <span>{enabled ? 'Enabled' : 'Disabled'}</span>
+                      <span>{enabled ? tr('Enabled', 'مفعّل') : tr('Disabled', 'معطّل')}</span>
                     </button>
                   </div>
 
@@ -529,7 +920,7 @@ export function AdminGetFreePanel() {
                         htmlFor={`cloud-btn-label-${btn.slot}`}
                         className="block text-xs font-semibold text-[#7A5B11] mb-1"
                       >
-                        Button {btn.slot} Name
+                        {isAr ? `اسم الزر ${btn.slot}` : `Button ${btn.slot} Name`}
                       </label>
                       <input
                         id={`cloud-btn-label-${btn.slot}`}
@@ -554,7 +945,7 @@ export function AdminGetFreePanel() {
                         htmlFor={`cloud-btn-url-${btn.slot}`}
                         className="block text-xs font-semibold text-[#7A5B11] mb-1"
                       >
-                        Destination URL (http:// or https://)
+                        {tr('Destination URL (http:// or https://)', 'الرابط الوجهة (http:// أو https://)')}
                       </label>
                       <input
                         id={`cloud-btn-url-${btn.slot}`}
@@ -584,7 +975,9 @@ export function AdminGetFreePanel() {
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>
-                {savingCloudButtons ? 'SAVING...' : 'SAVE CLOUD STORAGE SETTINGS'}
+                {savingCloudButtons
+                  ? tr('SAVING...', 'جارٍ الحفظ...')
+                  : tr('SAVE CLOUD STORAGE SETTINGS', 'حفظ إعدادات التخزين السحابي')}
               </span>
             </button>
           </form>
@@ -596,14 +989,18 @@ export function AdminGetFreePanel() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
             <div>
               <h2 className="text-base font-bold text-[#7A5B11]">
-                FREE STORE ACCOUNT ACTIVATION CODES
+                {tr('FREE STORE ACCOUNT ACTIVATION CODES', 'أكواد تفعيل حسابات المتجر المجاني')}
               </h2>
               <p className="text-xs text-[#9A7B2C] mt-0.5">
-                Legacy / optional activation codes archive (no longer required for FREE STORE account registration; strictly separate from VIP codes, entry passwords, and video download codes).
+                {tr(
+                  'Legacy / optional activation codes archive (no longer required for FREE STORE account registration; strictly separate from VIP codes, entry passwords, and video download codes).',
+                  'أرشيف أكواد التفعيل الاختيارية القديمة (لم تعد مطلوبة للتسجيل في المتجر المجاني؛ منفصلة تماماً عن أكواد VIP وكلمات مرور الدخول وأكواد الفيديو).'
+                )}
               </p>
             </div>
             <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">
-              Total Codes: <span className="font-mono-tabular font-bold">{activationCodes.length}</span>
+              {tr('Total Codes:', 'إجمالي الأكواد:')}{' '}
+              <span className="font-mono-tabular font-bold">{activationCodes.length}</span>
             </div>
           </div>
 
@@ -616,7 +1013,7 @@ export function AdminGetFreePanel() {
                 htmlFor="fs-new-activation-code"
                 className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
               >
-                Activation Code (Manual Entry)
+                {tr('Activation Code (Manual Entry)', 'رمز التفعيل (إدخال يدوي)')}
               </label>
               <input
                 id="fs-new-activation-code"
@@ -637,15 +1034,15 @@ export function AdminGetFreePanel() {
 
             <div className="md:col-span-2">
               <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                Usage Mode
+                {tr('Usage Mode', 'نظام الاستخدام')}
               </label>
               <select
                 value={newActSingleUse ? 'single' : 'multi'}
                 onChange={(e) => setNewActSingleUse(e.target.value === 'single')}
                 className="w-full px-3 py-2.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
               >
-                <option value="single">Single-Use (1 account)</option>
-                <option value="multi">Multi-Use (reusable)</option>
+                <option value="single">{tr('Single-Use (1 account)', 'استخدام واحد (حساب 1)')}</option>
+                <option value="multi">{tr('Multi-Use (reusable)', 'متعدد الاستخدام')}</option>
               </select>
             </div>
 
@@ -654,7 +1051,7 @@ export function AdminGetFreePanel() {
                 htmlFor="fs-new-activation-expiry"
                 className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
               >
-                Expires At (Optional)
+                {tr('Expires At (Optional)', 'تاريخ الانتهاء (اختياري)')}
               </label>
               <input
                 id="fs-new-activation-expiry"
@@ -670,7 +1067,7 @@ export function AdminGetFreePanel() {
                 htmlFor="fs-new-activation-note"
                 className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
               >
-                Note (Optional)
+                {tr('Note (Optional)', 'ملاحظة (اختياري)')}
               </label>
               <input
                 id="fs-new-activation-note"
@@ -678,7 +1075,7 @@ export function AdminGetFreePanel() {
                 maxLength={200}
                 value={newActNote}
                 onChange={(e) => setNewActNote(e.target.value)}
-                placeholder="e.g. Telegram channel batch"
+                placeholder={tr('e.g. Telegram channel batch', 'مثال: دفعة قناة تيليجرام')}
                 className="w-full px-3 py-2.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
               />
             </div>
@@ -690,29 +1087,32 @@ export function AdminGetFreePanel() {
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold tracking-wide uppercase cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
-                <span>{addingActCode ? 'CREATING...' : 'CREATE'}</span>
+                <span>{addingActCode ? tr('CREATING...', 'جارٍ الإنشاء...') : tr('CREATE', 'إنشاء')}</span>
               </button>
             </div>
           </form>
 
           <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <table className="w-full text-start border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                  <th className="py-3 px-4 font-bold">Activation Code</th>
-                  <th className="py-3 px-4 font-bold">Type</th>
-                  <th className="py-3 px-4 font-bold">Status</th>
-                  <th className="py-3 px-4 font-bold">Used By / Count</th>
-                  <th className="py-3 px-4 font-bold">Expires</th>
-                  <th className="py-3 px-4 font-bold">Note</th>
-                  <th className="py-3 px-4 font-bold text-right">Actions</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Activation Code', 'رمز التفعيل')}</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Type', 'النوع')}</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Status', 'الحالة')}</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Used By / Count', 'المستخدم / العدد')}</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Expires', 'الانتهاء')}</th>
+                  <th className="py-3 px-4 text-start font-bold">{tr('Note', 'ملاحظة')}</th>
+                  <th className="py-3 px-4 text-end font-bold">{tr('Actions', 'الإجراءات')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
                 {activationCodes.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-8 px-4 text-center text-[#9A7B2C] text-xs">
-                      No FREE STORE activation codes created yet. Create your first code above.
+                      {tr(
+                        'No FREE STORE activation codes created yet. Create your first code above.',
+                        'لم يتم إنشاء أي رموز تفعيل للمتجر المجاني بعد.'
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -725,12 +1125,12 @@ export function AdminGetFreePanel() {
                     const rowBusy = busyActId === item.id;
                     const statusBadge =
                       item.is_active !== 1
-                        ? { text: 'Disabled', cls: 'bg-neutral-100 text-neutral-600 border-neutral-200' }
+                        ? { text: tr('Disabled', 'معطّل'), cls: 'bg-neutral-100 text-neutral-600 border-neutral-200' }
                         : isConsumed
-                        ? { text: 'Used', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                        ? { text: tr('Used', 'مستخدم'), cls: 'bg-amber-100 text-amber-800 border-amber-200' }
                         : isExpired
-                        ? { text: 'Expired', cls: 'bg-red-100 text-red-700 border-red-200' }
-                        : { text: 'Active', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+                        ? { text: tr('Expired', 'منتهي'), cls: 'bg-red-100 text-red-700 border-red-200' }
+                        : { text: tr('Active', 'نشط'), cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
 
                     return (
                       <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
@@ -738,7 +1138,9 @@ export function AdminGetFreePanel() {
                           {item.code}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap text-xs">
-                          {item.single_use === 1 ? 'Single-Use' : 'Multi-Use'}
+                          {item.single_use === 1
+                            ? tr('Single-Use', 'استخدام واحد')
+                            : tr('Multi-Use', 'متعدد الاستخدام')}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span
@@ -750,15 +1152,17 @@ export function AdminGetFreePanel() {
                         <td className="py-3 px-4 text-xs font-mono-tabular text-[#8C6D1F]">
                           {item.used_by_user_code
                             ? `${item.used_by_user_code} (${item.used_by_username || '-'})`
-                            : `${item.used_count} uses`}
+                            : `${item.used_count} ${tr('uses', 'مرات')}`}
                         </td>
                         <td className="py-3 px-4 text-xs text-[#8C6D1F] whitespace-nowrap">
-                          {item.expires_at ? new Date(item.expires_at).toLocaleDateString() : 'Never'}
+                          {item.expires_at
+                            ? new Date(item.expires_at).toLocaleDateString()
+                            : tr('Never', 'دائم')}
                         </td>
                         <td className="py-3 px-4 text-xs text-[#8C6D1F] max-w-xs truncate">
                           {item.note || '—'}
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-right">
+                        <td className="py-3 px-4 whitespace-nowrap text-end">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -771,7 +1175,7 @@ export function AdminGetFreePanel() {
                               }`}
                             >
                               <Power className="w-3.5 h-3.5" />
-                              <span>{item.is_active === 1 ? 'Disable' : 'Enable'}</span>
+                              <span>{item.is_active === 1 ? tr('Disable', 'تعطيل') : tr('Enable', 'تفعيل')}</span>
                             </button>
                             <button
                               type="button"
@@ -780,7 +1184,7 @@ export function AdminGetFreePanel() {
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>DELETE</span>
+                              <span>{tr('DELETE', 'حذف')}</span>
                             </button>
                           </div>
                         </td>
@@ -797,340 +1201,492 @@ export function AdminGetFreePanel() {
       {subTab !== 'access_codes' &&
         subTab !== 'fs_activation_codes' &&
         subTab !== 'cloud_storage' && (
-          <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} />
+          <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} lang={lang} />
         )}
 
       {subTab === 'access_codes' && (
         <>
           {/* A. FREE STORE SETTINGS */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5 max-w-3xl">
-        <div className="border-b border-[#EFE7D4] pb-3">
-          <h2 className="text-base font-bold text-[#7A5B11]">FREE STORE SETTINGS</h2>
-          <p className="text-xs text-[#9A7B2C] mt-0.5">
-            Set the private shared entry code required to unlock the FREE STORE button (never revealed publicly on the homepage).
-          </p>
-        </div>
-
-        <form onSubmit={handleSaveSettings} className="space-y-4">
-          <div>
-            <label
-              htmlFor="gf-general-access-code"
-              className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-            >
-              General Access Code (default: 00000)
-            </label>
-            <input
-              id="gf-general-access-code"
-              type="text"
-              required
-              maxLength={64}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              value={accessCode}
-              onChange={(e) => setAccessCode(e.target.value)}
-              placeholder="00000"
-              className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="gf-telegram-url"
-              className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-            >
-              Telegram Channel URL
-            </label>
-            <input
-              id="gf-telegram-url"
-              type="url"
-              value={telegramChannelUrl}
-              onChange={(e) => setTelegramChannelUrl(e.target.value)}
-              placeholder="https://t.me/your_channel"
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="gf-storage-url"
-              className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-            >
-              Free Storage Cloud URL
-            </label>
-            <input
-              id="gf-storage-url"
-              type="url"
-              value={freeStorageUrl}
-              onChange={(e) => setFreeStorageUrl(e.target.value)}
-              placeholder="https://mega.nz/folder/... or https://drive.google.com/..."
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
-
-          <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="gf-support-contact-url"
-                className="block text-xs font-bold text-[#7A5B11]"
-              >
-                GET FREE SUPPORT CONTACT LINK
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={requestAccessEnabled}
-                  onChange={(e) => setRequestAccessEnabled(e.target.checked)}
-                  className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
-                />
-                <span>Enable REQUEST ACCESS CODE button</span>
-              </label>
+            <div className="border-b border-[#EFE7D4] pb-3">
+              <h2 className="text-base font-bold text-[#7A5B11]">
+                {tr('FREE STORE SETTINGS', 'إعدادات المتجر المجاني')}
+              </h2>
+              <p className="text-xs text-[#9A7B2C] mt-0.5">
+                {tr(
+                  'Configure entry password, Channel visibility, Sample Access password, Screen Protection, support contact link, and external GET ACCESS CODE button.',
+                  'ضبط كلمة مرور الدخول، إظهار بطاقة القناة، كلمة مرور دخول العينات، حماية الشاشة، رابط الدعم، وزر الحصول على الرمز.'
+                )}
+              </p>
             </div>
-            <input
-              id="gf-support-contact-url"
-              type="url"
-              value={supportContactUrl}
-              onChange={(e) => setSupportContactUrl(e.target.value)}
-              placeholder="https://t.me/your_support or https://wa.me/15551234567"
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-            <p className="text-[11px] text-[#9A7B2C]">
-              When enabled with a valid link, signed-in GET FREE users see a REQUEST ACCESS CODE button beside their User ID that opens this contact link with their User ID prefilled.
-            </p>
-          </div>
 
-          <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="gf-entry-get-code-url"
-                className="block text-xs font-bold text-[#7A5B11]"
-              >
-                ENTRY MODAL &ldquo;GET ACCESS CODE&rdquo; BUTTON
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+            <form onSubmit={handleSaveSettings} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="gf-general-access-code"
+                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                >
+                  {tr('FREE STORE Entry Password (default: 00000)', 'كلمة مرور دخول المتجر المجاني (الافتراضي: 00000)')}
+                </label>
                 <input
-                  type="checkbox"
-                  checked={entryGetCodeEnabled}
-                  onChange={(e) => setEntryGetCodeEnabled(e.target.checked)}
-                  className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                  id="gf-general-access-code"
+                  type="text"
+                  required
+                  maxLength={64}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={accessCode}
+                  onChange={(e) => setAccessCode(e.target.value)}
+                  placeholder="00000"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />
-                <span>Show GET ACCESS CODE button in FREE STORE entry modal</span>
-              </label>
+              </div>
+
+              {/* Channel Card Toggle & URL */}
+              <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="gf-telegram-url"
+                    className="block text-xs font-bold text-[#7A5B11]"
+                  >
+                    {tr('Channel Card (القناة)', 'بطاقة القناة (تيليجرام)')}
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={channelEnabled}
+                      onChange={(e) => setChannelEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>{tr('Enable Channel card in FREE STORE', 'إظهار بطاقة القناة في المتجر المجاني')}</span>
+                  </label>
+                </div>
+                <input
+                  id="gf-telegram-url"
+                  type="url"
+                  value={telegramChannelUrl}
+                  onChange={(e) => setTelegramChannelUrl(e.target.value)}
+                  placeholder="https://t.me/your_channel"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gf-storage-url"
+                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                >
+                  {tr('Free Storage Fallback URL', 'رابط التخزين السحابي الاحتياطي')}
+                </label>
+                <input
+                  id="gf-storage-url"
+                  type="url"
+                  value={freeStorageUrl}
+                  onChange={(e) => setFreeStorageUrl(e.target.value)}
+                  placeholder="https://mega.nz/folder/... or https://drive.google.com/..."
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
+
+              {/* Separate SAMPLE ACCESS PASSWORD */}
+              <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-[#C69316]" />
+                    <label
+                      htmlFor="gf-sample-access-password"
+                      className="text-xs font-bold text-[#7A5B11]"
+                    >
+                      {tr('SAMPLE ACCESS PASSWORD', 'كلمة مرور دخول العينات')}
+                    </label>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        hasSamplePassword
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {hasSamplePassword ? tr('Configured', 'مضبوطة') : tr('Not Set', 'غير مضبوطة')}
+                    </span>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sampleAccessEnabled}
+                      onChange={(e) => setSampleAccessEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>{tr('Require password for SAMPLE ACCESS', 'تفعيل قفل العينات بكلمة مرور')}</span>
+                  </label>
+                </div>
+                <input
+                  id="gf-sample-access-password"
+                  type="password"
+                  autoComplete="new-password"
+                  maxLength={64}
+                  value={sampleAccessPassword}
+                  onChange={(e) => setSampleAccessPassword(e.target.value)}
+                  placeholder={
+                    hasSamplePassword
+                      ? tr(
+                          'Leave blank to keep existing Sample Access password',
+                          'اتركه فارغاً للإبقاء على كلمة المرور الحالية'
+                        )
+                      : tr(
+                          'Enter a new Sample Access password (hashed securely)',
+                          'أدخل كلمة مرور جديدة للعينات (تُحفظ مشفرة)'
+                        )
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <p className="text-[11px] text-[#9A7B2C]">
+                  {tr(
+                    'Stored securely as a bcrypt hash and never exposed publicly. Separate from the FREE STORE entry password and VIP sample passwords.',
+                    'تُحفظ مشفرة ولا تُعرض للزوار أبداً. منفصلة عن كلمة مرور دخول المتجر المجاني وعن كلمات مرور عينات VIP.'
+                  )}
+                </p>
+              </div>
+
+              {/* SCREEN PROTECTION TOGGLES (FREE STORE ONLY) */}
+              <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-[#C69316]" />
+                  <h3 className="text-xs font-bold text-[#7A5B11]">
+                    {tr('SCREEN PROTECTION (FREE STORE ONLY)', 'حماية الشاشة (للمتجر المجاني فقط)')}
+                  </h3>
+                </div>
+                <div className="space-y-2 text-xs font-semibold text-[#7A5B11]">
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={screenWatermarkEnabled}
+                      onChange={(e) => setScreenWatermarkEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>
+                      {tr(
+                        'Enable moving watermark (FREE STORE User ID / Guest label)',
+                        'تفعيل العلامة المائية المتحركة (معرف المستخدم / زائر)'
+                      )}
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={screenCaptureDetectionEnabled}
+                      onChange={(e) => setScreenCaptureDetectionEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>
+                      {tr(
+                        'Enable capture detection shield (tab switch, blur, PrintScreen / shortcuts)',
+                        'تفعيل غطاء الحماية عند كشف الالتقاط أو فقدان التركيز'
+                      )}
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={screenProtectedMediaEnabled}
+                      onChange={(e) => setScreenProtectedMediaEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>
+                      {tr(
+                        'Enable short-lived signed media URLs & no-store headers',
+                        'تفعيل روابط الصور الموقعة قصيرة العمر ومنع التخزين المؤقت'
+                      )}
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="gf-support-contact-url"
+                    className="block text-xs font-bold text-[#7A5B11]"
+                  >
+                    {tr('FREE STORE SUPPORT CONTACT LINK', 'رابط دعم المتجر المجاني')}
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={requestAccessEnabled}
+                      onChange={(e) => setRequestAccessEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>{tr('Enable REQUEST ACCESS CODE button', 'تفعيل زر طلب رمز الوصول')}</span>
+                  </label>
+                </div>
+                <input
+                  id="gf-support-contact-url"
+                  type="url"
+                  value={supportContactUrl}
+                  onChange={(e) => setSupportContactUrl(e.target.value)}
+                  placeholder="https://t.me/your_support or https://wa.me/15551234567"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <p className="text-[11px] text-[#9A7B2C]">
+                  {tr(
+                    'When enabled with a valid link, signed-in FREE STORE users see a contact support button beside their User ID.',
+                    'عند تفعيله مع رابط صحيح، يظهر للمستخدمين المسجلين زر طلب الدعم مع معرف المستخدم.'
+                  )}
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="gf-entry-get-code-url"
+                    className="block text-xs font-bold text-[#7A5B11]"
+                  >
+                    {tr('ENTRY MODAL "GET ACCESS CODE" BUTTON', 'زر "الحصول على رمز الدخول" في نافذة الدخول')}
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={entryGetCodeEnabled}
+                      onChange={(e) => setEntryGetCodeEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>{tr('Show GET ACCESS CODE link in entry modal', 'إظهار رابط الحصول على الرمز في نافذة الدخول')}</span>
+                  </label>
+                </div>
+                <input
+                  id="gf-entry-get-code-url"
+                  type="url"
+                  value={entryGetCodeUrl}
+                  onChange={(e) => setEntryGetCodeUrl(e.target.value)}
+                  placeholder="https://t.me/your_channel or external URL"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <p className="text-[11px] text-[#9A7B2C]">
+                  {tr(
+                    'When enabled with a valid URL, the FREE STORE entry modal shows the GET ACCESS CODE link.',
+                    'عند التفعيل مع رابط صحيح، يظهر رابط GET ACCESS CODE داخل نافذة دخول المتجر المجاني.'
+                  )}
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{savingSettings ? tr('SAVING...', 'جارٍ الحفظ...') : tr('SAVE SETTINGS', 'حفظ الإعدادات')}</span>
+              </button>
+            </form>
+          </section>
+
+          {/* B. VIDEO CODES */}
+          <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#7A5B11]">
+                  {tr('VIDEO CODES', 'أكواد تحميل الفيديو')}
+                </h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  {tr(
+                    'Add unlimited unique video codes (e.g. 0200, 0300, 0400) mapped to exact video download URLs.',
+                    'أضف عدداً غير محدود من أكواد الفيديو المرتبطة مباشرة بروابط التحميل.'
+                  )}
+                </p>
+              </div>
+              <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">
+                {tr('Total Codes:', 'إجمالي الأكواد:')}{' '}
+                <span className="font-mono-tabular font-bold">{videoCodes.length}</span>
+              </div>
             </div>
-            <input
-              id="gf-entry-get-code-url"
-              type="url"
-              value={entryGetCodeUrl}
-              onChange={(e) => setEntryGetCodeUrl(e.target.value)}
-              placeholder="https://t.me/your_channel or external URL"
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-            <p className="text-[11px] text-[#9A7B2C]">
-              When enabled with a valid URL, the FREE STORE entry modal shows &ldquo;GET FREE STORE ACCESS CODE&rdquo; and a &ldquo;GET ACCESS CODE&rdquo; link button above the password input. Hidden when disabled.
-            </p>
-          </div>
 
-          <button
-            type="submit"
-            disabled={savingSettings}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{savingSettings ? 'SAVING...' : 'SAVE SETTINGS'}</span>
-          </button>
-        </form>
-      </section>
-
-      {/* B. VIDEO CODES */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
-          <div>
-            <h2 className="text-base font-bold text-[#7A5B11]">VIDEO CODES</h2>
-            <p className="text-xs text-[#9A7B2C] mt-0.5">
-              Add unlimited unique video codes (e.g. 0200, 0300, 0400) mapped to exact video download URLs.
-            </p>
-          </div>
-          <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">
-            Total Codes: <span className="font-mono-tabular font-bold">{videoCodes.length}</span>
-          </div>
-        </div>
-
-        {/* Add Video Code Form */}
-        <form
-          onSubmit={handleAddVideoCode}
-          className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
-        >
-          <div className="md:col-span-3">
-            <label
-              htmlFor="gf-new-video-code"
-              className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+            {/* Add Video Code Form */}
+            <form
+              onSubmit={handleAddVideoCode}
+              className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
             >
-              Video Code
-            </label>
-            <input
-              id="gf-new-video-code"
-              type="text"
-              required
-              maxLength={64}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              value={newCode}
-              onChange={(e) => setNewCode(e.target.value)}
-              placeholder="e.g. 0200"
-              className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
+              <div className="md:col-span-3">
+                <label
+                  htmlFor="gf-new-video-code"
+                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                >
+                  {tr('Video Code', 'كود الفيديو')}
+                </label>
+                <input
+                  id="gf-new-video-code"
+                  type="text"
+                  required
+                  maxLength={64}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={newCode}
+                  onChange={(e) => setNewCode(e.target.value)}
+                  placeholder="e.g. 0200"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
 
-          <div className="md:col-span-7">
-            <label
-              htmlFor="gf-new-video-url"
-              className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-            >
-              Video URL
-            </label>
-            <input
-              id="gf-new-video-url"
-              type="url"
-              required
-              value={newVideoUrl}
-              onChange={(e) => setNewVideoUrl(e.target.value)}
-              placeholder="https://example.com/video-download-link"
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
+              <div className="md:col-span-7">
+                <label
+                  htmlFor="gf-new-video-url"
+                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                >
+                  {tr('Video URL', 'رابط الفيديو')}
+                </label>
+                <input
+                  id="gf-new-video-url"
+                  type="url"
+                  required
+                  value={newVideoUrl}
+                  onChange={(e) => setNewVideoUrl(e.target.value)}
+                  placeholder="https://example.com/video-download-link"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
 
-          <div className="md:col-span-2">
-            <button
-              type="submit"
-              disabled={addingCode}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>{addingCode ? 'ADDING...' : 'ADD'}</span>
-            </button>
-          </div>
-        </form>
+              <div className="md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={addingCode}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>{addingCode ? tr('ADDING...', 'جارٍ الإضافة...') : tr('ADD', 'إضافة')}</span>
+                </button>
+              </div>
+            </form>
 
-        {/* Search Filter */}
-        {videoCodes.length > 0 && (
-          <div className="relative max-w-sm">
-            <Search className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search video code or URL..."
-              className="w-full ps-9 pe-3.5 py-2 text-xs sm:text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-            />
-          </div>
-        )}
+            {/* Search Filter */}
+            {videoCodes.length > 0 && (
+              <div className="relative max-w-sm">
+                <Search className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={tr('Search video code or URL...', 'ابحث عن كود الفيديو أو الرابط...')}
+                  className="w-full ps-9 pe-3.5 py-2 text-xs sm:text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
+            )}
 
-        {/* Table */}
-        <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                <th className="py-3 px-4 font-bold whitespace-nowrap">Video Code</th>
-                <th className="py-3 px-4 font-bold">Video URL</th>
-                <th className="py-3 px-4 font-bold whitespace-nowrap">Status</th>
-                <th className="py-3 px-4 font-bold whitespace-nowrap text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFE7D4]">
-              {filteredCodes.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-8 px-4 text-center text-[#9A7B2C] text-xs sm:text-sm">
-                    {videoCodes.length === 0
-                      ? 'No video codes added yet. Add your first code above.'
-                      : 'No matching video codes found.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredCodes.map((item) => {
-                  const isActive = item.is_active === 1;
-                  const rowBusy = busyId === item.id;
-                  return (
-                    <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
-                      <td className="py-3 px-4 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
-                        {item.code}
-                      </td>
-                      <td className="py-3 px-4 max-w-xs sm:max-w-md">
-                        <a
-                          href={item.video_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-[#1D4ED8] hover:underline break-all"
-                        >
-                          <span className="truncate max-w-[240px] sm:max-w-[360px]">
-                            {item.video_url}
-                          </span>
-                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        </a>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold ${
-                            isActive
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                              : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                          }`}
-                        >
-                          {isActive ? 'Active' : 'Inactive'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={rowBusy}
-                            onClick={() =>
-                              setEditModal({
-                                id: item.id,
-                                code: item.code,
-                                video_url: item.video_url,
-                                is_active: isActive,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>EDIT</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={rowBusy}
-                            onClick={() => void handleToggleCode(item)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                              isActive
-                                ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
-                                : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
-                            }`}
-                          >
-                            <Power className="w-3.5 h-3.5" />
-                            <span>{isActive ? 'Deactivate' : 'Activate'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={rowBusy}
-                            onClick={() => setDeleteTarget(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>DELETE</span>
-                          </button>
-                        </div>
+            {/* Table */}
+            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+              <table className="w-full text-start border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                    <th className="py-3 px-4 text-start font-bold whitespace-nowrap">
+                      {tr('Video Code', 'كود الفيديو')}
+                    </th>
+                    <th className="py-3 px-4 text-start font-bold">
+                      {tr('Video URL', 'رابط الفيديو')}
+                    </th>
+                    <th className="py-3 px-4 text-start font-bold whitespace-nowrap">
+                      {tr('Status', 'الحالة')}
+                    </th>
+                    <th className="py-3 px-4 text-end font-bold whitespace-nowrap">
+                      {tr('Actions', 'الإجراءات')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE7D4]">
+                  {filteredCodes.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-8 px-4 text-center text-[#9A7B2C] text-xs sm:text-sm">
+                        {videoCodes.length === 0
+                          ? tr('No video codes added yet. Add your first code above.', 'لم يتم إضافة أي أكواد فيديو بعد.')
+                          : tr('No matching video codes found.', 'لا توجد نتائج مطابقة.')}
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                  ) : (
+                    filteredCodes.map((item) => {
+                      const isActive = item.is_active === 1;
+                      const rowBusy = busyId === item.id;
+                      return (
+                        <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
+                          <td className="py-3 px-4 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
+                            {item.code}
+                          </td>
+                          <td className="py-3 px-4 max-w-xs sm:max-w-md">
+                            <a
+                              href={item.video_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 text-[#1D4ED8] hover:underline break-all"
+                            >
+                              <span className="truncate max-w-[240px] sm:max-w-[360px]">
+                                {item.video_url}
+                              </span>
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            </a>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold ${
+                                isActive
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+                              }`}
+                            >
+                              {isActive ? tr('Active', 'نشط') : tr('Inactive', 'غير نشط')}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-end">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={() =>
+                                  setEditModal({
+                                    id: item.id,
+                                    code: item.code,
+                                    video_url: item.video_url,
+                                    is_active: isActive,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>{tr('EDIT', 'تعديل')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={() => void handleToggleCode(item)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                                  isActive
+                                    ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                                    : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                                }`}
+                              >
+                                <Power className="w-3.5 h-3.5" />
+                                <span>
+                                  {isActive ? tr('Deactivate', 'تعطيل') : tr('Activate', 'تفعيل')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={() => setDeleteTarget(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{tr('DELETE', 'حذف')}</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </>
       )}
 
@@ -1143,11 +1699,13 @@ export function AdminGetFreePanel() {
         >
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#7A5B11]">Edit Video Code</h3>
+              <h3 className="text-lg font-bold text-[#7A5B11]">
+                {tr('Edit Video Code', 'تعديل كود الفيديو')}
+              </h3>
               <button
                 type="button"
                 onClick={() => setEditModal(null)}
-                aria-label="Close"
+                aria-label={tr('Close', 'إغلاق')}
                 className="p-1 text-[#8C6D1F] hover:bg-[#FAF7F0] rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1157,7 +1715,7 @@ export function AdminGetFreePanel() {
             <form onSubmit={handleSaveEdit} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                  Video Code
+                  {tr('Video Code', 'كود الفيديو')}
                 </label>
                 <input
                   type="text"
@@ -1176,7 +1734,7 @@ export function AdminGetFreePanel() {
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                  Video URL
+                  {tr('Video URL', 'رابط الفيديو')}
                 </label>
                 <input
                   type="url"
@@ -1202,7 +1760,12 @@ export function AdminGetFreePanel() {
                   }
                   className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
                 />
-                <span>Active (visitors can unlock and download this code)</span>
+                <span>
+                  {tr(
+                    'Active (visitors can unlock and download this code)',
+                    'نشط (يمكن للزوار استخدام هذا الكود للتحميل)'
+                  )}
+                </span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -1211,14 +1774,14 @@ export function AdminGetFreePanel() {
                   onClick={() => setEditModal(null)}
                   className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-[#7A5B11] text-xs font-semibold hover:bg-[#FAF7F0] cursor-pointer"
                 >
-                  Cancel
+                  {tr('Cancel', 'إلغاء')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
                   className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
-                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                  {savingEdit ? tr('Saving...', 'جارٍ الحفظ...') : tr('Save Changes', 'حفظ التغييرات')}
                 </button>
               </div>
             </form>
@@ -1234,13 +1797,27 @@ export function AdminGetFreePanel() {
           aria-modal="true"
         >
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-sm p-6 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-[#7A5B11]">Delete Video Code?</h3>
+            <h3 className="text-base font-bold text-[#7A5B11]">
+              {tr('Delete Video Code?', 'حذف كود الفيديو؟')}
+            </h3>
             <p className="text-xs text-[#8C6D1F] leading-relaxed">
-              Are you sure you want to permanently delete video code{' '}
-              <span className="font-mono-tabular font-bold text-[#5F4509]">
-                {deleteTarget.code}
-              </span>
-              ? Visitors will no longer be able to use this code.
+              {isAr ? (
+                <>
+                  هل أنت متأكد من حذف كود الفيديو{' '}
+                  <span className="font-mono-tabular font-bold text-[#5F4509]">
+                    {deleteTarget.code}
+                  </span>{' '}
+                  نهائياً؟
+                </>
+              ) : (
+                <>
+                  Are you sure you want to permanently delete video code{' '}
+                  <span className="font-mono-tabular font-bold text-[#5F4509]">
+                    {deleteTarget.code}
+                  </span>
+                  ? Visitors will no longer be able to use this code.
+                </>
+              )}
             </p>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -1248,7 +1825,7 @@ export function AdminGetFreePanel() {
                 onClick={() => setDeleteTarget(null)}
                 className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-[#7A5B11] text-xs font-semibold hover:bg-[#FAF7F0] cursor-pointer"
               >
-                Cancel
+                {tr('Cancel', 'إلغاء')}
               </button>
               <button
                 type="button"
@@ -1256,7 +1833,7 @@ export function AdminGetFreePanel() {
                 onClick={() => void handleConfirmDelete()}
                 className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
               >
-                {busyId === deleteTarget.id ? 'Deleting...' : 'DELETE'}
+                {busyId === deleteTarget.id ? tr('Deleting...', 'جارٍ الحذف...') : tr('DELETE', 'حذف')}
               </button>
             </div>
           </div>

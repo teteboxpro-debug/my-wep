@@ -12,6 +12,7 @@ import {
   Gift,
   History,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   PackageCheck,
@@ -27,6 +28,7 @@ import {
 import { ApiError, apiRequest } from '../api';
 import type { ContactType, FreeStoreUser, Language } from '../types';
 import { getDeviceRegistrationPayload } from '../utils/deviceIdentity';
+import { ProtectedFreeMedia, type ScreenProtectionConfig } from './ProtectedFreeMedia';
 
 export interface RewardsProfile {
   user_id: number;
@@ -116,6 +118,11 @@ interface GetFreeRewardsSectionProps {
   pendingReferralCode?: string;
   fallbackSupportContactUrl?: string;
   fallbackRequestAccessEnabled?: boolean;
+  sampleAccessRequired?: boolean;
+  sampleUnlocked?: boolean;
+  signedSampleUrls?: Record<string, string>;
+  screenProtection?: ScreenProtectionConfig;
+  onRequireSampleUnlock?: () => void;
   onFreeUserAuthenticated: (user: FreeStoreUser) => void;
   onFreeUserLogout: () => Promise<void>;
 }
@@ -419,10 +426,22 @@ export function GetFreeRewardsSection({
   pendingReferralCode = '',
   fallbackSupportContactUrl = '',
   fallbackRequestAccessEnabled = false,
+  sampleAccessRequired = false,
+  sampleUnlocked = true,
+  signedSampleUrls = {},
+  screenProtection = {
+    watermark_enabled: true,
+    capture_detection_enabled: true,
+    protected_media_enabled: true,
+  },
+  onRequireSampleUnlock,
   onFreeUserAuthenticated,
   onFreeUserLogout,
 }: GetFreeRewardsSectionProps) {
   const t = COPY_MAP[lang];
+  const watermarkText = currentFreeUser?.user_code
+    ? `${currentFreeUser.user_code} · ETEBOX`
+    : 'FREE-GUEST · ETEBOX';
 
   // Auth box state when not logged in
   const [authTab, setAuthTab] = useState<'login' | 'register'>(
@@ -669,17 +688,17 @@ export function GetFreeRewardsSection({
     : '';
 
   return (
-    <div className="space-y-6 pt-2">
-      {/* Section Header */}
-      <div className="rounded-2xl bg-black border border-[#D4AF37]/70 p-6 sm:p-7 shadow-xl space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 text-xs font-bold tracking-widest uppercase text-[#E5B83B]">
-              <Gift className="w-4 h-4 shrink-0" />
+    <div className="space-y-4">
+      {/* Compact Soft Pink & Gold Rewards Header Card */}
+      <div className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase text-[#7A5B11]">
+              <Gift className="w-4 h-4 shrink-0 text-[#C69316]" />
               <span>{t.portalTitle}</span>
             </div>
             {!currentFreeUser && (
-              <p className="text-xs sm:text-sm text-[#D6BE82] leading-relaxed max-w-2xl">
+              <p className="text-xs text-[#8C6D1F] leading-relaxed max-w-2xl">
                 {t.portalSubtitle}
               </p>
             )}
@@ -691,7 +710,7 @@ export function GetFreeRewardsSection({
                 type="button"
                 onClick={() => void loadRewardsOverview()}
                 disabled={loadingOverview}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/50 bg-[#171307] hover:bg-[#241E0A] text-[#F3D27A] text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#5F4509] text-xs font-bold cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
                 <span>{t.refresh}</span>
@@ -699,7 +718,7 @@ export function GetFreeRewardsSection({
               <button
                 type="button"
                 onClick={() => void onFreeUserLogout()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-400/40 bg-red-950/40 hover:bg-red-950/70 text-red-200 text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{t.signOut}</span>
@@ -710,7 +729,7 @@ export function GetFreeRewardsSection({
 
         {/* Unauthenticated Sign In / Create Free Account Card */}
         {!currentFreeUser && (
-          <div className="rounded-xl bg-white text-[#5F4509] border border-[#E8DFC8] p-5 sm:p-6 space-y-5">
+          <div className="rounded-xl bg-white text-[#5F4509] border border-[#D4AF37]/60 p-4 sm:p-5 space-y-4">
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -718,13 +737,13 @@ export function GetFreeRewardsSection({
                   setAuthError(null);
                   setAuthTab('login');
                 }}
-                className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-bold border inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                className={`py-2 px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   authTab === 'login'
-                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                    : 'bg-[#FCFBF7] text-[#7A5B11] border-[#DFD2B2] hover:bg-[#F5EEDB]'
+                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
+                    : 'bg-[#FFF7FA] text-[#7A5B11] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
                 }`}
               >
-                <LogIn className="w-4 h-4 shrink-0" />
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.signInTab}</span>
               </button>
               <button
@@ -733,21 +752,21 @@ export function GetFreeRewardsSection({
                   setAuthError(null);
                   setAuthTab('register');
                 }}
-                className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-bold border inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                className={`py-2 px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   authTab === 'register'
-                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                    : 'bg-[#FCFBF7] text-[#7A5B11] border-[#DFD2B2] hover:bg-[#F5EEDB]'
+                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
+                    : 'bg-[#FFF7FA] text-[#7A5B11] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
                 }`}
               >
-                <UserPlus className="w-4 h-4 shrink-0" />
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.createTab}</span>
               </button>
             </div>
 
             {authTab === 'login' ? (
-              <form onSubmit={handleSignIn} className="space-y-4">
+              <form onSubmit={handleSignIn} className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {t.identifierLabel}
                   </label>
                   <input
@@ -759,11 +778,11 @@ export function GetFreeRewardsSection({
                     value={loginId}
                     onChange={(e) => setLoginId(e.target.value)}
                     placeholder={t.identifierPlaceholder}
-                    className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {t.password}
                   </label>
                   <div className="relative">
@@ -772,7 +791,7 @@ export function GetFreeRewardsSection({
                       required
                       value={loginPwd}
                       onChange={(e) => setLoginPwd(e.target.value)}
-                      className="w-full ps-3.5 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="w-full ps-3.5 pe-10 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                     />
                     <button
                       type="button"
@@ -785,7 +804,7 @@ export function GetFreeRewardsSection({
                 </div>
 
                 {authError && (
-                  <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
+                  <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
                     {authError}
                   </div>
                 )}
@@ -793,18 +812,18 @@ export function GetFreeRewardsSection({
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer"
                 >
                   {authLoading ? '...' : t.signInBtn}
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleRegister} className="space-y-4">
+              <form onSubmit={handleRegister} className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {t.contactMethod}
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(['telegram', 'whatsapp', 'email'] as ContactType[]).map((ct) => (
                       <button
                         key={ct}
@@ -813,10 +832,10 @@ export function GetFreeRewardsSection({
                           setRegContactType(ct);
                           setAuthError(null);
                         }}
-                        className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border cursor-pointer ${
+                        className={`py-2 px-2 rounded-xl text-[11px] font-bold border cursor-pointer ${
                           regContactType === ct
-                            ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                            : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
+                            ? 'bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] border-[#D4AF37]'
+                            : 'bg-[#FFF7FA] text-[#8C6D1F] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
                         }`}
                       >
                         {ct === 'telegram' ? t.telegram : ct === 'whatsapp' ? t.whatsapp : t.email}
@@ -825,9 +844,9 @@ export function GetFreeRewardsSection({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                       {regContactType === 'telegram'
                         ? t.telegram
                         : regContactType === 'whatsapp'
@@ -855,26 +874,26 @@ export function GetFreeRewardsSection({
                           ? '+966501234567'
                           : 'name@example.com'
                       }
-                      className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                       {t.usernameOpt}
                     </label>
                     <input
                       type="text"
                       value={regUsername}
                       onChange={(e) => setRegUsername(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                       {t.password}
                     </label>
                     <div className="relative">
@@ -884,7 +903,7 @@ export function GetFreeRewardsSection({
                         minLength={6}
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
-                        className="w-full ps-3.5 pe-10 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        className="w-full ps-3.5 pe-10 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                       />
                       <button
                         type="button"
@@ -897,7 +916,7 @@ export function GetFreeRewardsSection({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                       {t.confirmPassword}
                     </label>
                     <input
@@ -906,13 +925,13 @@ export function GetFreeRewardsSection({
                       minLength={6}
                       value={regConfirmPwd}
                       onChange={(e) => setRegConfirmPwd(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {t.referralCodeOpt}
                   </label>
                   <input
@@ -920,12 +939,12 @@ export function GetFreeRewardsSection({
                     value={regReferralCode}
                     onChange={(e) => setRegReferralCode(e.target.value)}
                     placeholder="FSRXXXXXXX"
-                    className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-[#FFF7FA] border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                   />
                 </div>
 
                 {authError && (
-                  <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
+                  <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
                     {authError}
                   </div>
                 )}
@@ -933,7 +952,7 @@ export function GetFreeRewardsSection({
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer"
                 >
                   {authLoading ? '...' : t.createBtn}
                 </button>
@@ -944,15 +963,15 @@ export function GetFreeRewardsSection({
 
         {/* Authenticated Points Summary + Navigation Tabs */}
         {currentFreeUser && overview && (
-          <div className="space-y-4">
-            <div className="rounded-xl bg-gradient-to-br from-[#0F172A] via-[#101C36] to-[#0B1120] border border-[#D4AF37]/60 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+          <div className="space-y-3">
+            <div className="rounded-xl bg-white border border-[#D4AF37] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#D6BE82]">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/10 text-white font-mono-tabular">
-                    <UserCheck className="w-3.5 h-3.5 text-[#E5B83B]" />
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7A5B11]">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FFF0F6] border border-[#D4AF37]/60 text-[#5F4509] font-mono-tabular">
+                    <UserCheck className="w-3.5 h-3.5 text-[#C69316]" />
                     {t.userId}: {overview.profile.user_code}
                   </span>
-                  <span className="text-[#D6BE82]/80">({currentFreeUser.username})</span>
+                  <span className="text-[#8C6D1F]">({currentFreeUser.username})</span>
                   {(() => {
                     const supportUrl =
                       overview.requestAccessSupport?.supportContactUrl ||
@@ -978,10 +997,10 @@ export function GetFreeRewardsSection({
                                 buildAccessRequestMessage(overview.profile.user_code)
                               );
                             } catch {
-                              // ignore clipboard restrictions
+                              // ignore
                             }
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold tracking-wide uppercase shadow transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] text-[11px] font-bold uppercase shadow-xs"
                         >
                           <KeyRound className="w-3 h-3 shrink-0" />
                           <span>{t.requestAccessCode}</span>
@@ -999,14 +1018,14 @@ export function GetFreeRewardsSection({
                                   window.setTimeout(() => setCopiedSupportMsg(false), 2200);
                                 });
                             } catch {
-                              // ignore clipboard restrictions
+                              // ignore
                             }
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D4AF37]/40 bg-white/5 hover:bg-white/10 text-[#F3D27A] text-[11px] font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#D4AF37]/60 bg-[#FFF7FA] hover:bg-[#FFF0F6] text-[#7A5B11] text-[11px] font-semibold cursor-pointer"
                         >
                           {copiedSupportMsg ? (
                             <>
-                              <Check className="w-3 h-3 text-emerald-400" />
+                              <Check className="w-3 h-3 text-emerald-600" />
                               <span>{t.copiedRequestMsg}</span>
                             </>
                           ) : (
@@ -1020,25 +1039,25 @@ export function GetFreeRewardsSection({
                     );
                   })()}
                 </div>
-                <div className="text-xs uppercase tracking-widest text-[#E5B83B] font-bold pt-1">
+                <div className="text-[11px] uppercase tracking-wider text-[#9A7B2C] font-bold pt-0.5">
                   {t.myBalance}
                 </div>
-                <div className="flex items-baseline gap-2.5">
-                  <Coins className="w-7 h-7 text-[#E5B83B] self-center shrink-0" />
-                  <span className="font-display text-3xl sm:text-4xl font-bold text-white font-mono-tabular">
+                <div className="flex items-baseline gap-2">
+                  <Coins className="w-6 h-6 text-[#C69316] self-center shrink-0" />
+                  <span className="font-display text-2xl sm:text-3xl font-bold text-[#5F4509] font-mono-tabular">
                     {overview.profile.points_balance.toLocaleString()}
                   </span>
-                  <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#F3D27A]">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#9A7B2C]">
                     {t.pts}
                   </span>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveSubTab('store')}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase shadow-lg cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase border border-[#D4AF37] shadow-sm cursor-pointer"
                 >
                   <ShoppingBag className="w-4 h-4 shrink-0" />
                   <span>{t.payWithPoints}</span>
@@ -1046,14 +1065,14 @@ export function GetFreeRewardsSection({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setActiveSubTab('earn')}
-                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
                   activeSubTab === 'earn'
-                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                    : 'bg-[#14110A] text-[#F3D27A] border-[#D4AF37]/40 hover:border-[#D4AF37]'
+                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
+                    : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
                 }`}
               >
                 {t.earnTab}
@@ -1061,10 +1080,10 @@ export function GetFreeRewardsSection({
               <button
                 type="button"
                 onClick={() => setActiveSubTab('store')}
-                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
                   activeSubTab === 'store'
-                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                    : 'bg-[#14110A] text-[#F3D27A] border-[#D4AF37]/40 hover:border-[#D4AF37]'
+                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
+                    : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
                 }`}
               >
                 {t.storeTab}
@@ -1072,10 +1091,10 @@ export function GetFreeRewardsSection({
               <button
                 type="button"
                 onClick={() => setActiveSubTab('purchases')}
-                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
                   activeSubTab === 'purchases'
-                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                    : 'bg-[#14110A] text-[#F3D27A] border-[#D4AF37]/40 hover:border-[#D4AF37]'
+                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
+                    : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
                 }`}
               >
                 {t.purchasesTab} ({overview.purchases.length})
@@ -1085,7 +1104,7 @@ export function GetFreeRewardsSection({
         )}
 
         {overviewError && (
-          <div className="p-3.5 rounded-xl border border-red-400/50 bg-red-950/60 text-red-200 text-xs">
+          <div className="p-3 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs">
             {overviewError}
           </div>
         )}
@@ -1093,63 +1112,62 @@ export function GetFreeRewardsSection({
 
       {/* EARN POINTS SUB-TAB (REFERRAL + WATCH ADS + LEDGER) */}
       {currentFreeUser && overview && activeSubTab === 'earn' && (
-        <div className="space-y-6">
-          {/* 1. WATCH ADS & EARN POINTS (VIDEO ADS ONLY) */}
-          <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-[#1A1508] border border-[#D4AF37]/60 flex items-center justify-center shrink-0">
-                    <Play className="w-5 h-5 text-[#E5B83B]" />
+        <div className="space-y-4">
+          {/* 1. WATCH ADS & EARN POINTS */}
+          <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
+                    <Play className="w-4 h-4 text-[#C69316]" />
                   </div>
-                  <h2 className="font-display text-xl font-bold text-[#F3D27A] tracking-wide">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
                     {t.watchAdsTitle}
                   </h2>
                 </div>
-                <p className="text-xs sm:text-sm text-[#D6BE82]">{t.watchAdsSubtitle}</p>
+                <p className="text-xs text-[#8C6D1F]">{t.watchAdsSubtitle}</p>
               </div>
 
               <button
                 type="button"
                 disabled={adStarting || overview.ads.remainingAds <= 0}
                 onClick={() => void handleWatchAdClick()}
-                className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-50 text-[#1A1200] font-display text-sm font-bold tracking-wider uppercase shadow-md cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-50 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer shrink-0"
               >
-                <Play className="w-4 h-4 shrink-0" />
+                <Play className="w-3.5 h-3.5 shrink-0" />
                 <span>{adStarting ? '...' : t.watchAdBtn}</span>
               </button>
             </div>
 
-            {/* 10 Numbered Video Ad Progress Indicators */}
-            <div className="grid grid-cols-5 sm:grid-cols-10 gap-2.5">
+            <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 sm:gap-2">
               {Array.from({ length: 10 }, (_, idx) => {
                 const slotNum = idx + 1;
                 const completed = slotNum <= overview.ads.completedInWindow;
                 return (
                   <div
                     key={slotNum}
-                    className={`h-12 rounded-xl border flex flex-col items-center justify-center font-mono-tabular text-sm font-bold transition-all ${
+                    className={`h-10 rounded-xl border flex flex-col items-center justify-center font-mono-tabular text-xs font-bold transition-all ${
                       completed
-                        ? 'bg-emerald-950/70 border-emerald-400 text-emerald-300'
-                        : 'bg-[#14110A] border-[#D4AF37]/35 text-[#D6BE82]'
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                        : 'bg-white border-[#D4AF37]/60 text-[#7A5B11]'
                     }`}
                   >
-                    {completed ? <Check className="w-5 h-5" /> : <span>{slotNum}</span>}
+                    {completed ? <Check className="w-4 h-4" /> : <span>{slotNum}</span>}
                   </div>
                 );
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#D6BE82] bg-[#14110A] border border-[#D4AF37]/30 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#7A5B11] bg-white border border-[#D4AF37]/50 rounded-xl px-3.5 py-2.5">
               <span>
                 {t.adsRemaining}:{' '}
-                <strong className="text-[#F3D27A] font-mono-tabular">
+                <strong className="text-[#5F4509] font-mono-tabular">
                   {overview.ads.remainingAds} / {overview.ads.maxAds}
                 </strong>{' '}
                 ({overview.ads.pointsEarnedInWindow} / {overview.ads.maxPoints} {t.pts})
               </span>
               {overview.ads.nextAvailableAt && (
-                <span className="inline-flex items-center gap-1.5 text-amber-300 font-semibold">
+                <span className="inline-flex items-center gap-1 text-[#9A7B2C] font-semibold">
                   <Clock className="w-3.5 h-3.5 shrink-0" />
                   {t.nextAvailable}:{' '}
                   {new Date(overview.ads.nextAvailableAt).toLocaleString()}
@@ -1158,31 +1176,31 @@ export function GetFreeRewardsSection({
             </div>
 
             {adStatusNotice && (
-              <div className="p-3.5 rounded-xl border border-amber-400/50 bg-amber-950/50 text-amber-200 text-xs sm:text-sm font-medium">
+              <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 text-xs font-medium">
                 {adStatusNotice}
               </div>
             )}
 
             {activeAdSession && (
-              <div className="p-4 rounded-xl border border-[#D4AF37] bg-[#171307] space-y-3">
-                <p className="text-xs sm:text-sm text-[#F3D27A] leading-relaxed">
+              <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-white space-y-2.5">
+                <p className="text-xs text-[#5F4509] leading-relaxed">
                   {t.adOpenVideoPrompt}
                 </p>
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={activeAdSession.launchUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] text-xs font-bold"
                   >
-                    <Play className="w-4 h-4" />
+                    <Play className="w-3.5 h-3.5" />
                     <span>{t.openVideoAdBtn}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
+                    <ExternalLink className="w-3 h-3" />
                   </a>
                   <button
                     type="button"
                     onClick={() => void loadRewardsOverview(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F3D27A] hover:bg-[#241E0A] text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4AF37] text-[#5F4509] bg-[#FFF7FA] hover:bg-[#FFF0F6] text-xs font-semibold cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>{t.checkRewardBtn}</span>
@@ -1193,87 +1211,87 @@ export function GetFreeRewardsSection({
           </section>
 
           {/* 2. REFERRAL SYSTEM CARD */}
-          <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-5">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#1A1508] border border-[#D4AF37]/60 flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5 text-[#E5B83B]" />
+          <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4 text-[#C69316]" />
               </div>
-              <div className="space-y-1">
-                <h2 className="font-display text-xl font-bold text-[#F3D27A] tracking-wide">
+              <div className="space-y-0.5 min-w-0">
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
                   {t.referralTitle}
                 </h2>
-                <p className="text-xs sm:text-sm text-[#D6BE82] leading-relaxed">
+                <p className="text-xs text-[#8C6D1F] leading-relaxed">
                   {t.referralDesc}
                 </p>
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#E5B83B]">
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#7A5B11]">
                 {t.yourRefLink}
               </label>
-              <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   readOnly
                   dir="ltr"
                   value={referralUrl}
-                  className="flex-1 px-3.5 py-2.5 text-xs sm:text-sm font-mono-tabular bg-[#14110A] border border-[#D4AF37]/50 rounded-xl text-white"
+                  className="flex-1 px-3 py-2 text-xs font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509]"
                 />
                 <button
                   type="button"
                   onClick={() => void handleCopyReferralLink()}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold uppercase cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer shrink-0"
                 >
-                  {copiedRef ? <CheckCircle2 className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  {copiedRef ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedRef ? t.copied : t.copy}</span>
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-4 rounded-xl bg-[#14110A] border border-[#D4AF37]/30">
-                <div className="text-xs text-[#D6BE82]">{t.totalReferrals}</div>
-                <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#F3D27A]">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-xl bg-white border border-[#D4AF37]/50">
+                <div className="text-[11px] text-[#8C6D1F]">{t.totalReferrals}</div>
+                <div className="mt-0.5 text-xl font-bold font-mono-tabular text-[#5F4509]">
                   {overview.profile.total_referral_count}
                 </div>
               </div>
-              <div className="p-4 rounded-xl bg-[#14110A] border border-[#D4AF37]/30">
-                <div className="text-xs text-[#D6BE82]">{t.totalRefPoints}</div>
-                <div className="mt-1 text-2xl font-bold font-mono-tabular text-emerald-400">
+              <div className="p-3 rounded-xl bg-white border border-[#D4AF37]/50">
+                <div className="text-[11px] text-[#8C6D1F]">{t.totalRefPoints}</div>
+                <div className="mt-0.5 text-xl font-bold font-mono-tabular text-emerald-700">
                   +{overview.profile.total_referral_points}
                 </div>
               </div>
             </div>
 
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#E5B83B]">
+            <div className="space-y-1.5">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#7A5B11]">
                 {t.refHistory}
               </h3>
               {overview.referrals.length === 0 ? (
-                <div className="p-4 rounded-xl bg-[#14110A] border border-[#D4AF37]/25 text-xs text-[#D6BE82] text-center">
+                <div className="p-3 rounded-xl bg-white border border-[#D4AF37]/40 text-xs text-[#8C6D1F] text-center">
                   {t.noReferrals}
                 </div>
               ) : (
-                <div className="overflow-x-auto border border-[#D4AF37]/30 rounded-xl">
-                  <table className="w-full text-left border-collapse text-xs">
+                <div className="overflow-x-auto border border-[#D4AF37]/50 rounded-xl bg-white">
+                  <table className="w-full text-start border-collapse text-xs">
                     <thead>
-                      <tr className="bg-[#14110A] text-[#E5B83B] border-b border-[#D4AF37]/25">
-                        <th className="py-2.5 px-3">{t.referredUserCol}</th>
-                        <th className="py-2.5 px-3">{t.pointsCol}</th>
-                        <th className="py-2.5 px-3">{t.statusCol}</th>
-                        <th className="py-2.5 px-3">{t.dateCol}</th>
+                      <tr className="bg-[#FFF7FA] text-[#7A5B11] border-b border-[#D4AF37]/30">
+                        <th className="py-2 px-3 text-start">{t.referredUserCol}</th>
+                        <th className="py-2 px-3 text-start">{t.pointsCol}</th>
+                        <th className="py-2 px-3 text-start">{t.statusCol}</th>
+                        <th className="py-2 px-3 text-start">{t.dateCol}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#D4AF37]/20 text-[#F3D27A]">
+                    <tbody className="divide-y divide-[#D4AF37]/20 text-[#5F4509]">
                       {overview.referrals.map((r) => (
                         <tr key={r.id}>
-                          <td className="py-2.5 px-3 font-mono-tabular">{r.referred_user_code}</td>
-                          <td className="py-2.5 px-3 font-mono-tabular text-emerald-400">
+                          <td className="py-2 px-3 font-mono-tabular">{r.referred_user_code}</td>
+                          <td className="py-2 px-3 font-mono-tabular text-emerald-700">
                             +{r.points_awarded}
                           </td>
-                          <td className="py-2.5 px-3">{r.status}</td>
-                          <td className="py-2.5 px-3 text-[#D6BE82]">
+                          <td className="py-2 px-3">{r.status}</td>
+                          <td className="py-2 px-3 text-[#8C6D1F]">
                             {new Date(r.created_at).toLocaleDateString()}
                           </td>
                         </tr>
@@ -1286,48 +1304,48 @@ export function GetFreeRewardsSection({
           </section>
 
           {/* 3. TRANSACTION HISTORY */}
-          <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-4">
-            <div className="flex items-center gap-2.5">
-              <History className="w-5 h-5 text-[#E5B83B]" />
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#F3D27A]">
+          <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-[#C69316]" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
                 {t.txHistoryTitle}
               </h2>
             </div>
 
             {overview.transactions.length === 0 ? (
-              <div className="p-5 rounded-xl bg-[#14110A] border border-[#D4AF37]/25 text-xs text-[#D6BE82] text-center">
+              <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/40 text-xs text-[#8C6D1F] text-center">
                 {t.noTx}
               </div>
             ) : (
-              <div className="overflow-x-auto border border-[#D4AF37]/30 rounded-xl">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="overflow-x-auto border border-[#D4AF37]/50 rounded-xl bg-white">
+                <table className="w-full text-start border-collapse text-xs">
                   <thead>
-                    <tr className="bg-[#14110A] text-[#E5B83B] border-b border-[#D4AF37]/25">
-                      <th className="py-2.5 px-3">{t.typeCol}</th>
-                      <th className="py-2.5 px-3">{t.pointsCol}</th>
-                      <th className="py-2.5 px-3">{t.detailsCol}</th>
-                      <th className="py-2.5 px-3">{t.statusCol}</th>
-                      <th className="py-2.5 px-3">{t.dateCol}</th>
+                    <tr className="bg-[#FFF7FA] text-[#7A5B11] border-b border-[#D4AF37]/30">
+                      <th className="py-2 px-3 text-start">{t.typeCol}</th>
+                      <th className="py-2 px-3 text-start">{t.pointsCol}</th>
+                      <th className="py-2 px-3 text-start">{t.detailsCol}</th>
+                      <th className="py-2 px-3 text-start">{t.statusCol}</th>
+                      <th className="py-2 px-3 text-start">{t.dateCol}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#D4AF37]/20 text-[#F3D27A]">
+                  <tbody className="divide-y divide-[#D4AF37]/20 text-[#5F4509]">
                     {overview.transactions.map((tx) => (
                       <tr key={tx.id}>
-                        <td className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                        <td className="py-2 px-3 font-semibold whitespace-nowrap">
                           {t.txTypeLabels[tx.tx_type] || tx.tx_type}
                         </td>
                         <td
-                          className={`py-2.5 px-3 font-mono-tabular font-bold whitespace-nowrap ${
-                            tx.points_delta >= 0 ? 'text-emerald-400' : 'text-amber-300'
+                          className={`py-2 px-3 font-mono-tabular font-bold whitespace-nowrap ${
+                            tx.points_delta >= 0 ? 'text-emerald-700' : 'text-[#9A7B2C]'
                           }`}
                         >
                           {tx.points_delta >= 0 ? `+${tx.points_delta}` : tx.points_delta}
                         </td>
-                        <td className="py-2.5 px-3 text-[#D6BE82] max-w-xs truncate">
+                        <td className="py-2 px-3 text-[#8C6D1F] max-w-xs truncate">
                           {tx.reason || tx.tx_uid}
                         </td>
-                        <td className="py-2.5 px-3">{tx.status}</td>
-                        <td className="py-2.5 px-3 text-[#D6BE82] whitespace-nowrap">
+                        <td className="py-2 px-3">{tx.status}</td>
+                        <td className="py-2 px-3 text-[#8C6D1F] whitespace-nowrap">
                           {new Date(tx.created_at).toLocaleString()}
                         </td>
                       </tr>
@@ -1342,41 +1360,41 @@ export function GetFreeRewardsSection({
 
       {/* PAY WITH POINTS STORE SUB-TAB */}
       {currentFreeUser && overview && activeSubTab === 'store' && (
-        <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-6">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5">
-              <Sparkles className="w-5 h-5 text-[#E5B83B]" />
-              <h2 className="font-display text-xl font-bold text-[#F3D27A]">
+        <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#C69316]" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
                 {t.pointsStoreTitle}
               </h2>
             </div>
-            <p className="text-xs sm:text-sm text-[#D6BE82]">{t.pointsStoreDesc}</p>
+            <p className="text-xs text-[#8C6D1F]">{t.pointsStoreDesc}</p>
           </div>
 
           {publicProducts.length === 0 ? (
-            <div className="p-6 rounded-xl bg-[#14110A] border border-[#D4AF37]/30 text-center text-xs sm:text-sm text-[#D6BE82]">
+            <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/40 text-center text-xs text-[#8C6D1F]">
               {t.noProducts}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {publicProducts.map((product) => {
                 const canAfford = overview.profile.points_balance >= product.points_price;
                 const isAvailable = product.is_available === 1;
                 return (
                   <div
                     key={product.id}
-                    className="rounded-xl bg-[#14110A] border border-[#D4AF37]/40 p-5 flex flex-col justify-between space-y-4"
+                    className="rounded-xl bg-white border border-[#D4AF37]/70 p-4 flex flex-col justify-between space-y-3"
                   >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <h3 className="font-display text-lg font-bold text-[#F3D27A]">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-display text-sm sm:text-base font-bold text-[#5F4509]">
                           {product.name}
                         </h3>
                         <span
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap ${
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap ${
                             isAvailable
-                              ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-neutral-900 text-neutral-400 border border-neutral-700'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-300'
+                              : 'bg-neutral-100 text-neutral-500 border border-neutral-300'
                           }`}
                         >
                           {isAvailable ? t.available : t.outOfStock}
@@ -1384,37 +1402,57 @@ export function GetFreeRewardsSection({
                       </div>
 
                       {product.description && (
-                        <p className="text-xs text-[#D6BE82] leading-relaxed">
+                        <p className="text-xs text-[#8C6D1F] leading-relaxed">
                           {product.description}
                         </p>
                       )}
 
-                      {product.sample_slots.length > 0 && (
-                        <div className="grid grid-cols-3 gap-2 pt-1">
-                          {product.sample_slots.map((slot) => {
-                            const imgUrl = `/api/get-free/points-store/products/${product.id}/sample-image/${slot}`;
-                            return (
-                              <button
-                                key={slot}
-                                type="button"
-                                onClick={() => setLightboxImageUrl(imgUrl)}
-                                className="aspect-video rounded-lg overflow-hidden border border-[#D4AF37]/40 hover:border-[#E5B83B] bg-black cursor-pointer"
-                              >
-                                <img
+                      {product.sample_slots.length > 0 &&
+                        (sampleAccessRequired && !sampleUnlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => onRequireSampleUnlock?.()}
+                            className="w-full py-2.5 px-3 rounded-xl border border-[#D4AF37]/70 bg-[#FFF7FA] hover:bg-[#FFF0F6] flex items-center justify-center gap-2 text-xs font-bold text-[#7A5B11] cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-[#C69316]" />
+                            <span>
+                              {lang === 'ar'
+                                ? 'العينات محمية · افتح قسم دخول العينات لعرضها'
+                                : 'Samples locked · Unlock SAMPLE ACCESS above to view'}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2 pt-1">
+                            {product.sample_slots.map((slot) => {
+                              const imgUrl = signedSampleUrls[`${product.id}:${slot}`];
+                              if (!imgUrl) {
+                                return (
+                                  <div
+                                    key={slot}
+                                    className="aspect-video rounded-lg border border-[#D4AF37]/30 bg-[#FFF7FA]"
+                                  />
+                                );
+                              }
+                              return (
+                                <ProtectedFreeMedia
+                                  key={slot}
                                   src={imgUrl}
                                   alt={`${product.name} sample ${slot}`}
-                                  className="w-full h-full object-cover"
+                                  watermarkText={watermarkText}
+                                  screenProtection={screenProtection}
+                                  lang={lang}
+                                  onClick={() => setLightboxImageUrl(imgUrl)}
+                                  className="aspect-video rounded-lg border border-[#D4AF37]/70 hover:border-[#C69316] bg-[#FFF7FA]"
                                 />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                              );
+                            })}
+                          </div>
+                        ))}
                     </div>
 
-                    <div className="pt-3 border-t border-[#D4AF37]/25 flex items-center justify-between gap-3">
-                      <div className="inline-flex items-center gap-1.5 text-sm font-bold font-mono-tabular text-[#E5B83B]">
-                        <Coins className="w-4 h-4 shrink-0" />
+                    <div className="pt-2.5 border-t border-[#D4AF37]/30 flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold font-mono-tabular text-[#7A5B11]">
+                        <Coins className="w-4 h-4 shrink-0 text-[#C69316]" />
                         <span>
                           {product.points_price} {t.pts}
                         </span>
@@ -1430,7 +1468,7 @@ export function GetFreeRewardsSection({
                             clientRequestId: makeClientRequestId(),
                           });
                         }}
-                        className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-45 text-white text-xs font-bold uppercase cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
                       >
                         {!isAvailable
                           ? t.outOfStock
@@ -1449,37 +1487,37 @@ export function GetFreeRewardsSection({
 
       {/* MY PURCHASED PRODUCTS SUB-TAB */}
       {currentFreeUser && overview && activeSubTab === 'purchases' && (
-        <section className="rounded-2xl bg-black border border-[#D4AF37]/60 p-6 sm:p-7 shadow-lg space-y-5">
-          <div className="flex items-center gap-2.5">
-            <PackageCheck className="w-5 h-5 text-[#E5B83B]" />
-            <h2 className="font-display text-xl font-bold text-[#F3D27A]">
+        <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
+          <div className="flex items-center gap-2">
+            <PackageCheck className="w-4 h-4 text-[#C69316]" />
+            <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
               {t.myPurchasesTitle}
             </h2>
           </div>
 
           {overview.purchases.length === 0 ? (
-            <div className="p-6 rounded-xl bg-[#14110A] border border-[#D4AF37]/30 text-center text-xs sm:text-sm text-[#D6BE82]">
+            <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/40 text-center text-xs text-[#8C6D1F]">
               {t.noPurchases}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {overview.purchases.map((p) => {
                 const safeDownload = getSafeHttpUrl(p.resolved_download_url);
                 return (
                   <div
                     key={p.id}
-                    className="rounded-xl bg-[#14110A] border border-[#D4AF37]/40 p-5 space-y-3"
+                    className="rounded-xl bg-white border border-[#D4AF37]/70 p-4 space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-bold text-sm text-[#F3D27A]">
+                        <h3 className="font-bold text-sm text-[#5F4509]">
                           {p.product_name_snapshot}
                         </h3>
-                        <p className="text-[11px] font-mono-tabular text-[#D6BE82]">
+                        <p className="text-[11px] font-mono-tabular text-[#8C6D1F]">
                           {p.order_uid} &bull; {p.points_spent} {t.pts}
                         </p>
                       </div>
-                      <span className="text-[11px] text-[#D6BE82]">
+                      <span className="text-[11px] text-[#8C6D1F]">
                         {new Date(p.created_at).toLocaleDateString()}
                       </span>
                     </div>
@@ -1489,9 +1527,9 @@ export function GetFreeRewardsSection({
                         href={safeDownload}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] text-xs font-bold uppercase"
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37]"
                       >
-                        <Download className="w-4 h-4" />
+                        <Download className="w-3.5 h-3.5" />
                         <span>{t.downloadNow}</span>
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
@@ -1507,29 +1545,29 @@ export function GetFreeRewardsSection({
       {/* Confirm Points Purchase Modal */}
       {confirmProduct && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#DFD2B2] rounded-xl w-full max-w-md p-6 shadow-2xl space-y-4 text-[#5F4509]">
+          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-[#5F4509]">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#7A5B11]">{t.confirmPurchaseTitle}</h3>
+              <h3 className="text-base font-bold text-[#7A5B11]">{t.confirmPurchaseTitle}</h3>
               <button
                 type="button"
                 onClick={() => setConfirmProduct(null)}
-                className="p-1 rounded-lg text-[#8C6D1F] hover:bg-[#FAF7F0] cursor-pointer"
+                className="p-1 rounded-lg text-[#8C6D1F] hover:bg-[#FCE7F1] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <p className="text-xs text-[#8C6D1F] leading-relaxed">{t.confirmPurchaseMsg}</p>
-            <div className="p-3.5 rounded-lg bg-[#FCFBF7] border border-[#E8DFC8] space-y-1 text-xs">
+            <div className="p-3.5 rounded-xl bg-white border border-[#D4AF37]/60 space-y-1 text-xs">
               <div className="font-bold text-sm text-[#7A5B11]">
                 {confirmProduct.product.name}
               </div>
-              <div className="font-mono-tabular font-semibold text-[#1D4ED8]">
+              <div className="font-mono-tabular font-semibold text-[#C69316]">
                 {confirmProduct.product.points_price} {t.pts}
               </div>
             </div>
 
             {purchaseError && (
-              <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs">
+              <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs">
                 {purchaseError}
               </div>
             )}
@@ -1538,7 +1576,7 @@ export function GetFreeRewardsSection({
               <button
                 type="button"
                 onClick={() => setConfirmProduct(null)}
-                className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-[#7A5B11] text-xs font-semibold hover:bg-[#FAF7F0] cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-[#D4AF37] bg-white text-[#7A5B11] text-xs font-semibold hover:bg-[#FFF0F6] cursor-pointer"
               >
                 {t.cancel}
               </button>
@@ -1546,7 +1584,7 @@ export function GetFreeRewardsSection({
                 type="button"
                 disabled={purchasing}
                 onClick={() => void handleConfirmPurchase()}
-                className="px-5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase cursor-pointer"
+                className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] disabled:opacity-60 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
               >
                 {purchasing ? '...' : t.confirmPayBtn}
               </button>
@@ -1558,24 +1596,26 @@ export function GetFreeRewardsSection({
       {/* Purchase Success Modal */}
       {purchasedSuccess && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-black border border-[#D4AF37] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 text-[#F3D27A]">
+          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-[#5F4509]">
             <div className="flex items-center justify-between">
-              <div className="inline-flex items-center gap-2 text-emerald-400 font-bold text-sm">
+              <div className="inline-flex items-center gap-2 text-emerald-700 font-bold text-sm">
                 <CheckCircle2 className="w-5 h-5" />
                 <span>{t.purchaseSuccessTitle}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setPurchasedSuccess(null)}
-                className="p-1 text-[#D6BE82] hover:text-white cursor-pointer"
+                className="p-1 text-[#8C6D1F] hover:text-[#5F4509] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#14110A] border border-[#D4AF37]/40 space-y-1.5 text-xs">
-              <div className="text-base font-bold">{purchasedSuccess.product_name_snapshot}</div>
-              <div className="text-[#D6BE82] font-mono-tabular">
+            <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/60 space-y-1.5 text-xs">
+              <div className="text-base font-bold text-[#5F4509]">
+                {purchasedSuccess.product_name_snapshot}
+              </div>
+              <div className="text-[#8C6D1F] font-mono-tabular">
                 {purchasedSuccess.order_uid} &bull; -{purchasedSuccess.points_spent} {t.pts}
               </div>
             </div>
@@ -1585,7 +1625,7 @@ export function GetFreeRewardsSection({
                 href={getSafeHttpUrl(purchasedSuccess.resolved_download_url)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] font-display text-sm font-bold uppercase"
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] font-display text-sm font-bold uppercase border border-[#D4AF37]"
               >
                 <Download className="w-4 h-4" />
                 <span>{t.downloadNow}</span>
@@ -1596,24 +1636,28 @@ export function GetFreeRewardsSection({
         </div>
       )}
 
-      {/* Sample Image Lightbox */}
+      {/* Protected Sample Image Lightbox */}
       {lightboxImageUrl && (
         <div
           className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
           onClick={() => setLightboxImageUrl(null)}
         >
-          <div className="relative max-w-3xl w-full" onClick={(e) => e.stopPropagation()}>
+          <div className="relative max-w-2xl w-full" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               onClick={() => setLightboxImageUrl(null)}
-              className="absolute -top-10 end-0 p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              className="absolute -top-10 end-0 p-2 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
-            <img
+            <ProtectedFreeMedia
               src={lightboxImageUrl}
               alt="Product sample"
-              className="w-full max-h-[80vh] object-contain rounded-xl border border-[#D4AF37]/60 bg-black"
+              watermarkText={watermarkText}
+              screenProtection={screenProtection}
+              lang={lang}
+              className="rounded-2xl border-2 border-[#D4AF37] bg-[#FFF0F6]"
+              imgClassName="w-full max-h-[80vh] object-contain"
             />
           </div>
         </div>

@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import type { Language } from '../types';
 
 export type RewardsAdminSubTab = 'store' | 'ads' | 'users' | 'referrals';
 
@@ -175,10 +176,15 @@ interface AdminRewardsOverviewResponse {
 export function AdminGetFreeRewardsTabs({
   activeTab,
   notify,
+  lang = 'en',
 }: {
   activeTab: RewardsAdminSubTab;
   notify: (type: 'ok' | 'err', text: string) => void;
+  lang?: Language;
 }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<AdminRewardsOverviewResponse | null>(null);
 
@@ -239,11 +245,16 @@ export function AdminGetFreeRewardsTabs({
       setPlacementId(res.adSettings.provider_placement_id || '');
       setPlayerUrl(res.adSettings.provider_video_player_url || '');
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load rewards management.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to load rewards management.', 'فشل تحميل إدارة المكافآت.')
+      );
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, tr]);
 
   useEffect(() => {
     void loadOverview();
@@ -286,10 +297,15 @@ export function AdminGetFreeRewardsTabs({
       setNewAvailable(true);
       setNewEnabled(true);
       setNewSlotFiles({ slot1: null, slot2: null, slot3: null });
-      notify('ok', 'Points store product created.');
+      notify('ok', tr('Points store product created.', 'تم إنشاء منتج متجر النقاط.'));
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to create points product.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to create points product.', 'فشل إنشاء منتج النقاط.')
+      );
     } finally {
       setCreatingProduct(false);
     }
@@ -312,10 +328,13 @@ export function AdminGetFreeRewardsTabs({
         },
       });
       setEditProduct(null);
-      notify('ok', 'Points store product updated.');
+      notify('ok', tr('Points store product updated.', 'تم تحديث منتج متجر النقاط.'));
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update product.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to update product.', 'فشل تحديث المنتج.')
+      );
     } finally {
       setSavingProduct(false);
     }
@@ -330,10 +349,13 @@ export function AdminGetFreeRewardsTabs({
         method: 'POST',
         formData: fd,
       });
-      notify('ok', `Uploaded sample image ${slot}.`);
+      notify('ok', isAr ? `تم رفع صورة العينة #${slot}.` : `Uploaded sample image ${slot}.`);
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to upload sample image.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to upload sample image.', 'فشل رفع صورة العينة.')
+      );
     } finally {
       setUploadingSlotId(null);
     }
@@ -346,10 +368,13 @@ export function AdminGetFreeRewardsTabs({
         `/api/admin/get-free/rewards/products/${productId}/sample-image?slot=${slot}`,
         { method: 'DELETE' }
       );
-      notify('ok', `Removed sample image ${slot}.`);
+      notify('ok', isAr ? `تم حذف صورة العينة #${slot}.` : `Removed sample image ${slot}.`);
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to remove sample image.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to remove sample image.', 'فشل حذف صورة العينة.')
+      );
     } finally {
       setUploadingSlotId(null);
     }
@@ -360,10 +385,13 @@ export function AdminGetFreeRewardsTabs({
       await apiRequest(`/api/admin/get-free/rewards/products/${product.id}`, {
         method: 'DELETE',
       });
-      notify('ok', `Deleted "${product.name}".`);
+      notify('ok', isAr ? `تم حذف "${product.name}".` : `Deleted "${product.name}".`);
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Cannot delete product.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Cannot delete product.', 'لا يمكن حذف المنتج.')
+      );
     }
   }
 
@@ -389,10 +417,15 @@ export function AdminGetFreeRewardsTabs({
       });
       setApiKeyInput('');
       setPostbackSecretInput('');
-      notify('ok', 'Advertisement settings saved securely.');
+      notify('ok', tr('Advertisement settings saved securely.', 'تم حفظ إعدادات الإعلانات بأمان.'));
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save advertisement settings.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to save advertisement settings.', 'فشل حفظ إعدادات الإعلانات.')
+      );
     } finally {
       setSavingAdSettings(false);
     }
@@ -413,10 +446,16 @@ export function AdminGetFreeRewardsTabs({
         },
       });
       setEditingSlot(null);
-      notify('ok', `Ad slot #${editingSlot.slot_number} updated.`);
+      notify(
+        'ok',
+        isAr ? `تم تحديث إعلان #${editingSlot.slot_number}.` : `Ad slot #${editingSlot.slot_number} updated.`
+      );
       await loadOverview();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update ad slot.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to update ad slot.', 'فشل تحديث خانة الإعلان.')
+      );
     } finally {
       setSavingSlot(false);
     }
@@ -432,7 +471,10 @@ export function AdminGetFreeRewardsTabs({
       );
       setSelectedUserDetail(res);
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to load user details.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to load user details.', 'فشل تحميل تفاصيل المستخدم.')
+      );
     } finally {
       setLoadingDetail(false);
     }
@@ -454,12 +496,20 @@ export function AdminGetFreeRewardsTabs({
           },
         }
       );
-      notify('ok', `Adjusted points for User ID ${selectedUserDetail.user.user_code}.`);
+      notify(
+        'ok',
+        isAr
+          ? `تم تعديل النقاط للمستخدم ${selectedUserDetail.user.user_code}.`
+          : `Adjusted points for User ID ${selectedUserDetail.user.user_code}.`
+      );
       setAdjustDelta('');
       setAdjustReason('');
       await Promise.all([openUserDetail(selectedUserDetail.user.id), loadOverview()]);
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to adjust user points.');
+      notify(
+        'err',
+        err instanceof Error ? err.message : tr('Failed to adjust user points.', 'فشل تعديل نقاط المستخدم.')
+      );
     } finally {
       setAdjusting(false);
     }
@@ -477,23 +527,32 @@ export function AdminGetFreeRewardsTabs({
       });
       notify(
         'ok',
-        `FREE STORE User ${res.user.user_code} is now ${
-          res.user.status === 'blocked' ? 'Blocked' : 'Active'
-        }.`
+        isAr
+          ? `حالة حساب ${res.user.user_code} الآن: ${
+              res.user.status === 'blocked' ? 'محظور' : 'نشط'
+            }.`
+          : `FREE STORE User ${res.user.user_code} is now ${
+              res.user.status === 'blocked' ? 'Blocked' : 'Active'
+            }.`
       );
       await loadOverview();
       if (selectedUserDetail && selectedUserDetail.user.id === userId) {
         await openUserDetail(userId);
       }
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to update FREE STORE user status.');
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to update FREE STORE user status.', 'فشل تحديث حالة الحساب.')
+      );
     }
   }
 
   if (loading && !data) {
     return (
       <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 text-center text-sm text-[#9A7B2C]">
-        Loading GET FREE Rewards &amp; Store Management...
+        {tr('Loading Rewards & Store Management...', 'جارٍ تحميل إدارة النقاط والمتجر...')}
       </div>
     );
   }
@@ -519,21 +578,21 @@ export function AdminGetFreeRewardsTabs({
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Points Products</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Points Products', 'منتجات النقاط')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#7A5B11]">
                 {data.products.length}
               </div>
             </div>
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Completed Orders</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Completed Orders', 'الطلبات المكتملة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#7A5B11]">
                 {data.summary.total_orders}
               </div>
             </div>
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Total Points Spent</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Total Points Spent', 'إجمالي النقاط المستبدلة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#1D4ED8]">
-                {data.summary.total_points_spent} pts
+                {data.summary.total_points_spent} {tr('pts', 'نقطة')}
               </div>
             </div>
           </div>
@@ -542,27 +601,27 @@ export function AdminGetFreeRewardsTabs({
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
               <ShoppingBag className="w-4 h-4 text-[#C69316]" />
-              <span>Add PAY WITH POINTS Product</span>
+              <span>{tr('Add PAY WITH POINTS Product', 'إضافة منتج شراء بالنقاط')}</span>
             </h2>
 
             <form onSubmit={handleCreateProduct} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Product Name
+                    {tr('Product Name', 'اسم المنتج')}
                   </label>
                   <input
                     type="text"
                     required
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. VIP Bonus Pack"
+                    placeholder={tr('e.g. VIP Bonus Pack', 'مثال: باقة أفلام مميزة')}
                     className="w-full px-3 py-2 text-sm border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Points Price
+                    {tr('Points Price', 'السعر بالنقاط')}
                   </label>
                   <input
                     type="number"
@@ -575,7 +634,7 @@ export function AdminGetFreeRewardsTabs({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Download URL or Bot Ref
+                    {tr('Download URL or Bot Ref', 'رابط التحميل أو رمز البوت')}
                   </label>
                   <input
                     type="text"
@@ -590,7 +649,7 @@ export function AdminGetFreeRewardsTabs({
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Description
+                  {tr('Description', 'الوصف')}
                 </label>
                 <textarea
                   rows={2}
@@ -604,7 +663,7 @@ export function AdminGetFreeRewardsTabs({
                 {(['slot1', 'slot2', 'slot3'] as const).map((slotKey, i) => (
                   <div key={slotKey}>
                     <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      Sample Image {i + 1} (Optional)
+                      {isAr ? `صورة العينة ${i + 1} (اختياري)` : `Sample Image ${i + 1} (Optional)`}
                     </label>
                     <input
                       type="file"
@@ -629,7 +688,7 @@ export function AdminGetFreeRewardsTabs({
                       checked={newAvailable}
                       onChange={(e) => setNewAvailable(e.target.checked)}
                     />
-                    <span>Available in Stock</span>
+                    <span>{tr('Available in Stock', 'متوفر')}</span>
                   </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
@@ -637,7 +696,7 @@ export function AdminGetFreeRewardsTabs({
                       checked={newEnabled}
                       onChange={(e) => setNewEnabled(e.target.checked)}
                     />
-                    <span>Enabled in Store</span>
+                    <span>{tr('Enabled in Store', 'مفعّل في المتجر')}</span>
                   </label>
                 </div>
 
@@ -647,7 +706,9 @@ export function AdminGetFreeRewardsTabs({
                   className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{creatingProduct ? 'Creating...' : 'Create Product'}</span>
+                  <span>
+                    {creatingProduct ? tr('Creating...', 'جارٍ الإنشاء...') : tr('Create Product', 'إنشاء المنتج')}
+                  </span>
                 </button>
               </div>
             </form>
@@ -656,7 +717,7 @@ export function AdminGetFreeRewardsTabs({
           {/* Products List */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-[#7A5B11]">
-              Points Store Products ({data.products.length})
+              {tr('Points Store Products', 'منتجات متجر النقاط')} ({data.products.length})
             </h2>
             <div className="space-y-3">
               {data.products.map((prod) => (
@@ -669,7 +730,7 @@ export function AdminGetFreeRewardsTabs({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-sm text-[#5F4509]">{prod.name}</span>
                         <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-mono-tabular text-xs font-bold">
-                          {prod.points_price} pts
+                          {prod.points_price} {tr('pts', 'نقطة')}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -678,7 +739,7 @@ export function AdminGetFreeRewardsTabs({
                               : 'bg-neutral-200 text-neutral-700'
                           }`}
                         >
-                          {prod.is_enabled === 1 ? 'Enabled' : 'Disabled'}
+                          {prod.is_enabled === 1 ? tr('Enabled', 'مفعّل') : tr('Disabled', 'معطّل')}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -687,14 +748,14 @@ export function AdminGetFreeRewardsTabs({
                               : 'bg-red-100 text-red-800'
                           }`}
                         >
-                          {prod.is_available === 1 ? 'Available' : 'Out of Stock'}
+                          {prod.is_available === 1 ? tr('Available', 'متاح') : tr('Out of Stock', 'نفد')}
                         </span>
                       </div>
                       {prod.description && (
                         <p className="text-xs text-[#8C6D1F] mt-1">{prod.description}</p>
                       )}
                       <p className="text-[11px] text-[#9A7B2C] font-mono-tabular mt-1 break-all">
-                        Download: {prod.download_url}
+                        {tr('Download:', 'التحميل:')} {prod.download_url}
                       </p>
                     </div>
 
@@ -705,7 +766,7 @@ export function AdminGetFreeRewardsTabs({
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit</span>
+                        <span>{tr('Edit', 'تعديل')}</span>
                       </button>
                       <button
                         type="button"
@@ -713,7 +774,7 @@ export function AdminGetFreeRewardsTabs({
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
+                        <span>{tr('Delete', 'حذف')}</span>
                       </button>
                     </div>
                   </div>
@@ -742,13 +803,13 @@ export function AdminGetFreeRewardsTabs({
                                 onClick={() => void handleRemoveSampleSlot(prod.id, slot)}
                                 className="text-red-700 hover:underline font-semibold cursor-pointer"
                               >
-                                Remove #{slot}
+                                {isAr ? `حذف #${slot}` : `Remove #${slot}`}
                               </button>
                             </div>
                           ) : (
                             <label className="inline-flex items-center gap-1.5 text-[#7A5B11] font-semibold cursor-pointer">
                               <ImagePlus className="w-4 h-4 text-[#1D4ED8]" />
-                              <span>Upload Image #{slot}</span>
+                              <span>{isAr ? `رفع صورة #${slot}` : `Upload Image #${slot}`}</span>
                               <input
                                 type="file"
                                 accept="image/jpeg,image/png,image/webp,image/gif"
@@ -771,24 +832,26 @@ export function AdminGetFreeRewardsTabs({
 
           {/* Points Purchase History */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-bold text-[#7A5B11]">Points Store Purchase History</h2>
+            <h2 className="text-base font-bold text-[#7A5B11]">
+              {tr('Points Store Purchase History', 'سجل مشتريات متجر النقاط')}
+            </h2>
             <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-start border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2.5 px-3">Order</th>
-                    <th className="py-2.5 px-3">User ID</th>
-                    <th className="py-2.5 px-3">Product</th>
-                    <th className="py-2.5 px-3">Points</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Order', 'الطلب')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('User ID', 'معرف المستخدم')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Product', 'المنتج')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Points', 'النقاط')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Status', 'الحالة')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Date', 'التاريخ')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE7D4]">
                   {data.purchases.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-[#9A7B2C]">
-                        No points purchases yet.
+                        {tr('No points purchases yet.', 'لا توجد مشتريات بالنقاط حتى الآن.')}
                       </td>
                     </tr>
                   ) : (
@@ -800,7 +863,7 @@ export function AdminGetFreeRewardsTabs({
                         </td>
                         <td className="py-2.5 px-3 font-semibold">{p.product_name_snapshot}</td>
                         <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#1D4ED8]">
-                          {p.points_spent} pts
+                          {p.points_spent} {tr('pts', 'نقطة')}
                         </td>
                         <td className="py-2.5 px-3">{p.status}</td>
                         <td className="py-2.5 px-3 text-[#8C6D1F]">
@@ -821,23 +884,23 @@ export function AdminGetFreeRewardsTabs({
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Provider Status</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Provider Status', 'حالة مزود الإعلانات')}</div>
               <div className="mt-1 text-base font-bold text-[#7A5B11]">
                 {data.adSettings.is_configured
-                  ? `Active (${data.adSettings.provider_name})`
-                  : 'Not Configured / Disabled'}
+                  ? `${tr('Active', 'نشط')} (${data.adSettings.provider_name})`
+                  : tr('Not Configured / Disabled', 'غير مهيّأ / معطّل')}
               </div>
             </div>
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Verified Video Ads Watched</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Verified Video Ads Watched', 'الإعلانات الموثقة المشاهدة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#7A5B11]">
                 {data.summary.total_completed_ads}
               </div>
             </div>
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Total Ad Points Awarded</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Total Ad Points Awarded', 'إجمالي نقاط الإعلانات الممنوحة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-emerald-700">
-                +{data.summary.total_ad_points} pts
+                +{data.summary.total_ad_points} {tr('pts', 'نقطة')}
               </div>
             </div>
           </div>
@@ -846,15 +909,25 @@ export function AdminGetFreeRewardsTabs({
             <div className="border-b border-[#EFE7D4] pb-3">
               <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
                 <Play className="w-4 h-4 text-[#C69316]" />
-                <span>Rewarded Video Ad Network Configuration (Video-Only S2S)</span>
+                <span>
+                  {tr(
+                    'Rewarded Video Ad Network Configuration (Video-Only S2S)',
+                    'إعدادات شبكة إعلانات الفيديو المكافأة (فيديو فقط S2S)'
+                  )}
+                </span>
               </h2>
               <p className="text-xs text-[#9A7B2C] mt-1">
-                Points (+2 per ad, max 10 ads / 20 points every 12h) are credited strictly when your approved video ad network sends a signed Server-to-Server (S2S) postback. Secrets are AES-256-GCM encrypted and never exposed to visitors.
+                {tr(
+                  'Points (+2 per ad, max 10 ads / 20 points every 12h) are credited strictly when your approved video ad network sends a signed Server-to-Server (S2S) postback.',
+                  'تُضاف النقاط (+2 لكل إعلان، بحد أقصى 10 إعلانات كل 12 ساعة) فقط عند استلام تأكيد S2S موقّع من شبكة الإعلانات.'
+                )}
               </p>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#FCFBF7] border border-[#E8DFC8] space-y-2 text-xs">
-              <div className="font-bold text-[#7A5B11]">S2S Postback Callback Endpoint:</div>
+              <div className="font-bold text-[#7A5B11]">
+                {tr('S2S Postback Callback Endpoint:', 'رابط استلام إشعارات الخادم (S2S Postback):')}
+              </div>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
@@ -872,7 +945,7 @@ export function AdminGetFreeRewardsTabs({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white font-semibold cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  <span>{copiedPostback ? 'Copied' : 'Copy URL'}</span>
+                  <span>{copiedPostback ? tr('Copied', 'تم النسخ') : tr('Copy URL', 'نسخ الرابط')}</span>
                 </button>
               </div>
             </div>
@@ -881,21 +954,21 @@ export function AdminGetFreeRewardsTabs({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Approved Video Ad Provider
+                    {tr('Approved Video Ad Provider', 'مزود إعلانات الفيديو المعتمد')}
                   </label>
                   <select
                     value={providerName}
                     onChange={(e) => setProviderName(e.target.value)}
                     className="w-full px-3 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   >
-                    <option value="none">None (Disabled)</option>
+                    <option value="none">{tr('None (Disabled)', 'لا يوجد (معطّل)')}</option>
                     <option value="lootably">Lootably (Rewarded Video S2S)</option>
-                    <option value="custom_video_postback">Custom Video Network S2S</option>
+                    <option value="custom_video_postback">{tr('Custom Video Network S2S', 'شبكة فيديو مخصصة S2S')}</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Allowed Countries (ISO2 comma-separated, blank = all)
+                    {tr('Allowed Countries (ISO2 comma-separated, blank = all)', 'الدول المسموحة (رموز ISO2، فارغ = الكل)')}
                   </label>
                   <input
                     type="text"
@@ -907,7 +980,7 @@ export function AdminGetFreeRewardsTabs({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Publisher ID
+                    {tr('Publisher ID', 'معرف الناشر (Publisher ID)')}
                   </label>
                   <input
                     type="text"
@@ -918,7 +991,7 @@ export function AdminGetFreeRewardsTabs({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Placement ID
+                    {tr('Placement ID', 'معرف الوحدة (Placement ID)')}
                   </label>
                   <input
                     type="text"
@@ -931,7 +1004,7 @@ export function AdminGetFreeRewardsTabs({
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Provider Video Ad Player URL Template
+                  {tr('Provider Video Ad Player URL Template', 'قالب رابط مشغل إعلان الفيديو')}
                 </label>
                 <input
                   type="url"
@@ -945,10 +1018,10 @@ export function AdminGetFreeRewardsTabs({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    Provider API Key{' '}
+                    {tr('Provider API Key', 'مفتاح API للمزود')}{' '}
                     {data.adSettings.has_api_key && (
                       <span className="text-emerald-700 font-mono-tabular">
-                        (Saved: {data.adSettings.api_key_hint})
+                        ({tr('Saved:', 'محفوظ:')} {data.adSettings.api_key_hint})
                       </span>
                     )}
                   </label>
@@ -957,16 +1030,16 @@ export function AdminGetFreeRewardsTabs({
                     autoComplete="new-password"
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder="Leave blank to keep existing key"
+                    placeholder={tr('Leave blank to keep existing key', 'اتركه فارغاً للإبقاء على المفتاح الحالي')}
                     className="w-full px-3 py-2 text-sm border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    S2S Postback Secret{' '}
+                    {tr('S2S Postback Secret', 'سر التحقق S2S Postback')}{' '}
                     {data.adSettings.has_postback_secret && (
                       <span className="text-emerald-700 font-mono-tabular">
-                        (Saved: {data.adSettings.postback_secret_hint})
+                        ({tr('Saved:', 'محفوظ:')} {data.adSettings.postback_secret_hint})
                       </span>
                     )}
                   </label>
@@ -975,7 +1048,7 @@ export function AdminGetFreeRewardsTabs({
                     autoComplete="new-password"
                     value={postbackSecretInput}
                     onChange={(e) => setPostbackSecretInput(e.target.value)}
-                    placeholder="Leave blank to keep existing secret"
+                    placeholder={tr('Leave blank to keep existing secret', 'اتركه فارغاً للإبقاء على السر الحالي')}
                     className="w-full px-3 py-2 text-sm border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   />
                 </div>
@@ -988,7 +1061,7 @@ export function AdminGetFreeRewardsTabs({
                     checked={adsEnabled}
                     onChange={(e) => setAdsEnabled(e.target.checked)}
                   />
-                  <span>Enable Rewarded Video Ads in GET FREE</span>
+                  <span>{tr('Enable Rewarded Video Ads in FREE STORE', 'تفعيل إعلانات الفيديو المكافأة في المتجر المجاني')}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -997,7 +1070,10 @@ export function AdminGetFreeRewardsTabs({
                     onChange={(e) => setVideoOnlyConfirmed(e.target.checked)}
                   />
                   <span>
-                    Confirm this placement serves VIDEO ADS ONLY (surveys, app installs, and CPA tasks disabled)
+                    {tr(
+                      'Confirm this placement serves VIDEO ADS ONLY (surveys, app installs, and CPA tasks disabled)',
+                      'تأكيد أن هذه الوحدة تعرض إعلانات فيديو فقط (بدون استبيانات أو تحميل تطبيقات)'
+                    )}
                   </span>
                 </label>
               </div>
@@ -1008,7 +1084,11 @@ export function AdminGetFreeRewardsTabs({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{savingAdSettings ? 'Saving...' : 'Save Advertisement Settings'}</span>
+                <span>
+                  {savingAdSettings
+                    ? tr('Saving...', 'جارٍ الحفظ...')
+                    : tr('Save Advertisement Settings', 'حفظ إعدادات الإعلانات')}
+                </span>
               </button>
             </form>
           </section>
@@ -1016,7 +1096,10 @@ export function AdminGetFreeRewardsTabs({
           {/* 10 Video Ad Slots */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-[#7A5B11]">
-              Manage Up to 10 Video Ad Slots (2 pts each, max 20 pts / 12h)
+              {tr(
+                'Manage Up to 10 Video Ad Slots (2 pts each, max 20 pts / 12h)',
+                'إدارة 10 خانات إعلانات فيديو (نقطتان لكل إعلان، بحد أقصى 20 نقطة / 12 ساعة)'
+              )}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {data.adSlots.map((slot) => (
@@ -1029,9 +1112,9 @@ export function AdminGetFreeRewardsTabs({
                       #{slot.slot_number} &mdash; {slot.title}
                     </div>
                     <div className="text-[#9A7B2C] truncate">
-                      Unit: {slot.provider_ad_unit_id || '(uses global placement)'} &bull;{' '}
+                      {tr('Unit:', 'الوحدة:')} {slot.provider_ad_unit_id || tr('(uses global placement)', '(يستخدم الوحدة العامة)')} &bull;{' '}
                       <span className={slot.is_active === 1 ? 'text-emerald-700 font-bold' : 'text-red-700'}>
-                        {slot.is_active === 1 ? 'Active' : 'Disabled'}
+                        {slot.is_active === 1 ? tr('Active', 'نشط') : tr('Disabled', 'معطّل')}
                       </span>
                     </div>
                   </div>
@@ -1040,7 +1123,7 @@ export function AdminGetFreeRewardsTabs({
                     onClick={() => setEditingSlot({ ...slot })}
                     className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white font-semibold shrink-0 cursor-pointer"
                   >
-                    Configure
+                    {tr('Configure', 'ضبط')}
                   </button>
                 </div>
               ))}
@@ -1049,25 +1132,27 @@ export function AdminGetFreeRewardsTabs({
 
           {/* Recent Ad Completion Logs */}
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-bold text-[#7A5B11]">Verified Video Ad Completions</h2>
+            <h2 className="text-base font-bold text-[#7A5B11]">
+              {tr('Verified Video Ad Completions', 'سجل مشاهدات الإعلانات الموثقة')}
+            </h2>
             <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-start border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2.5 px-3">User ID</th>
-                    <th className="py-2.5 px-3">Slot</th>
-                    <th className="py-2.5 px-3">Provider</th>
-                    <th className="py-2.5 px-3">External Tx ID</th>
-                    <th className="py-2.5 px-3">Points</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Completed</th>
+                    <th className="py-2.5 px-3 text-start">{tr('User ID', 'معرف المستخدم')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Slot', 'الخانة')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Provider', 'المزود')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('External Tx ID', 'معرف العملية')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Points', 'النقاط')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Status', 'الحالة')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Completed', 'تاريخ الإكمال')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE7D4]">
                   {data.adCompletions.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-6 text-center text-[#9A7B2C]">
-                        No verified ad completions recorded yet.
+                        {tr('No verified ad completions recorded yet.', 'لا توجد مشاهدات موثقة مسجلة بعد.')}
                       </td>
                     </tr>
                   ) : (
@@ -1101,10 +1186,15 @@ export function AdminGetFreeRewardsTabs({
             <div>
               <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
                 <Coins className="w-4 h-4 text-[#C69316]" />
-                <span>FREE STORE USERS ({data.users.length})</span>
+                <span>
+                  {tr('FREE STORE USERS', 'مستخدمو المتجر المجاني')} ({data.users.length})
+                </span>
               </h2>
               <p className="text-[11px] text-[#9A7B2C] mt-0.5">
-                Isolated FREE STORE accounts (FS User IDs). Completely separate from VIP USERS.
+                {tr(
+                  'Isolated FREE STORE accounts (FS User IDs). Completely separate from VIP USERS.',
+                  'حسابات المتجر المجاني المعزولة تماماً عن مستخدمي VIP.'
+                )}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1114,7 +1204,7 @@ export function AdminGetFreeRewardsTabs({
                   type="text"
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="Search FS User ID, name, contact..."
+                  placeholder={tr('Search FS User ID, name, contact...', 'بحث بالمعرف، الاسم، التواصل...')}
                   className="ps-9 pe-3 py-2 text-xs border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
               </div>
@@ -1129,24 +1219,24 @@ export function AdminGetFreeRewardsTabs({
           </div>
 
           <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-start border-collapse text-xs">
               <thead>
                 <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                  <th className="py-2.5 px-3">FREE STORE ID</th>
-                  <th className="py-2.5 px-3">Username / Contact</th>
-                  <th className="py-2.5 px-3">Activation Code</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Balance</th>
-                  <th className="py-2.5 px-3">Referrals</th>
-                  <th className="py-2.5 px-3">Ads</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
+                  <th className="py-2.5 px-3 text-start">{tr('FREE STORE ID', 'معرف المتجر المجاني')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Username / Contact', 'الاسم / التواصل')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Activation Code', 'رمز التفعيل')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Status', 'الحالة')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Balance', 'الرصيد')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Referrals', 'الإحالات')}</th>
+                  <th className="py-2.5 px-3 text-start">{tr('Ads', 'الإعلانات')}</th>
+                  <th className="py-2.5 px-3 text-end">{tr('Actions', 'الإجراءات')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE7D4]">
                 {filteredUsers.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-8 text-center text-[#9A7B2C]">
-                      No FREE STORE accounts registered yet.
+                      {tr('No FREE STORE accounts registered yet.', 'لا توجد حسابات مسجلة في المتجر المجاني بعد.')}
                     </td>
                   </tr>
                 ) : (
@@ -1170,11 +1260,11 @@ export function AdminGetFreeRewardsTabs({
                               : 'bg-emerald-100 text-emerald-800'
                           }`}
                         >
-                          {u.status === 'blocked' ? 'Blocked' : 'Active'}
+                          {u.status === 'blocked' ? tr('Blocked', 'محظور') : tr('Active', 'نشط')}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#1D4ED8]">
-                        {u.points_balance} pts
+                        {u.points_balance} {tr('pts', 'نقطة')}
                       </td>
                       <td className="py-2.5 px-3 font-mono-tabular">
                         {u.total_referral_count} (+{u.total_referral_points})
@@ -1182,7 +1272,7 @@ export function AdminGetFreeRewardsTabs({
                       <td className="py-2.5 px-3 font-mono-tabular">
                         {u.total_ads_watched} (+{u.total_ad_points})
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-end whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
@@ -1193,7 +1283,7 @@ export function AdminGetFreeRewardsTabs({
                                 : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
                             }`}
                           >
-                            {u.status === 'blocked' ? 'Unblock' : 'Block'}
+                            {u.status === 'blocked' ? tr('Unblock', 'رفع الحظر') : tr('Block', 'حظر')}
                           </button>
                           <button
                             type="button"
@@ -1201,7 +1291,7 @@ export function AdminGetFreeRewardsTabs({
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>Manage</span>
+                            <span>{tr('Manage', 'إدارة')}</span>
                           </button>
                         </div>
                       </td>
@@ -1219,15 +1309,15 @@ export function AdminGetFreeRewardsTabs({
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Total Credited Referrals</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Total Credited Referrals', 'إجمالي الإحالات المعتمدة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-[#7A5B11]">
                 {data.summary.total_referrals}
               </div>
             </div>
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-4">
-              <div className="text-xs text-[#9A7B2C]">Total Referral Points Awarded</div>
+              <div className="text-xs text-[#9A7B2C]">{tr('Total Referral Points Awarded', 'إجمالي نقاط الإحالات الممنوحة')}</div>
               <div className="mt-1 text-2xl font-bold font-mono-tabular text-emerald-700">
-                +{data.summary.total_referral_points} pts
+                +{data.summary.total_referral_points} {tr('pts', 'نقطة')}
               </div>
             </div>
           </div>
@@ -1235,24 +1325,24 @@ export function AdminGetFreeRewardsTabs({
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
               <Users className="w-4 h-4 text-[#C69316]" />
-              <span>Referral History &amp; Anti-Abuse Audit Log</span>
+              <span>{tr('Referral History & Anti-Abuse Audit Log', 'سجل الإحالات ومكافحة الاحتيال')}</span>
             </h2>
             <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-start border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2.5 px-3">Referring User ID</th>
-                    <th className="py-2.5 px-3">Referred User ID</th>
-                    <th className="py-2.5 px-3">Registration Date</th>
-                    <th className="py-2.5 px-3">Reward</th>
-                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Referring User ID', 'معرف المُحيل')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Referred User ID', 'معرف المُحال')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Registration Date', 'تاريخ التسجيل')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Reward', 'المكافأة')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('Status', 'الحالة')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE7D4]">
                   {data.referrals.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-6 text-center text-[#9A7B2C]">
-                        No referrals recorded yet.
+                        {tr('No referrals recorded yet.', 'لا توجد إحالات مسجلة بعد.')}
                       </td>
                     </tr>
                   ) : (
@@ -1268,7 +1358,7 @@ export function AdminGetFreeRewardsTabs({
                           {new Date(r.created_at).toLocaleString()}
                         </td>
                         <td className="py-2.5 px-3 font-mono-tabular font-bold text-emerald-700">
-                          +{r.points_awarded} pts
+                          +{r.points_awarded} {tr('pts', 'نقطة')}
                         </td>
                         <td className="py-2.5 px-3">
                           <span
@@ -1301,7 +1391,9 @@ export function AdminGetFreeRewardsTabs({
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#7A5B11]">Edit Points Product</h3>
+              <h3 className="text-lg font-bold text-[#7A5B11]">
+                {tr('Edit Points Product', 'تعديل منتج النقاط')}
+              </h3>
               <button
                 type="button"
                 onClick={() => setEditProduct(null)}
@@ -1312,7 +1404,9 @@ export function AdminGetFreeRewardsTabs({
             </div>
             <form onSubmit={handleSaveEditProduct} className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">Name</label>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr('Name', 'الاسم')}
+                </label>
                 <input
                   type="text"
                   required
@@ -1325,7 +1419,7 @@ export function AdminGetFreeRewardsTabs({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Points Price
+                  {tr('Points Price', 'السعر بالنقاط')}
                 </label>
                 <input
                   type="number"
@@ -1342,7 +1436,7 @@ export function AdminGetFreeRewardsTabs({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Download URL / Delivery Ref
+                  {tr('Download URL / Delivery Ref', 'رابط التحميل / رمز البوت')}
                 </label>
                 <input
                   type="text"
@@ -1356,7 +1450,7 @@ export function AdminGetFreeRewardsTabs({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Description
+                  {tr('Description', 'الوصف')}
                 </label>
                 <textarea
                   rows={2}
@@ -1378,7 +1472,7 @@ export function AdminGetFreeRewardsTabs({
                       )
                     }
                   />
-                  <span>Available</span>
+                  <span>{tr('Available', 'متاح')}</span>
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
@@ -1390,7 +1484,7 @@ export function AdminGetFreeRewardsTabs({
                       )
                     }
                   />
-                  <span>Enabled</span>
+                  <span>{tr('Enabled', 'مفعّل')}</span>
                 </label>
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1399,14 +1493,14 @@ export function AdminGetFreeRewardsTabs({
                   onClick={() => setEditProduct(null)}
                   className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-xs font-semibold"
                 >
-                  Cancel
+                  {tr('Cancel', 'إلغاء')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingProduct}
                   className="px-4 py-2 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
                 >
-                  {savingProduct ? 'Saving...' : 'Save Changes'}
+                  {savingProduct ? tr('Saving...', 'جارٍ الحفظ...') : tr('Save Changes', 'حفظ التغييرات')}
                 </button>
               </div>
             </form>
@@ -1420,7 +1514,9 @@ export function AdminGetFreeRewardsTabs({
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-[#7A5B11]">
-                Configure Video Ad Slot #{editingSlot.slot_number}
+                {isAr
+                  ? `ضبط خانة إعلان الفيديو #${editingSlot.slot_number}`
+                  : `Configure Video Ad Slot #${editingSlot.slot_number}`}
               </h3>
               <button
                 type="button"
@@ -1433,7 +1529,7 @@ export function AdminGetFreeRewardsTabs({
             <form onSubmit={handleSaveSlot} className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Slot Title
+                  {tr('Slot Title', 'عنوان الخانة')}
                 </label>
                 <input
                   type="text"
@@ -1447,7 +1543,7 @@ export function AdminGetFreeRewardsTabs({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Provider Ad Unit / Placement Override
+                  {tr('Provider Ad Unit / Placement Override', 'تجاوز معرف وحدة الإعلان')}
                 </label>
                 <input
                   type="text"
@@ -1462,7 +1558,7 @@ export function AdminGetFreeRewardsTabs({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  Optional Custom Video Player URL Override
+                  {tr('Optional Custom Video Player URL Override', 'رابط مخصص لمشغل الفيديو (اختياري)')}
                 </label>
                 <input
                   type="url"
@@ -1483,7 +1579,7 @@ export function AdminGetFreeRewardsTabs({
                     )
                   }
                 />
-                <span>Slot Active</span>
+                <span>{tr('Slot Active', 'الخانة نشطة')}</span>
               </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1491,14 +1587,14 @@ export function AdminGetFreeRewardsTabs({
                   onClick={() => setEditingSlot(null)}
                   className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-xs font-semibold"
                 >
-                  Cancel
+                  {tr('Cancel', 'إلغاء')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingSlot}
                   className="px-4 py-2 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
                 >
-                  {savingSlot ? 'Saving...' : 'Save Slot'}
+                  {savingSlot ? tr('Saving...', 'جارٍ الحفظ...') : tr('Save Slot', 'حفظ الخانة')}
                 </button>
               </div>
             </form>
@@ -1511,20 +1607,23 @@ export function AdminGetFreeRewardsTabs({
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-5">
             {loadingDetail && !selectedUserDetail ? (
-              <div className="py-10 text-center text-sm text-[#9A7B2C]">Loading user details...</div>
+              <div className="py-10 text-center text-sm text-[#9A7B2C]">
+                {tr('Loading user details...', 'جارٍ تحميل تفاصيل المستخدم...')}
+              </div>
             ) : selectedUserDetail ? (
               <>
                 <div className="flex items-start justify-between gap-4 border-b border-[#EFE7D4] pb-3">
                   <div>
                     <h3 className="text-lg font-bold text-[#7A5B11]">
-                      FREE STORE ID {selectedUserDetail.user.user_code} ({selectedUserDetail.user.username})
+                      {tr('FREE STORE ID', 'معرف المتجر المجاني')} {selectedUserDetail.user.user_code} (
+                      {selectedUserDetail.user.username})
                     </h3>
                     <p className="text-xs text-[#8C6D1F]">
-                      {selectedUserDetail.user.contact_value} &bull; Referral Code:{' '}
+                      {selectedUserDetail.user.contact_value} &bull; {tr('Referral Code:', 'رمز الإحالة:')}{' '}
                       <span className="font-mono-tabular font-bold">
                         {selectedUserDetail.profile.referral_code}
                       </span>{' '}
-                      &bull; Activation Code:{' '}
+                      &bull; {tr('Activation Code:', 'رمز التفعيل:')}{' '}
                       <span className="font-mono-tabular font-bold">
                         {selectedUserDetail.user.activation_code_used || '—'}
                       </span>
@@ -1546,8 +1645,8 @@ export function AdminGetFreeRewardsTabs({
                       }`}
                     >
                       {selectedUserDetail.user.status === 'blocked'
-                        ? 'Unblock Account'
-                        : 'Block Account'}
+                        ? tr('Unblock Account', 'رفع حظر الحساب')
+                        : tr('Block Account', 'حظر الحساب')}
                     </button>
                     <button
                       type="button"
@@ -1561,20 +1660,20 @@ export function AdminGetFreeRewardsTabs({
 
                 <div className="grid grid-cols-3 gap-3 text-xs">
                   <div className="p-3 rounded-lg bg-[#FCFBF7] border border-[#EFE7D4]">
-                    <div className="text-[#9A7B2C]">Current Balance</div>
+                    <div className="text-[#9A7B2C]">{tr('Current Balance', 'الرصيد الحالي')}</div>
                     <div className="mt-1 text-xl font-bold font-mono-tabular text-[#1D4ED8]">
-                      {selectedUserDetail.profile.points_balance} pts
+                      {selectedUserDetail.profile.points_balance} {tr('pts', 'نقطة')}
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-[#FCFBF7] border border-[#EFE7D4]">
-                    <div className="text-[#9A7B2C]">Referrals</div>
+                    <div className="text-[#9A7B2C]">{tr('Referrals', 'الإحالات')}</div>
                     <div className="mt-1 text-xl font-bold font-mono-tabular text-[#7A5B11]">
                       {selectedUserDetail.profile.total_referral_count} (+
                       {selectedUserDetail.profile.total_referral_points})
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-[#FCFBF7] border border-[#EFE7D4]">
-                    <div className="text-[#9A7B2C]">Video Ads Watched</div>
+                    <div className="text-[#9A7B2C]">{tr('Video Ads Watched', 'إعلانات الفيديو')}</div>
                     <div className="mt-1 text-xl font-bold font-mono-tabular text-[#7A5B11]">
                       {selectedUserDetail.profile.total_ads_watched} (+
                       {selectedUserDetail.profile.total_ad_points})
@@ -1589,7 +1688,12 @@ export function AdminGetFreeRewardsTabs({
                 >
                   <div className="text-xs font-bold text-[#7A5B11] flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 text-[#1D4ED8]" />
-                    <span>Manual Points Adjustment (Audited with Admin Identity)</span>
+                    <span>
+                      {tr(
+                        'Manual Points Adjustment (Audited with Admin Identity)',
+                        'تعديل النقاط يدوياً (مسجل بهوية المدير)'
+                      )}
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <input
@@ -1597,7 +1701,7 @@ export function AdminGetFreeRewardsTabs({
                       required
                       value={adjustDelta}
                       onChange={(e) => setAdjustDelta(e.target.value)}
-                      placeholder="e.g. 10 or -5"
+                      placeholder={tr('e.g. 10 or -5', 'مثال: 10 أو -5')}
                       className="px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
                     />
                     <input
@@ -1606,7 +1710,7 @@ export function AdminGetFreeRewardsTabs({
                       minLength={2}
                       value={adjustReason}
                       onChange={(e) => setAdjustReason(e.target.value)}
-                      placeholder="Reason (required)"
+                      placeholder={tr('Reason (required)', 'السبب (مطلوب)')}
                       className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
                     />
                   </div>
@@ -1615,21 +1719,25 @@ export function AdminGetFreeRewardsTabs({
                     disabled={adjusting}
                     className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase cursor-pointer"
                   >
-                    {adjusting ? 'Applying...' : 'Apply Points Adjustment'}
+                    {adjusting
+                      ? tr('Applying...', 'جارٍ التطبيق...')
+                      : tr('Apply Points Adjustment', 'تطبيق تعديل النقاط')}
                   </button>
                 </form>
 
                 {/* Recent Ledger for User */}
                 <div className="space-y-2">
-                  <div className="text-xs font-bold text-[#7A5B11]">Recent Transactions</div>
+                  <div className="text-xs font-bold text-[#7A5B11]">
+                    {tr('Recent Transactions', 'أحدث العمليات')}
+                  </div>
                   <div className="max-h-56 overflow-y-auto border border-[#EFE7D4] rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs">
+                    <table className="w-full text-start border-collapse text-xs">
                       <thead>
                         <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4]">
-                          <th className="py-2 px-3">Type</th>
-                          <th className="py-2 px-3">Delta</th>
-                          <th className="py-2 px-3">After</th>
-                          <th className="py-2 px-3">Reason / Admin</th>
+                          <th className="py-2 px-3 text-start">{tr('Type', 'النوع')}</th>
+                          <th className="py-2 px-3 text-start">{tr('Delta', 'التغيير')}</th>
+                          <th className="py-2 px-3 text-start">{tr('After', 'بعد')}</th>
+                          <th className="py-2 px-3 text-start">{tr('Reason / Admin', 'السبب / المدير')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFE7D4]">
@@ -1646,7 +1754,7 @@ export function AdminGetFreeRewardsTabs({
                             <td className="py-2 px-3 font-mono-tabular">{tx.balance_after}</td>
                             <td className="py-2 px-3 text-[#8C6D1F]">
                               {tx.reason}
-                              {tx.admin_username ? ` (by ${tx.admin_username})` : ''}
+                              {tx.admin_username ? ` (${tx.admin_username})` : ''}
                             </td>
                           </tr>
                         ))}

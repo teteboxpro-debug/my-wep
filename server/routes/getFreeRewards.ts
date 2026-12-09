@@ -42,6 +42,7 @@ import {
 } from '../getFreeRewardsDb.ts';
 import { getGetFreeSettings } from '../getFreeDb.ts';
 import {
+  ADMIN_COOKIE_NAME,
   createFreeStoreSession,
   DEVICE_COOKIE_NAME,
   DEVICE_COOKIE_TTL_MS,
@@ -61,8 +62,10 @@ import {
   resolveSafeStoragePath,
   setSessionCookie,
   STORAGE_DIR,
+  timingSafeEqualStr,
   validateImageMagicBytes,
   validateSafeUrl,
+  verifyServerPayload,
 } from '../security.ts';
 import {
   logAdminAudit,
@@ -488,8 +491,36 @@ getFreeRewardsRouter.get('/points-store/products', (_req, res) => {
   res.json({ ok: true, products });
 });
 
+function hasValidAdminCookie(req: import('express').Request): boolean {
+  const rawAdminToken = req.cookies?.[ADMIN_COOKIE_NAME] as string | undefined;
+  if (!rawAdminToken) return false;
+  try {
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT s.subject_id
+         FROM sessions s
+         JOIN admins a ON a.id = s.subject_id
+         WHERE s.token_hash = ? AND s.role = 'admin' AND s.expires_at > ?`
+      )
+      .get(hashToken(rawAdminToken), new Date().toISOString()) as
+      | { subject_id: number }
+      | undefined;
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+function sha256HexLocal(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
 /**
- * Serves sample images for enabled PAY WITH POINTS products safely from STORAGE_DIR.
+ * Serves sample images for PAY WITH POINTS products safely from STORAGE_DIR.
+ * When Sample Access Protection or Protected Media Access is enabled,
+ * direct permanent unauthenticated URLs are blocked and require a short-lived signed ?mt= token
+ * (or a valid Admin session cookie for dashboard previews).
  */
 getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, res) => {
   const productId = parsePositiveId(req.params.id);
@@ -500,9 +531,48 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
   }
 
   const product = getPointsProductById(productId);
-  if (!product || product.is_enabled !== 1) {
+  if (!product) {
     res.status(404).json({ error: 'Product not found.' });
     return;
+  }
+
+  const isAdminViewer = hasValidAdminCookie(req);
+  if (!isAdminViewer && product.is_enabled !== 1) {
+    res.status(404).json({ error: 'Product not found.' });
+    return;
+  }
+
+  const settings = getGetFreeSettings();
+  const sampleRequired =
+    settings.sample_access_enabled === 1 && Boolean(settings.sample_access_password_hash);
+  const protectedMedia = settings.screen_protected_media_enabled === 1;
+
+  if (!isAdminViewer && (sampleRequired || protectedMedia)) {
+    const rawMt = typeof req.query.mt === 'string' ? req.query.mt : '';
+    const parsed = verifyServerPayload(rawMt, 'get_free_sample_media');
+    if (!parsed) {
+      res.status(401).json({ error: 'Protected media token missing or expired.' });
+      return;
+    }
+
+    const expectedEntryDigest = sha256HexLocal((settings.access_code || '').trim());
+    const expectedSampleDigest = sampleRequired
+      ? sha256HexLocal(settings.sample_access_password_hash || '')
+      : '';
+
+    const tokenMatchesMedia =
+      Number(parsed.productId) === productId &&
+      Number(parsed.slot) === slot &&
+      typeof parsed.entryDigest === 'string' &&
+      timingSafeEqualStr(parsed.entryDigest, expectedEntryDigest) &&
+      (!sampleRequired ||
+        (typeof parsed.sampleDigest === 'string' &&
+          timingSafeEqualStr(parsed.sampleDigest, expectedSampleDigest)));
+
+    if (!tokenMatchesMedia) {
+      res.status(403).json({ error: 'Protected media access denied.' });
+      return;
+    }
   }
 
   const filename =
@@ -524,7 +594,13 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
   }
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Content-Disposition', 'inline');
+  if (sampleRequired || protectedMedia) {
+    res.setHeader('Cache-Control', 'no-store, private, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+  }
   res.sendFile(resolved);
 });
 

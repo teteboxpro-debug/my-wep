@@ -77,7 +77,7 @@ export function AdminLoginView({
           setLockRemainingSec(err.data.remainingSec);
         }
       } else {
-        setError('Unable to sign in.');
+        setError(lang === 'ar' ? 'تعذر تسجيل الدخول.' : 'Unable to sign in.');
       }
     } finally {
       setLoading(false);
@@ -106,7 +106,7 @@ export function AdminLoginView({
           setLockRemainingSec(err.data.remainingSec);
         }
       } else {
-        setError('Unable to verify 2FA code.');
+        setError(lang === 'ar' ? 'تعذر التحقق من رمز المصادقة الثنائية.' : 'Unable to verify 2FA code.');
       }
     } finally {
       setLoading(false);
@@ -146,7 +146,9 @@ export function AdminLoginView({
 
           <p className="mb-5 text-xs text-[#9A7B2C] border-b border-[#EFE7D4] pb-4">
             {challengeToken
-              ? `Enter the 6-digit authenticator code or a one-time recovery code for "${challengeUsername}".`
+              ? lang === 'ar'
+                ? `أدخل رمز تطبيق المصادقة المكون من 6 أرقام أو رمز الاسترداد للحساب "${challengeUsername}".`
+                : `Enter the 6-digit authenticator code or a one-time recovery code for "${challengeUsername}".`
               : t.adminLockoutWarning}
           </p>
 
@@ -239,7 +241,7 @@ export function AdminLoginView({
                   htmlFor="admin-totp-code"
                   className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
                 >
-                  Authenticator / Recovery Code
+                  {lang === 'ar' ? 'رمز المصادقة / الاسترداد' : 'Authenticator / Recovery Code'}
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
@@ -280,7 +282,11 @@ export function AdminLoginView({
                   disabled={loading || lockRemainingSec > 0}
                   className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
-                  {loading ? t.signingIn : 'VERIFY 2FA & SIGN IN'}
+                  {loading
+                    ? t.signingIn
+                    : lang === 'ar'
+                    ? 'التحقق والدخول'
+                    : 'VERIFY 2FA & SIGN IN'}
                 </button>
                 <button
                   type="button"
@@ -291,7 +297,7 @@ export function AdminLoginView({
                   }}
                   className="w-full py-2 px-4 rounded-lg border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] text-xs font-semibold cursor-pointer"
                 >
-                  Back to Password Login
+                  {lang === 'ar' ? 'العودة لتسجيل الدخول بكلمة المرور' : 'Back to Password Login'}
                 </button>
               </div>
             </form>
