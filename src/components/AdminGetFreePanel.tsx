@@ -599,7 +599,7 @@ export function AdminGetFreePanel() {
                 FREE STORE ACCOUNT ACTIVATION CODES
               </h2>
               <p className="text-xs text-[#9A7B2C] mt-0.5">
-                Manually create activation codes required for FREE STORE account registration. Codes are never generated automatically and are strictly separate from VIP codes, entry passwords, and video download codes.
+                Legacy / optional activation codes archive (no longer required for FREE STORE account registration; strictly separate from VIP codes, entry passwords, and video download codes).
               </p>
             </div>
             <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">

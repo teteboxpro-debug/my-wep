@@ -57,6 +57,7 @@ import {
   AdminTopupRequestsPanel,
 } from './AdminBalancePanels';
 import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
+import { AdminFraudProtectionPanel } from './AdminFraudProtectionPanel';
 import { AdminGetFreePanel } from './AdminGetFreePanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
@@ -84,6 +85,7 @@ type AdminSection =
   | 'balance-history'
   | 'delivery-bot'
   | 'get-free'
+  | 'fraud-protection'
   | 'app-downloads'
   | 'settings'
   | 'admin-account';
@@ -1105,6 +1107,11 @@ export function AdminDashboard({
     { id: 'balance-history', label: 'BALANCE TRANSACTION HISTORY', icon: History },
     { id: 'delivery-bot', label: 'DELIVERY BOT SETTINGS', icon: Bot },
     { id: 'get-free', label: 'FREE STORE & CLOUD SETTINGS', icon: Sparkles },
+    {
+      id: 'fraud-protection',
+      label: 'DEVICE & REFERRAL FRAUD PROTECTION',
+      icon: ShieldCheck,
+    },
     { id: 'app-downloads', label: 'App Download Links', icon: Smartphone },
     { id: 'settings', label: 'VIP STORE & GENERAL SETTINGS', icon: Settings },
     {
@@ -3444,6 +3451,9 @@ export function AdminDashboard({
 
           {/* ================= GET FREE MANAGEMENT ================= */}
           {section === 'get-free' && <AdminGetFreePanel />}
+
+          {/* ================= DEVICE & REFERRAL FRAUD PROTECTION ================= */}
+          {section === 'fraud-protection' && <AdminFraudProtectionPanel />}
         </main>
       </div>
 

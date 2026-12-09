@@ -6,25 +6,34 @@ import multer from 'multer';
 import { getDb } from '../db.ts';
 import {
   adjustUserPointsByAdmin,
+  approveReferralRewardByAdmin,
   authenticateFreeStoreUser,
   createFreeStoreActivationCode,
   createPointsProduct,
   deleteFreeStoreActivationCode,
   deletePointsProduct,
+  getAdminDeviceFraudDashboard,
   getAdminGetFreeRewardsDashboard,
   getAdminUserRewardsDetail,
   getPointsProductById,
   GetFreeRewardsError,
+  getRelatedAccountsForDevice,
   getUserRewardsOverview,
   hashSignal,
   isPointsProductSampleReferenced,
+  linkDeviceOnFreeStoreLogin,
   listFreeStoreActivationCodes,
   listPointsProducts,
+  markFreeStoreRegistrationLegitimate,
   purchasePointsProduct,
+  recordClientFraudAttempt,
   registerFreeStoreUser,
+  rejectReferralRewardByAdmin,
+  setDeviceReferralRestrictionByAdmin,
   setFreeStoreUserStatusByAdmin,
   setPointsProductSampleImage,
   startVideoAdWatchSession,
+  syncDeviceIdentityRecord,
   toggleFreeStoreActivationCode,
   updateAdSettingsFromAdmin,
   updateGetFreeAdSlot,
@@ -34,11 +43,15 @@ import {
 import { getGetFreeSettings } from '../getFreeDb.ts';
 import {
   createFreeStoreSession,
+  DEVICE_COOKIE_NAME,
+  DEVICE_COOKIE_TTL_MS,
   FREE_STORE_COOKIE_NAME,
   FREE_STORE_SESSION_TTL_MS,
   requireAdmin,
   requireAuthenticatedFreeUser,
   revokeFreeStoreSessionToken,
+  signDeviceToken,
+  verifySignedDeviceToken,
 } from '../middleware.ts';
 import {
   clearSessionCookie,
@@ -95,6 +108,12 @@ const postbackLimiter = createRateLimiter({
   keyPrefix: 'gf_ad_postback',
 });
 
+const deviceSyncLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 60,
+  keyPrefix: 'gf_device_sync',
+});
+
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
   if (!Number.isInteger(num) || num <= 0) return null;
@@ -119,14 +138,86 @@ export const getFreeRewardsRouter = Router();
 
 // ================= ISOLATED FREE STORE AUTH ROUTES =================
 
+getFreeRewardsRouter.post('/device/sync', deviceSyncLimiter, (req, res) => {
+  try {
+    const rawCookie = req.cookies?.[DEVICE_COOKIE_NAME] as string | undefined;
+    const tokenRes = verifySignedDeviceToken(rawCookie);
+    const clientDeviceId =
+      typeof req.body?.clientDeviceId === 'string' ? req.body.clientDeviceId : null;
+    const browserFingerprint =
+      typeof req.body?.browserFingerprint === 'string' ? req.body.browserFingerprint : null;
+
+    const synced = syncDeviceIdentityRecord({
+      cookieRawDeviceId: tokenRes.valid ? tokenRes.rawDeviceId : null,
+      cookieTampered: tokenRes.tampered,
+      clientDeviceIdRaw: clientDeviceId,
+      browserFingerprintRaw: browserFingerprint,
+      ip: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+
+    if (synced.issueNewCookieRawId) {
+      setSessionCookie(
+        res,
+        req,
+        DEVICE_COOKIE_NAME,
+        signDeviceToken(synced.issueNewCookieRawId),
+        DEVICE_COOKIE_TTL_MS
+      );
+    }
+
+    res.json({ ok: true, synced: true });
+  } catch {
+    res.status(500).json({ error: 'Unable to synchronize device verification.' });
+  }
+});
+
 getFreeRewardsRouter.get('/auth/me', requireAuthenticatedFreeUser, (req, res) => {
   res.json({ user: req.freeUser });
 });
 
 getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res) => {
   try {
-    const activationCode =
-      typeof req.body?.activationCode === 'string' ? req.body.activationCode : '';
+    const bodyObj =
+      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+
+    // Strictly reject any client-side attempts to supply server-managed privilege/reward/device fields
+    const protectedFields = [
+      'points_balance',
+      'pointsBalance',
+      'status',
+      'referralStatus',
+      'referralApplied',
+      'pointsAwarded',
+      'rewardStatus',
+      'referral_reward_claimed',
+      'device_id',
+      'deviceId',
+      'device_uid',
+      'deviceUid',
+      'is_flagged_multi_account',
+      'risk_level',
+      'riskLevel',
+    ];
+    const tamperedKeys = protectedFields.filter((k) =>
+      Object.prototype.hasOwnProperty.call(bodyObj, k)
+    );
+    if (tamperedKeys.length > 0) {
+      recordClientFraudAttempt({
+        attemptType: 'CLIENT_MANIPULATION',
+        riskLevel: 'HIGH',
+        details: `Blocked manipulated registration payload containing protected field(s): ${tamperedKeys.join(
+          ', '
+        )}`,
+        ipHash: hashSignal(getClientIp(req)),
+      });
+      res.status(400).json({
+        error: 'Unexpected protected fields in registration request.',
+        code: 'CLIENT_MANIPULATION',
+      });
+      return;
+    }
+
     const contactType =
       typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
     const contactValue =
@@ -137,6 +228,9 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
     const rawReferralCode =
       typeof req.body?.referralCode === 'string' ? req.body.referralCode : '';
+
+    const rawDeviceCookie = req.cookies?.[DEVICE_COOKIE_NAME] as string | undefined;
+    const deviceCookieCheck = verifySignedDeviceToken(rawDeviceCookie);
 
     let actorFreeSessionUserId: number | null = null;
     const existingFreeToken = req.cookies?.[FREE_STORE_COOKIE_NAME] as string | undefined;
@@ -156,8 +250,8 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       }
     }
 
+    const clientIp = getClientIp(req);
     const result = await registerFreeStoreUser({
-      activationCode,
       contactType,
       contactValue,
       username,
@@ -165,14 +259,30 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       confirmPassword,
       rawReferralCode,
       actorFreeSessionUserId,
-      ipHash: hashSignal(getClientIp(req)),
+      ip: clientIp,
+      ipHash: hashSignal(clientIp),
       uaHash: hashSignal(String(req.headers['user-agent'] || '')),
+      cookieRawDeviceId: deviceCookieCheck.valid ? deviceCookieCheck.rawDeviceId : null,
+      cookieWasMissing: !deviceCookieCheck.valid && !deviceCookieCheck.tampered,
+      cookieTampered: deviceCookieCheck.tampered,
+      clientDeviceIdRaw: req.body?.clientDeviceId,
+      browserFingerprintRaw: req.body?.browserFingerprint,
     });
+
+    if (result.issueNewCookieRawId) {
+      setSessionCookie(
+        res,
+        req,
+        DEVICE_COOKIE_NAME,
+        signDeviceToken(result.issueNewCookieRawId),
+        DEVICE_COOKIE_TTL_MS
+      );
+    }
 
     const { token, expiresAt } = createFreeStoreSession(
       result.user.id,
       FREE_STORE_SESSION_TTL_MS,
-      getClientIp(req)
+      clientIp
     );
     setSessionCookie(res, req, FREE_STORE_COOKIE_NAME, token, FREE_STORE_SESSION_TTL_MS);
 
@@ -233,10 +343,38 @@ getFreeRewardsRouter.post('/auth/login', freeAuthLimiter, async (req, res) => {
       return;
     }
 
+    const clientIp = getClientIp(req);
+    const rawDeviceCookie = req.cookies?.[DEVICE_COOKIE_NAME] as string | undefined;
+    const deviceCookieCheck = verifySignedDeviceToken(rawDeviceCookie);
+    try {
+      const linkRes = linkDeviceOnFreeStoreLogin({
+        freeUserId: authRes.user.id,
+        cookieRawDeviceId: deviceCookieCheck.valid ? deviceCookieCheck.rawDeviceId : null,
+        cookieTampered: deviceCookieCheck.tampered,
+        clientDeviceIdRaw:
+          typeof req.body?.clientDeviceId === 'string' ? req.body.clientDeviceId : null,
+        browserFingerprintRaw:
+          typeof req.body?.browserFingerprint === 'string' ? req.body.browserFingerprint : null,
+        ip: clientIp,
+        userAgent: String(req.headers['user-agent'] || ''),
+      });
+      if (linkRes.issueNewCookieRawId) {
+        setSessionCookie(
+          res,
+          req,
+          DEVICE_COOKIE_NAME,
+          signDeviceToken(linkRes.issueNewCookieRawId),
+          DEVICE_COOKIE_TTL_MS
+        );
+      }
+    } catch {
+      // Do not fail valid sign-in if device linking throws non-fatally
+    }
+
     const { token, expiresAt } = createFreeStoreSession(
       authRes.user.id,
       FREE_STORE_SESSION_TTL_MS,
-      getClientIp(req)
+      clientIp
     );
     setSessionCookie(res, req, FREE_STORE_COOKIE_NAME, token, FREE_STORE_SESSION_TTL_MS);
 
@@ -1047,5 +1185,172 @@ getFreeRewardsAdminRouter.delete('/activation-codes/:id', (req, res) => {
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete FREE STORE activation code.' });
+  }
+});
+
+// ================= ADMIN DEVICE & REFERRAL FRAUD PROTECTION =================
+
+getFreeRewardsAdminRouter.get('/fraud/overview', (_req, res) => {
+  try {
+    const data = getAdminDeviceFraudDashboard();
+    res.json({ ok: true, ...data });
+  } catch {
+    res.status(500).json({ error: 'Failed to load device and referral fraud protection data.' });
+  }
+});
+
+getFreeRewardsAdminRouter.get('/fraud/devices/:deviceId/accounts', (req, res) => {
+  try {
+    const deviceId = parsePositiveId(req.params.deviceId);
+    if (!deviceId) {
+      res.status(400).json({ error: 'Invalid device ID.' });
+      return;
+    }
+    const detail = getRelatedAccountsForDevice(deviceId);
+    res.json({ ok: true, ...detail });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load related accounts for device.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/fraud/referrals/:referralId/approve', (req, res) => {
+  try {
+    const referralId = parsePositiveId(req.params.referralId);
+    if (!referralId) {
+      res.status(400).json({ error: 'Invalid referral ID.' });
+      return;
+    }
+    const result = approveReferralRewardByAdmin({
+      referralId,
+      adminUsername: req.admin!.username,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FRAUD_REFERRAL_APPROVED',
+      targetType: 'free_store_referral',
+      targetId: referralId,
+      details: `Approved referral #${referralId} (+${result.points_awarded} pts to ${result.referrer_user_code})`,
+      req,
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to approve referral reward.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/fraud/referrals/:referralId/reject', (req, res) => {
+  try {
+    const referralId = parsePositiveId(req.params.referralId);
+    if (!referralId) {
+      res.status(400).json({ error: 'Invalid referral ID.' });
+      return;
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+    const result = rejectReferralRewardByAdmin({
+      referralId,
+      reason,
+      adminUsername: req.admin!.username,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FRAUD_REFERRAL_REJECTED',
+      targetType: 'free_store_referral',
+      targetId: referralId,
+      details: `Rejected referral #${referralId} (${result.referred_user_code})`,
+      req,
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to reject referral reward.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/fraud/users/:freeUserId/mark-legitimate', (req, res) => {
+  try {
+    const freeUserId = parsePositiveId(req.params.freeUserId);
+    if (!freeUserId) {
+      res.status(400).json({ error: 'Invalid FREE STORE user ID.' });
+      return;
+    }
+    const result = markFreeStoreRegistrationLegitimate({
+      freeUserId,
+      adminUsername: req.admin!.username,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'FRAUD_REGISTRATION_MARKED_LEGITIMATE',
+      targetType: 'free_store_user',
+      targetId: freeUserId,
+      details: `Marked FREE STORE registration ${result.user_code} as legitimate`,
+      req,
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to mark registration as legitimate.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/fraud/devices/:deviceId/restrict', (req, res) => {
+  try {
+    const deviceId = parsePositiveId(req.params.deviceId);
+    if (!deviceId) {
+      res.status(400).json({ error: 'Invalid device ID.' });
+      return;
+    }
+    const restricted =
+      req.body?.restricted === true || req.body?.restricted === 1 || req.body?.restricted === 'true';
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+
+    const result = setDeviceReferralRestrictionByAdmin({
+      deviceId,
+      restricted,
+      reason,
+      adminUsername: req.admin!.username,
+    });
+
+    logAdminAudit(getDb(), {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: restricted ? 'FRAUD_DEVICE_RESTRICTED' : 'FRAUD_DEVICE_UNRESTRICTED',
+      targetType: 'free_store_device',
+      targetId: deviceId,
+      details: `${restricted ? 'Restricted' : 'Unrestricted'} referral eligibility for ${
+        result.masked_device_id
+      }`,
+      req,
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update device referral restriction.' });
   }
 });

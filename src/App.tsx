@@ -8,6 +8,7 @@ import { GetFreeContentPage } from './components/GetFreeContentPage';
 import type { GetFreeSession } from './components/GetFreeEntrySection';
 import { StoreView } from './components/StoreView';
 import type { AdminUser, FreeStoreUser, Language, PublicSettings, User } from './types';
+import { syncDeviceIdentity } from './utils/deviceIdentity';
 
 const EMPTY_SETTINGS: PublicSettings = {
   telegram_link: '',
@@ -101,6 +102,7 @@ export default function App() {
   }, [refreshPublicSettings]);
 
   useEffect(() => {
+    void syncDeviceIdentity();
     loadInitialState();
   }, [loadInitialState]);
 

@@ -1,13 +1,56 @@
+import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, getSettingsMap } from './db.ts';
-import { clearSessionCookie, generateRandomToken, hashToken } from './security.ts';
+import {
+  clearSessionCookie,
+  derivePurposeSecret,
+  generateRandomToken,
+  hashToken,
+  timingSafeEqualStr,
+} from './security.ts';
 
 export const USER_COOKIE_NAME = 'etebox_user_session';
 export const FREE_STORE_COOKIE_NAME = 'etebox_free_store_session';
 export const ADMIN_COOKIE_NAME = 'etebox_admin_session';
+export const DEVICE_COOKIE_NAME = 'etebox_did';
 export const USER_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Exact 3-hour user session
 export const FREE_STORE_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Exact 3-hour FREE STORE session
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Admin session TTL
+export const DEVICE_COOKIE_TTL_MS = 400 * 24 * 60 * 60 * 1000; // 400 days first-party device cookie
+
+export function signDeviceToken(rawDeviceId: string): string {
+  const sig = crypto
+    .createHmac('sha256', derivePurposeSecret('device_identity'))
+    .update(`did:${rawDeviceId}`, 'utf8')
+    .digest('base64url');
+  return `did.${rawDeviceId}.${sig}`;
+}
+
+export function verifySignedDeviceToken(token: string | undefined): {
+  valid: boolean;
+  rawDeviceId: string | null;
+  tampered: boolean;
+} {
+  if (!token || typeof token !== 'string' || !token.trim()) {
+    return { valid: false, rawDeviceId: null, tampered: false };
+  }
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'did') {
+    return { valid: false, rawDeviceId: null, tampered: true };
+  }
+  const [, rawDeviceId, providedSig] = parts;
+  if (!/^[a-f0-9]{32,64}$/i.test(rawDeviceId) || !providedSig) {
+    return { valid: false, rawDeviceId: null, tampered: true };
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', derivePurposeSecret('device_identity'))
+    .update(`did:${rawDeviceId}`, 'utf8')
+    .digest('base64url');
+  if (!timingSafeEqualStr(providedSig, expectedSig)) {
+    return { valid: false, rawDeviceId: null, tampered: true };
+  }
+  return { valid: true, rawDeviceId, tampered: false };
+}
 
 export interface AuthenticatedUser {
   id: number;

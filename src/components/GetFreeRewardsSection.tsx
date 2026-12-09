@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import type { ContactType, FreeStoreUser, Language } from '../types';
+import { getDeviceRegistrationPayload } from '../utils/deviceIdentity';
 
 export interface RewardsProfile {
   user_id: number;
@@ -123,13 +124,11 @@ const COPY_MAP = {
   en: {
     portalTitle: 'POINTS, REFERRALS & REWARDS',
     portalSubtitle:
-      'Sign in or create a FREE STORE account using your activation code to track your FS User ID, share your referral link, watch verified video ads, and redeem rewards.',
+      'Sign in or create a FREE STORE account to track your FS User ID, share your referral link, watch verified video ads, and redeem rewards.',
     signInTab: 'Sign In',
     createTab: 'Create Free Account',
     identifierLabel: 'FREE STORE ID / Telegram / WhatsApp / Email',
     identifierPlaceholder: 'e.g. FS1234567, @username, or name@example.com',
-    activationCodeLabel: 'FREE STORE Activation Code',
-    activationCodePlaceholder: 'Enter your FREE STORE activation code',
     contactMethod: 'Contact Method',
     telegram: 'Telegram Username',
     whatsapp: 'WhatsApp Number',
@@ -206,13 +205,11 @@ const COPY_MAP = {
   ar: {
     portalTitle: 'النقاط والإحالات والمكافآت',
     portalSubtitle:
-      'سجّل الدخول أو أنشئ حساباً في المتجر المجاني باستخدام رمز التفعيل للحصول على معرّفك الخاص، ورابط الإحالة الدائم، ومشاهدة الإعلانات واستبدال النقاط.',
+      'سجّل الدخول أو أنشئ حساباً في المتجر المجاني للحصول على معرّفك الخاص، ورابط الإحالة الدائم، ومشاهدة الإعلانات واستبدال النقاط.',
     signInTab: 'تسجيل الدخول',
     createTab: 'إنشاء حساب مجاني',
     identifierLabel: 'معرّف المتجر المجاني / تيليجرام / واتساب / البريد الإلكتروني',
     identifierPlaceholder: 'مثال: FS1234567 أو @username أو name@example.com',
-    activationCodeLabel: 'رمز تفعيل المتجر المجاني',
-    activationCodePlaceholder: 'أدخل رمز تفعيل حساب المتجر المجاني',
     contactMethod: 'وسيلة التواصل',
     telegram: 'معرّف تيليجرام',
     whatsapp: 'رقم واتساب',
@@ -288,13 +285,11 @@ const COPY_MAP = {
   ru: {
     portalTitle: 'БАЛЛЫ, РЕФЕРАЛЫ И НАГРАДЫ',
     portalSubtitle:
-      'Войдите или создайте аккаунт FREE STORE по коду активации, чтобы получить ID, реферальную ссылку, смотреть видеорекламу и обменивать баллы.',
+      'Войдите или создайте аккаунт FREE STORE, чтобы получить ID, реферальную ссылку, смотреть видеорекламу и обменивать баллы.',
     signInTab: 'Войти',
     createTab: 'Создать аккаунт',
     identifierLabel: 'ID FREE STORE / Telegram / WhatsApp / Email',
     identifierPlaceholder: 'Напр.: FS1234567, @username или name@example.com',
-    activationCodeLabel: 'Код активации FREE STORE',
-    activationCodePlaceholder: 'Введите код активации FREE STORE',
     contactMethod: 'Способ связи',
     telegram: 'Имя в Telegram',
     whatsapp: 'Номер WhatsApp',
@@ -439,7 +434,6 @@ export function GetFreeRewardsSection({
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [regActivationCode, setRegActivationCode] = useState('');
   const [regContactType, setRegContactType] = useState<ContactType>('telegram');
   const [regContactValue, setRegContactValue] = useState('');
   const [regUsername, setRegUsername] = useState('');
@@ -533,9 +527,15 @@ export function GetFreeRewardsSection({
     setAuthError(null);
     setAuthLoading(true);
     try {
+      const deviceSignals = await getDeviceRegistrationPayload();
       const res = await apiRequest<{ ok: boolean; user: FreeStoreUser }>('/api/get-free/auth/login', {
         method: 'POST',
-        body: { identifier: loginId.trim(), password: loginPwd },
+        body: {
+          identifier: loginId.trim(),
+          password: loginPwd,
+          clientDeviceId: deviceSignals.clientDeviceId,
+          browserFingerprint: deviceSignals.browserFingerprint,
+        },
       });
       onFreeUserAuthenticated(res.user);
     } catch (err) {
@@ -548,11 +548,6 @@ export function GetFreeRewardsSection({
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setAuthError(null);
-
-    if (!regActivationCode.trim()) {
-      setAuthError(t.activationCodePlaceholder);
-      return;
-    }
 
     if (regPassword !== regConfirmPwd) {
       setAuthError(
@@ -567,15 +562,17 @@ export function GetFreeRewardsSection({
 
     setAuthLoading(true);
     try {
+      const deviceSignals = await getDeviceRegistrationPayload();
       const res = await apiRequest<{ ok: boolean; user: FreeStoreUser }>('/api/get-free/auth/register', {
         method: 'POST',
         body: {
-          activationCode: regActivationCode.trim(),
           contactType: regContactType,
           contactValue: regContactValue.trim(),
           username: regUsername.trim(),
           password: regPassword,
           confirmPassword: regConfirmPwd,
+          clientDeviceId: deviceSignals.clientDeviceId,
+          browserFingerprint: deviceSignals.browserFingerprint,
           ...(regReferralCode.trim() ? { referralCode: regReferralCode.trim() } : {}),
         },
       });
@@ -803,29 +800,6 @@ export function GetFreeRewardsSection({
               </form>
             ) : (
               <form onSubmit={handleRegister} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.activationCodeLabel} *
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
-                    <input
-                      type="text"
-                      required
-                      autoComplete="off"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={regActivationCode}
-                      onChange={(e) => {
-                        setRegActivationCode(e.target.value);
-                        if (authError) setAuthError(null);
-                      }}
-                      placeholder={t.activationCodePlaceholder}
-                      className="w-full ps-10 pe-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                    />
-                  </div>
-                </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
                     {t.contactMethod}

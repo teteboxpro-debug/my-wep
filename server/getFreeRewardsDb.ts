@@ -5,6 +5,7 @@ import { getDb } from './db.ts';
 import { resolveProductDownloadUrl } from './deliveryDb.ts';
 import {
   decryptSecret,
+  derivePurposeSecret,
   encryptSecret,
   generateSevenDigitUserId,
   maskSecretHint,
@@ -13,6 +14,8 @@ import {
   validateDownloadLinkOrRef,
   validateSafeUrl,
 } from './security.ts';
+
+export type FraudRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 
 export const REWARD_POINTS_PER_REFERRAL = 2;
 export const REWARD_POINTS_PER_VIDEO_AD = 2;
@@ -195,6 +198,78 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_fs_sessions_user
       ON free_store_sessions(free_user_id, expires_at);
 
+    CREATE TABLE IF NOT EXISTS free_store_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_uid TEXT NOT NULL UNIQUE,
+      cookie_hash TEXT UNIQUE,
+      client_id_hash TEXT,
+      fingerprint_hash TEXT,
+      last_ip_hash TEXT,
+      last_ip_subnet_hash TEXT,
+      last_ua_hash TEXT,
+      referral_reward_claimed INTEGER NOT NULL DEFAULT 0,
+      first_rewarded_free_user_id INTEGER REFERENCES free_store_users(id) ON DELETE SET NULL,
+      first_rewarded_referral_id INTEGER,
+      referral_restricted INTEGER NOT NULL DEFAULT 0,
+      restriction_reason TEXT,
+      accounts_count INTEGER NOT NULL DEFAULT 0,
+      risk_level TEXT NOT NULL DEFAULT 'LOW' CHECK(risk_level IN ('LOW', 'MEDIUM', 'HIGH')),
+      last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_fs_devices_client_hash
+      ON free_store_devices(client_id_hash);
+    CREATE INDEX IF NOT EXISTS idx_fs_devices_fp_hash
+      ON free_store_devices(fingerprint_hash);
+
+    CREATE TABLE IF NOT EXISTS free_store_device_aliases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id INTEGER NOT NULL REFERENCES free_store_devices(id) ON DELETE CASCADE,
+      alias_type TEXT NOT NULL CHECK(alias_type IN ('cookie', 'client_id', 'fingerprint')),
+      alias_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(alias_type, alias_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fs_device_aliases_dev
+      ON free_store_device_aliases(device_id);
+
+    CREATE TABLE IF NOT EXISTS free_store_user_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      free_user_id INTEGER NOT NULL REFERENCES free_store_users(id) ON DELETE CASCADE,
+      device_id INTEGER NOT NULL REFERENCES free_store_devices(id) ON DELETE CASCADE,
+      link_source TEXT NOT NULL CHECK(link_source IN ('registration', 'login', 'sync')),
+      is_flagged_multi_account INTEGER NOT NULL DEFAULT 0,
+      risk_level TEXT NOT NULL DEFAULT 'LOW' CHECK(risk_level IN ('LOW', 'MEDIUM', 'HIGH')),
+      risk_flags TEXT NOT NULL DEFAULT '[]',
+      legitimate_override INTEGER NOT NULL DEFAULT 0,
+      ip_hash TEXT,
+      ua_hash TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(free_user_id, device_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fs_user_devices_dev
+      ON free_store_user_devices(device_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS free_store_fraud_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      free_user_id INTEGER REFERENCES free_store_users(id) ON DELETE SET NULL,
+      free_user_code TEXT,
+      device_id INTEGER REFERENCES free_store_devices(id) ON DELETE SET NULL,
+      referrer_free_user_id INTEGER REFERENCES free_store_users(id) ON DELETE SET NULL,
+      referrer_user_code TEXT,
+      attempt_type TEXT NOT NULL,
+      risk_level TEXT NOT NULL CHECK(risk_level IN ('LOW', 'MEDIUM', 'HIGH')),
+      details TEXT NOT NULL,
+      ip_hash TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_fs_fraud_attempts_dev
+      ON free_store_fraud_attempts(device_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_fs_fraud_attempts_user
+      ON free_store_fraud_attempts(free_user_id, id DESC);
+
     CREATE TABLE IF NOT EXISTS free_store_referrals (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       referrer_free_user_id INTEGER NOT NULL REFERENCES free_store_users(id) ON DELETE CASCADE,
@@ -202,9 +277,13 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
       referred_free_user_id INTEGER NOT NULL UNIQUE REFERENCES free_store_users(id) ON DELETE CASCADE,
       referred_user_code TEXT NOT NULL,
       points_awarded INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'CREDITED' CHECK(status IN ('CREDITED', 'BLOCKED_ABUSE', 'PENDING')),
+      status TEXT NOT NULL DEFAULT 'CREDITED' CHECK(status IN ('CREDITED', 'BLOCKED_ABUSE', 'PENDING', 'REJECTED')),
       rejection_reason TEXT,
       client_ip_hash TEXT,
+      device_id INTEGER REFERENCES free_store_devices(id) ON DELETE SET NULL,
+      risk_level TEXT NOT NULL DEFAULT 'LOW' CHECK(risk_level IN ('LOW', 'MEDIUM', 'HIGH')),
+      reviewed_by_admin TEXT,
+      reviewed_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_fs_referrals_referrer
@@ -323,6 +402,72 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
       ON free_store_points_purchases(product_id, id DESC);
   `);
 
+  // Safely migrate existing free_store_referrals table if REJECTED status or new columns are absent
+  const refTableMeta = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'free_store_referrals'`)
+    .get() as { sql?: string } | undefined;
+
+  if (refTableMeta?.sql && !refTableMeta.sql.includes("'REJECTED'")) {
+    const migrateReferrals = db.transaction(() => {
+      db.exec(`
+        ALTER TABLE free_store_referrals RENAME TO free_store_referrals_old;
+        CREATE TABLE free_store_referrals (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          referrer_free_user_id INTEGER NOT NULL REFERENCES free_store_users(id) ON DELETE CASCADE,
+          referrer_user_code TEXT NOT NULL,
+          referred_free_user_id INTEGER NOT NULL UNIQUE REFERENCES free_store_users(id) ON DELETE CASCADE,
+          referred_user_code TEXT NOT NULL,
+          points_awarded INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'CREDITED' CHECK(status IN ('CREDITED', 'BLOCKED_ABUSE', 'PENDING', 'REJECTED')),
+          rejection_reason TEXT,
+          client_ip_hash TEXT,
+          device_id INTEGER REFERENCES free_store_devices(id) ON DELETE SET NULL,
+          risk_level TEXT NOT NULL DEFAULT 'LOW' CHECK(risk_level IN ('LOW', 'MEDIUM', 'HIGH')),
+          reviewed_by_admin TEXT,
+          reviewed_at TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO free_store_referrals (
+          id, referrer_free_user_id, referrer_user_code,
+          referred_free_user_id, referred_user_code,
+          points_awarded, status, rejection_reason, client_ip_hash, created_at
+        )
+        SELECT
+          id, referrer_free_user_id, referrer_user_code,
+          referred_free_user_id, referred_user_code,
+          points_awarded, status, rejection_reason, client_ip_hash, created_at
+        FROM free_store_referrals_old;
+        DROP TABLE free_store_referrals_old;
+        CREATE INDEX IF NOT EXISTS idx_fs_referrals_referrer
+          ON free_store_referrals(referrer_free_user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_fs_referrals_ip
+          ON free_store_referrals(client_ip_hash, created_at DESC);
+      `);
+    });
+    migrateReferrals();
+  } else {
+    const refCols = db.prepare(`PRAGMA table_info(free_store_referrals)`).all() as { name: string }[];
+    const colNames = new Set(refCols.map((c) => c.name));
+    if (!colNames.has('device_id')) {
+      db.exec(
+        'ALTER TABLE free_store_referrals ADD COLUMN device_id INTEGER REFERENCES free_store_devices(id) ON DELETE SET NULL'
+      );
+    }
+    if (!colNames.has('risk_level')) {
+      db.exec("ALTER TABLE free_store_referrals ADD COLUMN risk_level TEXT NOT NULL DEFAULT 'LOW'");
+    }
+    if (!colNames.has('reviewed_by_admin')) {
+      db.exec('ALTER TABLE free_store_referrals ADD COLUMN reviewed_by_admin TEXT');
+    }
+    if (!colNames.has('reviewed_at')) {
+      db.exec('ALTER TABLE free_store_referrals ADD COLUMN reviewed_at TEXT');
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_fs_referrals_device
+      ON free_store_referrals(device_id, created_at DESC);
+  `);
+
   db.prepare(
     `INSERT OR IGNORE INTO get_free_ad_settings (id, provider_name, ads_enabled, video_only_confirmed)
      VALUES (1, 'none', 0, 0)`
@@ -369,6 +514,321 @@ export function hashSignal(raw: string): string {
     .update(raw || 'unknown', 'utf8')
     .digest('hex')
     .slice(0, 32);
+}
+
+export function hashDeviceIdentifier(raw: string): string {
+  return crypto
+    .createHmac('sha256', derivePurposeSecret('device_identity'))
+    .update(`dev:${raw}`, 'utf8')
+    .digest('hex');
+}
+
+export function extractIpSubnet(ip: string): string {
+  const clean = (ip || '').trim().replace(/^::ffff:/i, '');
+  if (!clean || clean === 'unknown') return 'unknown';
+  const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
+  if (v4) {
+    return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
+  }
+  const v6Parts = clean.split(':').filter(Boolean);
+  if (v6Parts.length >= 3) {
+    return `${v6Parts.slice(0, 3).join(':')}::/48`;
+  }
+  return clean;
+}
+
+export function maskDeviceUid(uid: string | null | undefined): string {
+  if (!uid) return '—';
+  const clean = uid.trim();
+  if (clean.length <= 8) return `${clean.slice(0, 3)}••••`;
+  return `${clean.slice(0, 7)}••••${clean.slice(-4)}`;
+}
+
+export function sanitizeClientDeviceId(raw?: string | null): {
+  provided: boolean;
+  valid: boolean;
+  value: string | null;
+} {
+  if (raw === undefined || raw === null) {
+    return { provided: false, valid: false, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { provided: true, valid: false, value: null };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { provided: false, valid: false, value: null };
+  }
+  if (!/^[A-Za-z0-9_-]{16,80}$/.test(trimmed)) {
+    return { provided: true, valid: false, value: null };
+  }
+  return { provided: true, valid: true, value: trimmed };
+}
+
+export function sanitizeBrowserFingerprint(raw?: string | null): {
+  provided: boolean;
+  valid: boolean;
+  value: string | null;
+} {
+  if (raw === undefined || raw === null) {
+    return { provided: false, valid: false, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { provided: true, valid: false, value: null };
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) {
+    return { provided: false, valid: false, value: null };
+  }
+  if (!/^[a-f0-9]{32,64}$/.test(trimmed)) {
+    return { provided: true, valid: false, value: null };
+  }
+  return { provided: true, valid: true, value: trimmed };
+}
+
+interface DeviceRow {
+  id: number;
+  device_uid: string;
+  cookie_hash: string | null;
+  client_id_hash: string | null;
+  fingerprint_hash: string | null;
+  last_ip_hash: string | null;
+  last_ip_subnet_hash: string | null;
+  last_ua_hash: string | null;
+  referral_reward_claimed: number;
+  first_rewarded_free_user_id: number | null;
+  first_rewarded_referral_id: number | null;
+  referral_restricted: number;
+  restriction_reason: string | null;
+  accounts_count: number;
+  risk_level: FraudRiskLevel;
+  last_seen_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function generateUniqueDeviceUid(db: Database.Database): string {
+  for (let i = 0; i < 30; i++) {
+    const candidate = `DEV-${randomCode(12)}`;
+    const exists = db.prepare('SELECT id FROM free_store_devices WHERE device_uid = ?').get(candidate);
+    if (!exists) return candidate;
+  }
+  return `DEV-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+}
+
+function findDeviceByAlias(
+  db: Database.Database,
+  aliasType: 'cookie' | 'client_id',
+  aliasHash: string | null
+): DeviceRow | undefined {
+  if (!aliasHash) return undefined;
+  const aliasRow = db
+    .prepare(
+      `SELECT d.* FROM free_store_device_aliases a
+       JOIN free_store_devices d ON d.id = a.device_id
+       WHERE a.alias_type = ? AND a.alias_hash = ?
+       LIMIT 1`
+    )
+    .get(aliasType, aliasHash) as DeviceRow | undefined;
+  if (aliasRow) return aliasRow;
+
+  const col = aliasType === 'cookie' ? 'cookie_hash' : 'client_id_hash';
+  return db
+    .prepare(`SELECT * FROM free_store_devices WHERE ${col} = ? LIMIT 1`)
+    .get(aliasHash) as DeviceRow | undefined;
+}
+
+function findFingerprintCollisionDevice(
+  db: Database.Database,
+  fpHash: string | null,
+  excludeDeviceId?: number
+): DeviceRow | undefined {
+  if (!fpHash) return undefined;
+  const rows = db
+    .prepare(
+      `SELECT * FROM free_store_devices
+       WHERE fingerprint_hash = ?
+       ORDER BY referral_reward_claimed DESC, accounts_count DESC, id ASC`
+    )
+    .all(fpHash) as DeviceRow[];
+  return rows.find((r) => r.id !== excludeDeviceId);
+}
+
+function recordDeviceAliasSafe(
+  db: Database.Database,
+  deviceId: number,
+  aliasType: 'cookie' | 'client_id' | 'fingerprint',
+  aliasHash: string | null
+): void {
+  if (!aliasHash) return;
+  db.prepare(
+    `INSERT OR IGNORE INTO free_store_device_aliases (device_id, alias_type, alias_hash)
+     VALUES (?, ?, ?)`
+  ).run(deviceId, aliasType, aliasHash);
+}
+
+export function recordClientFraudAttempt(params: {
+  attemptType: string;
+  riskLevel: FraudRiskLevel;
+  details: string;
+  ipHash?: string;
+  freeUserId?: number | null;
+  freeUserCode?: string | null;
+  deviceId?: number | null;
+}): void {
+  const db = getRewardsDb();
+  db.prepare(
+    `INSERT INTO free_store_fraud_attempts
+     (free_user_id, free_user_code, device_id, attempt_type, risk_level, details, ip_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.freeUserId || null,
+    params.freeUserCode || null,
+    params.deviceId || null,
+    params.attemptType,
+    params.riskLevel,
+    params.details.slice(0, 500),
+    params.ipHash || null
+  );
+}
+
+export function syncDeviceIdentityRecord(params: {
+  cookieRawDeviceId: string | null;
+  cookieTampered: boolean;
+  clientDeviceIdRaw?: string | null;
+  browserFingerprintRaw?: string | null;
+  ip?: string;
+  userAgent?: string;
+}): {
+  issueNewCookieRawId: string | null;
+  deviceId: number;
+} {
+  const db = getRewardsDb();
+  const clientIdCheck = sanitizeClientDeviceId(params.clientDeviceIdRaw);
+  const fpCheck = sanitizeBrowserFingerprint(params.browserFingerprintRaw);
+  const cookieHash = params.cookieRawDeviceId
+    ? hashDeviceIdentifier(`cookie:${params.cookieRawDeviceId}`)
+    : null;
+  const clientIdHash = clientIdCheck.valid && clientIdCheck.value
+    ? hashDeviceIdentifier(`client:${clientIdCheck.value}`)
+    : null;
+  const fpHash = fpCheck.valid && fpCheck.value
+    ? hashDeviceIdentifier(`fp:${fpCheck.value}`)
+    : null;
+  const ipHash = hashSignal(params.ip || 'unknown');
+  const ipSubnetHash = hashSignal(extractIpSubnet(params.ip || 'unknown'));
+  const uaHash = hashSignal(params.userAgent || '');
+
+  const tx = db.transaction(() => {
+    let device = findDeviceByAlias(db, 'cookie', cookieHash);
+    if (!device && clientIdHash) {
+      device = findDeviceByAlias(db, 'client_id', clientIdHash);
+    }
+
+    let issueNewCookieRawId: string | null = null;
+    let activeCookieHash = cookieHash;
+
+    if (!cookieHash || params.cookieTampered) {
+      issueNewCookieRawId = crypto.randomBytes(24).toString('hex');
+      activeCookieHash = hashDeviceIdentifier(`cookie:${issueNewCookieRawId}`);
+    }
+
+    if (!device) {
+      const deviceUid = generateUniqueDeviceUid(db);
+      const info = db
+        .prepare(
+          `INSERT INTO free_store_devices
+           (device_uid, cookie_hash, client_id_hash, fingerprint_hash, last_ip_hash, last_ip_subnet_hash, last_ua_hash, risk_level)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          deviceUid,
+          activeCookieHash,
+          clientIdHash,
+          fpHash,
+          ipHash,
+          ipSubnetHash,
+          uaHash,
+          params.cookieTampered ? 'HIGH' : 'LOW'
+        );
+      const newDeviceId = Number(info.lastInsertRowid);
+      recordDeviceAliasSafe(db, newDeviceId, 'cookie', activeCookieHash);
+      recordDeviceAliasSafe(db, newDeviceId, 'client_id', clientIdHash);
+      recordDeviceAliasSafe(db, newDeviceId, 'fingerprint', fpHash);
+      if (params.cookieTampered) {
+        db.prepare(
+          `INSERT INTO free_store_fraud_attempts
+           (device_id, attempt_type, risk_level, details, ip_hash)
+           VALUES (?, 'TAMPERED_DEVICE_COOKIE', 'HIGH', ?, ?)`
+        ).run(newDeviceId, 'Tampered or invalid first-party device cookie detected during sync.', ipHash);
+      }
+      return { issueNewCookieRawId, deviceId: newDeviceId };
+    }
+
+    db.prepare(
+      `UPDATE free_store_devices
+       SET cookie_hash = COALESCE(cookie_hash, ?),
+           client_id_hash = COALESCE(client_id_hash, ?),
+           fingerprint_hash = COALESCE(?, fingerprint_hash),
+           last_ip_hash = ?,
+           last_ip_subnet_hash = ?,
+           last_ua_hash = ?,
+           last_seen_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(activeCookieHash, clientIdHash, fpHash, ipHash, ipSubnetHash, uaHash, device.id);
+
+    recordDeviceAliasSafe(db, device.id, 'cookie', activeCookieHash);
+    recordDeviceAliasSafe(db, device.id, 'client_id', clientIdHash);
+    recordDeviceAliasSafe(db, device.id, 'fingerprint', fpHash);
+
+    if (params.cookieTampered) {
+      db.prepare(
+        `INSERT INTO free_store_fraud_attempts
+         (device_id, attempt_type, risk_level, details, ip_hash)
+         VALUES (?, 'TAMPERED_DEVICE_COOKIE', 'HIGH', ?, ?)`
+      ).run(device.id, 'Tampered or forged device cookie replaced cleanly on sync.', ipHash);
+    }
+
+    return { issueNewCookieRawId, deviceId: device.id };
+  });
+
+  return tx.immediate();
+}
+
+export function linkDeviceOnFreeStoreLogin(params: {
+  freeUserId: number;
+  cookieRawDeviceId: string | null;
+  cookieTampered: boolean;
+  clientDeviceIdRaw?: string | null;
+  browserFingerprintRaw?: string | null;
+  ip?: string;
+  userAgent?: string;
+}): { issueNewCookieRawId: string | null } {
+  const db = getRewardsDb();
+  const synced = syncDeviceIdentityRecord({
+    cookieRawDeviceId: params.cookieRawDeviceId,
+    cookieTampered: params.cookieTampered,
+    clientDeviceIdRaw: params.clientDeviceIdRaw,
+    browserFingerprintRaw: params.browserFingerprintRaw,
+    ip: params.ip,
+    userAgent: params.userAgent,
+  });
+
+  const ipHash = hashSignal(params.ip || 'unknown');
+  const uaHash = hashSignal(params.userAgent || '');
+
+  db.prepare(
+    `INSERT INTO free_store_user_devices
+     (free_user_id, device_id, link_source, is_flagged_multi_account, risk_level, risk_flags, ip_hash, ua_hash)
+     VALUES (?, ?, 'login', 0, 'LOW', '[]', ?, ?)
+     ON CONFLICT(free_user_id, device_id) DO UPDATE SET
+       last_seen_at = CURRENT_TIMESTAMP,
+       ip_hash = excluded.ip_hash,
+       ua_hash = excluded.ua_hash`
+  ).run(params.freeUserId, synced.deviceId, ipHash, uaHash);
+
+  return { issueNewCookieRawId: synced.issueNewCookieRawId };
 }
 
 function normalizeEmailForAbuseCheck(email: string): string {
@@ -579,6 +1039,11 @@ export function deleteFreeStoreActivationCode(id: number): boolean {
 // FREE STORE USER REGISTRATION, LOGIN & REFERRALS (ISOLATED)
 // ============================================================
 
+function maxRisk(a: FraudRiskLevel, b: FraudRiskLevel): FraudRiskLevel {
+  const rank: Record<FraudRiskLevel, number> = { LOW: 1, MEDIUM: 2, HIGH: 3 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
 function processFreeStoreRegistrationReferral(
   db: Database.Database,
   params: {
@@ -586,6 +1051,13 @@ function processFreeStoreRegistrationReferral(
     rawReferralCode?: string | null;
     actorFreeSessionUserId?: number | null;
     ipHash?: string;
+    device: DeviceRow;
+    deviceRiskLevel: FraudRiskLevel;
+    deviceRiskFlags: string[];
+    cookieWasMissing: boolean;
+    cookieTampered: boolean;
+    fpCollisionClaimedDevice: DeviceRow | undefined;
+    rapidIpBurst: boolean;
   }
 ): { applied: boolean; status: string; pointsAwarded: number } {
   const code = (params.rawReferralCode || '').trim();
@@ -614,87 +1086,206 @@ function processFreeStoreRegistrationReferral(
     return { applied: false, status: 'DUPLICATE_REFERRED', pointsAwarded: 0 };
   }
 
-  let rejectionReason: string | null = null;
+  const insertAttempt = (attemptType: string, riskLevel: FraudRiskLevel, details: string) => {
+    db.prepare(
+      `INSERT INTO free_store_fraud_attempts
+       (free_user_id, free_user_code, device_id, referrer_free_user_id, referrer_user_code, attempt_type, risk_level, details, ip_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      params.newFreeUser.id,
+      params.newFreeUser.user_code,
+      params.device.id,
+      referrer.id,
+      referrer.user_code,
+      attemptType,
+      riskLevel,
+      details,
+      params.ipHash || null
+    );
+  };
+
+  let hardBlockReason: string | null = null;
+  let blockAttemptType = 'DUPLICATE_DEVICE_REFERRAL';
+
+  // 1. Self-referral protections
   if (referrer.id === params.newFreeUser.id) {
-    rejectionReason = 'Self-referral blocked (same account).';
+    hardBlockReason = 'Self-referral blocked (same account).';
+    blockAttemptType = 'SELF_REFERRAL';
   } else if (
     params.actorFreeSessionUserId &&
     params.actorFreeSessionUserId === referrer.id
   ) {
-    rejectionReason = 'Self-referral blocked (same active FREE STORE session).';
+    hardBlockReason = 'Self-referral blocked (same active FREE STORE session).';
+    blockAttemptType = 'SELF_REFERRAL';
   } else if (
     referrer.contact_value.toLowerCase() === params.newFreeUser.contact_value.toLowerCase()
   ) {
-    rejectionReason = 'Self-referral blocked (matching contact).';
+    hardBlockReason = 'Self-referral blocked (matching contact).';
+    blockAttemptType = 'SELF_REFERRAL';
   } else if (
     params.newFreeUser.contact_type === 'email' &&
     referrer.contact_type === 'email' &&
     normalizeEmailForAbuseCheck(referrer.contact_value) ===
       normalizeEmailForAbuseCheck(params.newFreeUser.contact_value)
   ) {
-    rejectionReason = 'Self-referral blocked (matching normalized email address).';
+    hardBlockReason = 'Self-referral blocked (matching normalized email address).';
+    blockAttemptType = 'SELF_REFERRAL';
   }
 
-  if (!rejectionReason && params.ipHash) {
-    const windowIso = new Date(Date.now() - 24 * 60 * 60 * 1000)
-      .toISOString()
-      .replace('T', ' ')
-      .slice(0, 19);
-
-    const samePairCount = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as cnt FROM free_store_referrals
-           WHERE referrer_free_user_id = ? AND client_ip_hash = ? AND status = 'CREDITED'
-             AND created_at >= ?`
-        )
-        .get(referrer.id, params.ipHash, windowIso) as { cnt: number }
-    ).cnt;
-
-    const globalIpCount = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as cnt FROM free_store_referrals
-           WHERE client_ip_hash = ? AND status = 'CREDITED'
-             AND created_at >= ?`
-        )
-        .get(params.ipHash, windowIso) as { cnt: number }
-    ).cnt;
-
-    if (samePairCount >= 2 || globalIpCount >= 3) {
-      rejectionReason =
-        'Referral blocked due to suspicious repeated registrations from the same network.';
+  // 2. Referrer owns or previously registered on the exact same device
+  if (!hardBlockReason) {
+    const referrerSameDevice = db
+      .prepare(
+        `SELECT id FROM free_store_user_devices
+         WHERE free_user_id = ? AND device_id = ? LIMIT 1`
+      )
+      .get(referrer.id, params.device.id);
+    if (referrerSameDevice) {
+      hardBlockReason = 'Self-referral blocked (referrer and new account share the same device).';
+      blockAttemptType = 'SELF_REFERRAL_SAME_DEVICE';
     }
   }
 
-  if (rejectionReason) {
+  // 3. Admin-restricted device
+  if (!hardBlockReason && params.device.referral_restricted === 1) {
+    hardBlockReason =
+      params.device.restriction_reason ||
+      'Device referral eligibility has been restricted by an administrator.';
+    blockAttemptType = 'DEVICE_RESTRICTED';
+  }
+
+  // 4. STRICT ONE-DEVICE-ONE-REFERRAL-REWARD ENFORCEMENT
+  if (!hardBlockReason && params.device.referral_reward_claimed === 1) {
+    hardBlockReason =
+      'One-device-one-referral-reward policy: this device has already earned a referral reward on an earlier account.';
+    blockAttemptType = 'DUPLICATE_DEVICE_REFERRAL';
+  }
+
+  if (hardBlockReason) {
+    insertAttempt(blockAttemptType, 'HIGH', hardBlockReason);
     db.prepare(
       `INSERT INTO free_store_referrals
-       (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code, points_awarded, status, rejection_reason, client_ip_hash)
-       VALUES (?, ?, ?, ?, 0, 'BLOCKED_ABUSE', ?, ?)`
+       (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code,
+        points_awarded, status, rejection_reason, client_ip_hash, device_id, risk_level)
+       VALUES (?, ?, ?, ?, 0, 'BLOCKED_ABUSE', ?, ?, ?, 'HIGH')`
     ).run(
       referrer.id,
       referrer.user_code,
       params.newFreeUser.id,
       params.newFreeUser.user_code,
-      rejectionReason,
-      params.ipHash || null
+      hardBlockReason,
+      params.ipHash || null,
+      params.device.id
     );
     return { applied: false, status: 'BLOCKED_ABUSE', pointsAwarded: 0 };
   }
 
+  // 5. Suspicious risk checks -> PENDING for Admin Review (never auto-credit!)
+  // NOTE: Two distinct devices on the same Wi-Fi IP (valid distinct device cookies + distinct fingerprints)
+  // are NOT rejected solely for sharing an IP.
+  const pendingReasons: string[] = [];
+  let effectiveRisk = params.deviceRiskLevel;
+
+  if (params.cookieTampered) {
+    pendingReasons.push('Tampered first-party device cookie detected');
+    effectiveRisk = maxRisk(effectiveRisk, 'HIGH');
+  }
+  if (params.cookieWasMissing) {
+    pendingReasons.push('First-party device cookie missing or cleared before registration');
+    effectiveRisk = maxRisk(effectiveRisk, params.fpCollisionClaimedDevice ? 'HIGH' : 'MEDIUM');
+  }
+  if (params.fpCollisionClaimedDevice) {
+    pendingReasons.push(
+      `Browser signal collision with previously rewarded device ${maskDeviceUid(
+        params.fpCollisionClaimedDevice.device_uid
+      )}`
+    );
+    effectiveRisk = 'HIGH';
+  }
+  if (params.rapidIpBurst) {
+    pendingReasons.push('Rapid multi-account registration burst from this network within 1 hour');
+    effectiveRisk = 'HIGH';
+  }
+  if (params.device.accounts_count > 1) {
+    pendingReasons.push(`Multiple accounts (${params.device.accounts_count}) detected on this device`);
+    effectiveRisk = maxRisk(effectiveRisk, 'HIGH');
+  }
+
+  if (pendingReasons.length > 0) {
+    const reasonText = `Held for admin review: ${pendingReasons.join('; ')}.`;
+    insertAttempt('SUSPICIOUS_REFERRAL_HELD', effectiveRisk, reasonText);
+    db.prepare(
+      `INSERT INTO free_store_referrals
+       (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code,
+        points_awarded, status, rejection_reason, client_ip_hash, device_id, risk_level)
+       VALUES (?, ?, ?, ?, 0, 'PENDING', ?, ?, ?, ?)`
+    ).run(
+      referrer.id,
+      referrer.user_code,
+      params.newFreeUser.id,
+      params.newFreeUser.user_code,
+      reasonText,
+      params.ipHash || null,
+      params.device.id,
+      effectiveRisk
+    );
+    return { applied: false, status: 'PENDING', pointsAwarded: 0 };
+  }
+
+  // 6. Atomic claim on device_id so concurrent requests can NEVER credit twice on the same device
+  const claimDevice = db
+    .prepare(
+      `UPDATE free_store_devices
+       SET referral_reward_claimed = 1,
+           first_rewarded_free_user_id = COALESCE(first_rewarded_free_user_id, ?),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND referral_reward_claimed = 0 AND referral_restricted = 0`
+    )
+    .run(params.newFreeUser.id, params.device.id);
+
+  if (claimDevice.changes !== 1) {
+    const raceReason = 'Referral blocked by atomic one-device-one-reward lock.';
+    insertAttempt('DUPLICATE_DEVICE_REFERRAL_RACE', 'HIGH', raceReason);
+    db.prepare(
+      `INSERT INTO free_store_referrals
+       (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code,
+        points_awarded, status, rejection_reason, client_ip_hash, device_id, risk_level)
+       VALUES (?, ?, ?, ?, 0, 'BLOCKED_ABUSE', ?, ?, ?, 'HIGH')`
+    ).run(
+      referrer.id,
+      referrer.user_code,
+      params.newFreeUser.id,
+      params.newFreeUser.user_code,
+      raceReason,
+      params.ipHash || null,
+      params.device.id
+    );
+    return { applied: false, status: 'BLOCKED_ABUSE', pointsAwarded: 0 };
+  }
+
+  const refInsert = db
+    .prepare(
+      `INSERT INTO free_store_referrals
+       (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code,
+        points_awarded, status, client_ip_hash, device_id, risk_level)
+       VALUES (?, ?, ?, ?, ?, 'CREDITED', ?, ?, ?)`
+    )
+    .run(
+      referrer.id,
+      referrer.user_code,
+      params.newFreeUser.id,
+      params.newFreeUser.user_code,
+      REWARD_POINTS_PER_REFERRAL,
+      params.ipHash || null,
+      params.device.id,
+      effectiveRisk
+    );
+
   db.prepare(
-    `INSERT INTO free_store_referrals
-     (referrer_free_user_id, referrer_user_code, referred_free_user_id, referred_user_code, points_awarded, status, client_ip_hash)
-     VALUES (?, ?, ?, ?, ?, 'CREDITED', ?)`
-  ).run(
-    referrer.id,
-    referrer.user_code,
-    params.newFreeUser.id,
-    params.newFreeUser.user_code,
-    REWARD_POINTS_PER_REFERRAL,
-    params.ipHash || null
-  );
+    `UPDATE free_store_devices
+     SET first_rewarded_referral_id = COALESCE(first_rewarded_referral_id, ?)
+     WHERE id = ?`
+  ).run(Number(refInsert.lastInsertRowid), params.device.id);
 
   db.prepare(
     `UPDATE free_store_users
@@ -731,7 +1322,7 @@ function processFreeStoreRegistrationReferral(
 }
 
 export async function registerFreeStoreUser(params: {
-  activationCode: string;
+  activationCode?: string;
   contactType: string;
   contactValue: string;
   username?: string;
@@ -739,19 +1330,16 @@ export async function registerFreeStoreUser(params: {
   confirmPassword: string;
   rawReferralCode?: string;
   actorFreeSessionUserId?: number | null;
+  ip?: string;
   ipHash?: string;
   uaHash?: string;
+  cookieRawDeviceId?: string | null;
+  cookieWasMissing?: boolean;
+  cookieTampered?: boolean;
+  clientDeviceIdRaw?: string | null;
+  browserFingerprintRaw?: string | null;
 }) {
   const db = getRewardsDb();
-
-  const activationCodeClean = (params.activationCode || '').trim();
-  if (!activationCodeClean || /[\r\n\t\x00-\x1f]/.test(activationCodeClean)) {
-    throw new GetFreeRewardsError(
-      'A valid FREE STORE activation code is required to create an account.',
-      400,
-      'ACTIVATION_CODE_REQUIRED'
-    );
-  }
 
   if (params.contactType === 'whatsapp') {
     const stripped = (params.contactValue || '').trim().replace(/[\s\-().]/g, '');
@@ -789,6 +1377,35 @@ export async function registerFreeStoreUser(params: {
     );
   }
 
+  const clientIdCheck = sanitizeClientDeviceId(params.clientDeviceIdRaw);
+  const fpCheck = sanitizeBrowserFingerprint(params.browserFingerprintRaw);
+  if (clientIdCheck.provided && !clientIdCheck.valid) {
+    recordClientFraudAttempt({
+      attemptType: 'INVALID_CLIENT_DEVICE_ID',
+      riskLevel: 'HIGH',
+      details: 'Rejected registration payload containing malformed client device identifier.',
+      ipHash: params.ipHash,
+    });
+    throw new GetFreeRewardsError(
+      'Invalid client device signal submitted.',
+      400,
+      'INVALID_DEVICE_SIGNAL'
+    );
+  }
+  if (fpCheck.provided && !fpCheck.valid) {
+    recordClientFraudAttempt({
+      attemptType: 'INVALID_FINGERPRINT_FORMAT',
+      riskLevel: 'HIGH',
+      details: 'Rejected registration payload containing malformed browser fingerprint.',
+      ipHash: params.ipHash,
+    });
+    throw new GetFreeRewardsError(
+      'Invalid browser verification signal submitted.',
+      400,
+      'INVALID_DEVICE_SIGNAL'
+    );
+  }
+
   const existingContact = db
     .prepare('SELECT id FROM free_store_users WHERE LOWER(contact_value) = LOWER(?)')
     .get(normalized.value);
@@ -804,49 +1421,38 @@ export async function registerFreeStoreUser(params: {
     );
   }
 
+  // Normalized email check (prevents gmail dot/+tag variants creating duplicate accounts)
+  if (normalized.type === 'email') {
+    const normEmail = normalizeEmailForAbuseCheck(normalized.value);
+    const allEmailUsers = db
+      .prepare(`SELECT contact_value FROM free_store_users WHERE contact_type = 'email'`)
+      .all() as { contact_value: string }[];
+    if (allEmailUsers.some((u) => normalizeEmailForAbuseCheck(u.contact_value) === normEmail)) {
+      throw new GetFreeRewardsError(
+        'This email address is already registered in FREE STORE.',
+        409,
+        'DUPLICATE_CONTACT'
+      );
+    }
+  }
+
   const passwordHash = await bcrypt.hash(params.password, 12);
   const now = new Date().toISOString();
 
+  const incomingCookieHash = params.cookieRawDeviceId
+    ? hashDeviceIdentifier(`cookie:${params.cookieRawDeviceId}`)
+    : null;
+  const clientIdHash =
+    clientIdCheck.valid && clientIdCheck.value
+      ? hashDeviceIdentifier(`client:${clientIdCheck.value}`)
+      : null;
+  const fpHash =
+    fpCheck.valid && fpCheck.value ? hashDeviceIdentifier(`fp:${fpCheck.value}`) : null;
+  const ipHash = params.ipHash || hashSignal(params.ip || 'unknown');
+  const ipSubnetHash = hashSignal(extractIpSubnet(params.ip || 'unknown'));
+  const uaHash = params.uaHash || null;
+
   const tx = db.transaction(() => {
-    const codeRow = db
-      .prepare('SELECT * FROM free_store_activation_codes WHERE LOWER(code) = LOWER(?)')
-      .get(activationCodeClean) as FreeStoreActivationCodeRow | undefined;
-
-    if (!codeRow) {
-      throw new GetFreeRewardsError(
-        'Invalid FREE STORE activation code. Please check your code and try again.',
-        400,
-        'INVALID_ACTIVATION_CODE'
-      );
-    }
-
-    if (codeRow.is_active !== 1) {
-      throw new GetFreeRewardsError(
-        'This FREE STORE activation code has been disabled.',
-        403,
-        'DISABLED_ACTIVATION_CODE'
-      );
-    }
-
-    if (codeRow.expires_at) {
-      const expMs = Date.parse(codeRow.expires_at);
-      if (!Number.isNaN(expMs) && expMs <= Date.now()) {
-        throw new GetFreeRewardsError(
-          'This FREE STORE activation code has expired.',
-          403,
-          'EXPIRED_ACTIVATION_CODE'
-        );
-      }
-    }
-
-    if (codeRow.single_use === 1 && (codeRow.used_count > 0 || codeRow.used_by_free_user_id !== null)) {
-      throw new GetFreeRewardsError(
-        'This FREE STORE activation code has already been used.',
-        409,
-        'USED_ACTIVATION_CODE'
-      );
-    }
-
     const userCode = generateFreeStoreUserCode(db);
     const referralCode = generateFreeStoreReferralCode(db);
 
@@ -856,7 +1462,7 @@ export async function registerFreeStoreUser(params: {
          (user_code, username, contact_type, contact_value, password_hash,
           activation_code_id, activation_code_used, referral_code, points_balance,
           status, login_failed_attempts, registration_ip_hash, registration_ua_hash, last_login)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', 0, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 0, 'active', 0, ?, ?, ?)`
       )
       .run(
         userCode,
@@ -864,52 +1470,231 @@ export async function registerFreeStoreUser(params: {
         normalized.type,
         normalized.value,
         passwordHash,
-        codeRow.id,
-        codeRow.code,
         referralCode,
-        params.ipHash || null,
-        params.uaHash || null,
+        ipHash,
+        uaHash,
         now
       );
 
     const freeUserId = Number(inserted.lastInsertRowid);
-
-    const consumed = db
-      .prepare(
-        `UPDATE free_store_activation_codes
-         SET used_count = used_count + 1,
-             used_at = COALESCE(used_at, ?),
-             used_by_free_user_id = COALESCE(used_by_free_user_id, ?),
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?
-           AND is_active = 1
-           AND (single_use = 0 OR (used_count = 0 AND used_by_free_user_id IS NULL))`
-      )
-      .run(now, freeUserId, codeRow.id);
-
-    if (consumed.changes !== 1) {
-      throw new GetFreeRewardsError(
-        'This FREE STORE activation code is no longer valid or was already used.',
-        409,
-        'ACTIVATION_CODE_RACE'
-      );
-    }
-
     const newFreeUser = db
       .prepare('SELECT * FROM free_store_users WHERE id = ?')
       .get(freeUserId) as FreeStoreUserRow;
+
+    // Resolve or create first-party device record
+    let device = findDeviceByAlias(db, 'cookie', incomingCookieHash);
+    let matchedViaCookieReset = false;
+    if (!device && clientIdHash) {
+      device = findDeviceByAlias(db, 'client_id', clientIdHash);
+      if (device && (params.cookieWasMissing || params.cookieTampered)) {
+        matchedViaCookieReset = true;
+      }
+    }
+
+    let issueNewCookieRawId: string | null = null;
+    let activeCookieHash = incomingCookieHash;
+    if (!activeCookieHash || params.cookieTampered) {
+      issueNewCookieRawId = crypto.randomBytes(24).toString('hex');
+      activeCookieHash = hashDeviceIdentifier(`cookie:${issueNewCookieRawId}`);
+    }
+
+    const riskFlags: string[] = [];
+    let deviceRiskLevel: FraudRiskLevel = 'LOW';
+
+    if (params.cookieTampered) {
+      riskFlags.push('TAMPERED_DEVICE_COOKIE');
+      deviceRiskLevel = 'HIGH';
+    } else if (params.cookieWasMissing) {
+      riskFlags.push('COOKIE_MISSING_OR_CLEARED');
+      deviceRiskLevel = maxRisk(deviceRiskLevel, 'MEDIUM');
+    }
+    if (matchedViaCookieReset) {
+      riskFlags.push('COOKIE_RESET_STORAGE_MATCH');
+      deviceRiskLevel = 'HIGH';
+    }
+
+    if (!device) {
+      const deviceUid = generateUniqueDeviceUid(db);
+      const devInfo = db
+        .prepare(
+          `INSERT INTO free_store_devices
+           (device_uid, cookie_hash, client_id_hash, fingerprint_hash,
+            last_ip_hash, last_ip_subnet_hash, last_ua_hash, accounts_count, risk_level)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+        )
+        .run(
+          deviceUid,
+          activeCookieHash,
+          clientIdHash,
+          fpHash,
+          ipHash,
+          ipSubnetHash,
+          uaHash,
+          deviceRiskLevel
+        );
+      const newDevId = Number(devInfo.lastInsertRowid);
+      recordDeviceAliasSafe(db, newDevId, 'cookie', activeCookieHash);
+      recordDeviceAliasSafe(db, newDevId, 'client_id', clientIdHash);
+      recordDeviceAliasSafe(db, newDevId, 'fingerprint', fpHash);
+      device = db
+        .prepare('SELECT * FROM free_store_devices WHERE id = ?')
+        .get(newDevId) as DeviceRow;
+    } else {
+      const nextCount = (device.accounts_count || 0) + 1;
+      if (nextCount > 1) {
+        riskFlags.push('MULTI_ACCOUNT_DEVICE');
+        deviceRiskLevel = maxRisk(deviceRiskLevel, nextCount >= 3 ? 'HIGH' : 'MEDIUM');
+      }
+      db.prepare(
+        `UPDATE free_store_devices
+         SET cookie_hash = COALESCE(cookie_hash, ?),
+             client_id_hash = COALESCE(client_id_hash, ?),
+             fingerprint_hash = COALESCE(?, fingerprint_hash),
+             last_ip_hash = ?,
+             last_ip_subnet_hash = ?,
+             last_ua_hash = ?,
+             accounts_count = accounts_count + 1,
+             risk_level = CASE
+               WHEN risk_level = 'HIGH' OR ? = 'HIGH' THEN 'HIGH'
+               WHEN risk_level = 'MEDIUM' OR ? = 'MEDIUM' THEN 'MEDIUM'
+               ELSE 'LOW'
+             END,
+             last_seen_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        activeCookieHash,
+        clientIdHash,
+        fpHash,
+        ipHash,
+        ipSubnetHash,
+        uaHash,
+        deviceRiskLevel,
+        deviceRiskLevel,
+        device.id
+      );
+      recordDeviceAliasSafe(db, device.id, 'cookie', activeCookieHash);
+      recordDeviceAliasSafe(db, device.id, 'client_id', clientIdHash);
+      recordDeviceAliasSafe(db, device.id, 'fingerprint', fpHash);
+      device = db
+        .prepare('SELECT * FROM free_store_devices WHERE id = ?')
+        .get(device.id) as DeviceRow;
+    }
+
+    // Check fingerprint collision across distinct devices ONLY when cookie or clientId was cleared/missing/new
+    const fpCollisionDevice = findFingerprintCollisionDevice(db, fpHash, device.id);
+    const fpCollisionClaimedDevice =
+      fpCollisionDevice &&
+      (fpCollisionDevice.referral_reward_claimed === 1 ||
+        fpCollisionDevice.referral_restricted === 1) &&
+      (Boolean(params.cookieWasMissing) ||
+        Boolean(params.cookieTampered) ||
+        device.accounts_count === 1)
+        ? // Only treat fingerprint collision as suspicious if either cookies/storage were cleared OR another device with claimed reward shares exact fp+subnet/UA
+          Boolean(params.cookieWasMissing) ||
+          Boolean(params.cookieTampered) ||
+          fpCollisionDevice.last_ip_subnet_hash === ipSubnetHash
+          ? fpCollisionDevice
+          : undefined
+        : undefined;
+
+    if (fpCollisionClaimedDevice) {
+      riskFlags.push('FINGERPRINT_COLLISION');
+      deviceRiskLevel = 'HIGH';
+    }
+
+    // Check rapid IP burst (>= 12 registrations from same IP within 1 hour, or >= 5 without pre-synced cookie)
+    const oneHourAgoIso = new Date(Date.now() - 60 * 60 * 1000)
+      .toISOString()
+      .replace('T', ' ')
+      .slice(0, 19);
+    const recentIpAccounts = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM free_store_users
+           WHERE registration_ip_hash = ? AND created_at >= ?`
+        )
+        .get(ipHash, oneHourAgoIso) as { cnt: number }
+    ).cnt;
+    const rapidIpBurst =
+      recentIpAccounts >= 12 || (recentIpAccounts >= 5 && Boolean(params.cookieWasMissing));
+    if (rapidIpBurst) {
+      riskFlags.push('RAPID_IP_BURST');
+      deviceRiskLevel = 'HIGH';
+    }
+
+    const isFlaggedMulti = device.accounts_count > 1 ? 1 : 0;
+    db.prepare(
+      `INSERT INTO free_store_user_devices
+       (free_user_id, device_id, link_source, is_flagged_multi_account, risk_level, risk_flags, ip_hash, ua_hash)
+       VALUES (?, ?, 'registration', ?, ?, ?, ?, ?)
+       ON CONFLICT(free_user_id, device_id) DO UPDATE SET
+         is_flagged_multi_account = excluded.is_flagged_multi_account,
+         risk_level = excluded.risk_level,
+         risk_flags = excluded.risk_flags,
+         last_seen_at = CURRENT_TIMESTAMP`
+    ).run(
+      freeUserId,
+      device.id,
+      isFlaggedMulti,
+      deviceRiskLevel,
+      JSON.stringify(riskFlags),
+      ipHash,
+      uaHash
+    );
+
+    if (isFlaggedMulti && !params.rawReferralCode?.trim()) {
+      db.prepare(
+        `INSERT INTO free_store_fraud_attempts
+         (free_user_id, free_user_code, device_id, attempt_type, risk_level, details, ip_hash)
+         VALUES (?, ?, ?, 'MULTI_ACCOUNT_DEVICE', ?, ?, ?)`
+      ).run(
+        freeUserId,
+        newFreeUser.user_code,
+        device.id,
+        deviceRiskLevel,
+        `Multiple FREE STORE accounts registered on same device (account #${device.accounts_count}).`,
+        ipHash
+      );
+    } else if (matchedViaCookieReset || params.cookieTampered) {
+      db.prepare(
+        `INSERT INTO free_store_fraud_attempts
+         (free_user_id, free_user_code, device_id, attempt_type, risk_level, details, ip_hash)
+         VALUES (?, ?, ?, ?, 'HIGH', ?, ?)`
+      ).run(
+        freeUserId,
+        newFreeUser.user_code,
+        device.id,
+        params.cookieTampered ? 'TAMPERED_DEVICE_COOKIE' : 'COOKIE_RESET_DETECTED',
+        params.cookieTampered
+          ? 'Tampered first-party device cookie submitted during registration.'
+          : 'Device cookies were cleared before registration; matched via persistent storage identifier.',
+        ipHash
+      );
+    }
 
     const referralResult = processFreeStoreRegistrationReferral(db, {
       newFreeUser,
       rawReferralCode: params.rawReferralCode,
       actorFreeSessionUserId: params.actorFreeSessionUserId,
-      ipHash: params.ipHash,
+      ipHash,
+      device,
+      deviceRiskLevel,
+      deviceRiskFlags: riskFlags,
+      cookieWasMissing: Boolean(params.cookieWasMissing),
+      cookieTampered: Boolean(params.cookieTampered),
+      fpCollisionClaimedDevice,
+      rapidIpBurst,
     });
 
-    return { user: newFreeUser, referralResult };
+    return {
+      user: newFreeUser,
+      referralResult,
+      issueNewCookieRawId,
+    };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export async function authenticateFreeStoreUser(params: {
@@ -2284,4 +3069,608 @@ export function isPointsProductSampleReferenced(db: Database.Database, filename:
     )
     .get(filename, filename, filename);
   return Boolean(row);
+}
+
+// ============================================================
+// ADMIN DEVICE & REFERRAL FRAUD PROTECTION MANAGEMENT
+// ============================================================
+
+export function getAdminDeviceFraudDashboard() {
+  const db = getRewardsDb();
+
+  const summary = {
+    totalTrackedDevices: (
+      db.prepare('SELECT COUNT(*) as cnt FROM free_store_devices').get() as { cnt: number }
+    ).cnt,
+    multiAccountDevices: (
+      db.prepare('SELECT COUNT(*) as cnt FROM free_store_devices WHERE accounts_count > 1').get() as {
+        cnt: number;
+      }
+    ).cnt,
+    pendingReferralReviews: (
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM free_store_referrals WHERE status = 'PENDING'`)
+        .get() as { cnt: number }
+    ).cnt,
+    blockedAbuseReferrals: (
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM free_store_referrals WHERE status = 'BLOCKED_ABUSE'`)
+        .get() as { cnt: number }
+    ).cnt,
+    restrictedDevices: (
+      db
+        .prepare('SELECT COUNT(*) as cnt FROM free_store_devices WHERE referral_restricted = 1')
+        .get() as { cnt: number }
+    ).cnt,
+    totalFraudAttempts: (
+      db.prepare('SELECT COUNT(*) as cnt FROM free_store_fraud_attempts').get() as { cnt: number }
+    ).cnt,
+  };
+
+  const rawRegistrations = db
+    .prepare(
+      `SELECT
+         u.id as free_user_id,
+         u.user_code,
+         u.username,
+         u.contact_type,
+         u.contact_value,
+         u.status as user_status,
+         u.points_balance,
+         u.created_at as registration_date,
+         ud.device_id,
+         ud.is_flagged_multi_account,
+         ud.risk_level as link_risk_level,
+         ud.risk_flags,
+         ud.legitimate_override,
+         d.device_uid,
+         d.accounts_count as accounts_on_device,
+         d.referral_reward_claimed,
+         d.referral_restricted,
+         d.restriction_reason,
+         d.risk_level as device_risk_level,
+         r.id as referral_id,
+         r.referrer_free_user_id,
+         r.referrer_user_code,
+         refU.username as referrer_username,
+         r.status as reward_status,
+         r.points_awarded,
+         r.rejection_reason,
+         r.risk_level as referral_risk_level,
+         r.reviewed_by_admin,
+         r.reviewed_at
+       FROM free_store_users u
+       LEFT JOIN free_store_user_devices ud
+         ON ud.free_user_id = u.id AND ud.link_source = 'registration'
+       LEFT JOIN free_store_devices d ON d.id = ud.device_id
+       LEFT JOIN free_store_referrals r ON r.referred_free_user_id = u.id
+       LEFT JOIN free_store_users refU ON refU.id = r.referrer_free_user_id
+       ORDER BY u.id DESC
+       LIMIT 300`
+    )
+    .all() as Array<{
+    free_user_id: number;
+    user_code: string;
+    username: string;
+    contact_type: string;
+    contact_value: string;
+    user_status: string;
+    points_balance: number;
+    registration_date: string;
+    device_id: number | null;
+    is_flagged_multi_account: number | null;
+    link_risk_level: FraudRiskLevel | null;
+    risk_flags: string | null;
+    legitimate_override: number | null;
+    device_uid: string | null;
+    accounts_on_device: number | null;
+    referral_reward_claimed: number | null;
+    referral_restricted: number | null;
+    restriction_reason: string | null;
+    device_risk_level: FraudRiskLevel | null;
+    referral_id: number | null;
+    referrer_free_user_id: number | null;
+    referrer_user_code: string | null;
+    referrer_username: string | null;
+    reward_status: string | null;
+    points_awarded: number | null;
+    rejection_reason: string | null;
+    referral_risk_level: FraudRiskLevel | null;
+    reviewed_by_admin: string | null;
+    reviewed_at: string | null;
+  }>;
+
+  const registrations = rawRegistrations.map((row) => {
+    let parsedFlags: string[] = [];
+    try {
+      if (row.risk_flags) parsedFlags = JSON.parse(row.risk_flags);
+    } catch {
+      parsedFlags = [];
+    }
+    const effectiveRisk: FraudRiskLevel =
+      row.legitimate_override === 1
+        ? 'LOW'
+        : row.referral_risk_level === 'HIGH' ||
+          row.link_risk_level === 'HIGH' ||
+          row.device_risk_level === 'HIGH'
+        ? 'HIGH'
+        : row.referral_risk_level === 'MEDIUM' ||
+          row.link_risk_level === 'MEDIUM' ||
+          row.device_risk_level === 'MEDIUM'
+        ? 'MEDIUM'
+        : 'LOW';
+
+    return {
+      free_user_id: row.free_user_id,
+      user_code: row.user_code,
+      username: row.username,
+      contact_type: row.contact_type,
+      contact_value: row.contact_value,
+      user_status: row.user_status,
+      points_balance: row.points_balance,
+      registration_date: row.registration_date,
+      device_id: row.device_id,
+      masked_device_id: maskDeviceUid(row.device_uid),
+      accounts_on_device: row.accounts_on_device ?? 0,
+      referral_reward_claimed: row.referral_reward_claimed === 1,
+      referral_restricted: row.referral_restricted === 1,
+      restriction_reason: row.restriction_reason || null,
+      is_flagged_multi_account: row.is_flagged_multi_account === 1,
+      legitimate_override: row.legitimate_override === 1,
+      risk_flags: parsedFlags,
+      risk_level: effectiveRisk,
+      referral_id: row.referral_id,
+      referrer_free_user_id: row.referrer_free_user_id,
+      referrer_user_code: row.referrer_user_code,
+      referrer_username: row.referrer_username,
+      reward_status: row.reward_status || 'NO_REFERRAL',
+      points_awarded: row.points_awarded ?? 0,
+      rejection_reason: row.rejection_reason,
+      reviewed_by_admin: row.reviewed_by_admin,
+      reviewed_at: row.reviewed_at,
+    };
+  });
+
+  const rawAttempts = db
+    .prepare(
+      `SELECT fa.*, d.device_uid
+       FROM free_store_fraud_attempts fa
+       LEFT JOIN free_store_devices d ON d.id = fa.device_id
+       ORDER BY fa.id DESC
+       LIMIT 200`
+    )
+    .all() as Array<{
+    id: number;
+    free_user_id: number | null;
+    free_user_code: string | null;
+    device_id: number | null;
+    device_uid: string | null;
+    referrer_free_user_id: number | null;
+    referrer_user_code: string | null;
+    attempt_type: string;
+    risk_level: FraudRiskLevel;
+    details: string;
+    created_at: string;
+  }>;
+
+  const attempts = rawAttempts.map((a) => ({
+    id: a.id,
+    free_user_id: a.free_user_id,
+    free_user_code: a.free_user_code,
+    device_id: a.device_id,
+    masked_device_id: maskDeviceUid(a.device_uid),
+    referrer_free_user_id: a.referrer_free_user_id,
+    referrer_user_code: a.referrer_user_code,
+    attempt_type: a.attempt_type,
+    risk_level: a.risk_level,
+    details: a.details,
+    created_at: a.created_at,
+  }));
+
+  const rawDevices = db
+    .prepare(
+      `SELECT d.*,
+              u.user_code as first_rewarded_user_code
+       FROM free_store_devices d
+       LEFT JOIN free_store_users u ON u.id = d.first_rewarded_free_user_id
+       ORDER BY d.updated_at DESC, d.id DESC
+       LIMIT 200`
+    )
+    .all() as Array<DeviceRow & { first_rewarded_user_code: string | null }>;
+
+  const devices = rawDevices.map((d) => ({
+    device_id: d.id,
+    masked_device_id: maskDeviceUid(d.device_uid),
+    accounts_count: d.accounts_count,
+    referral_reward_claimed: d.referral_reward_claimed === 1,
+    first_rewarded_user_code: d.first_rewarded_user_code,
+    referral_restricted: d.referral_restricted === 1,
+    restriction_reason: d.restriction_reason,
+    risk_level: d.risk_level,
+    last_seen_at: d.last_seen_at,
+    created_at: d.created_at,
+  }));
+
+  return {
+    summary,
+    registrations,
+    attempts,
+    devices,
+  };
+}
+
+export function getRelatedAccountsForDevice(deviceId: number) {
+  const db = getRewardsDb();
+  const device = db
+    .prepare('SELECT * FROM free_store_devices WHERE id = ?')
+    .get(deviceId) as DeviceRow | undefined;
+  if (!device) {
+    throw new GetFreeRewardsError('Device record not found.', 404, 'DEVICE_NOT_FOUND');
+  }
+
+  const accounts = db
+    .prepare(
+      `SELECT u.id as free_user_id,
+              u.user_code,
+              u.username,
+              u.contact_type,
+              u.contact_value,
+              u.status,
+              u.points_balance,
+              u.created_at as registration_date,
+              ud.link_source,
+              ud.is_flagged_multi_account,
+              ud.risk_level,
+              ud.risk_flags,
+              ud.legitimate_override,
+              ud.last_seen_at,
+              r.id as referral_id,
+              r.referrer_user_code,
+              r.status as reward_status,
+              r.points_awarded
+       FROM free_store_user_devices ud
+       JOIN free_store_users u ON u.id = ud.free_user_id
+       LEFT JOIN free_store_referrals r ON r.referred_free_user_id = u.id
+       WHERE ud.device_id = ?
+       ORDER BY ud.id ASC`
+    )
+    .all(deviceId) as Array<{
+    free_user_id: number;
+    user_code: string;
+    username: string;
+    contact_type: string;
+    contact_value: string;
+    status: string;
+    points_balance: number;
+    registration_date: string;
+    link_source: string;
+    is_flagged_multi_account: number;
+    risk_level: FraudRiskLevel;
+    risk_flags: string;
+    legitimate_override: number;
+    last_seen_at: string;
+    referral_id: number | null;
+    referrer_user_code: string | null;
+    reward_status: string | null;
+    points_awarded: number | null;
+  }>;
+
+  const attempts = db
+    .prepare(
+      `SELECT id, free_user_code, referrer_user_code, attempt_type, risk_level, details, created_at
+       FROM free_store_fraud_attempts
+       WHERE device_id = ?
+       ORDER BY id DESC
+       LIMIT 100`
+    )
+    .all(deviceId);
+
+  return {
+    device: {
+      device_id: device.id,
+      masked_device_id: maskDeviceUid(device.device_uid),
+      accounts_count: device.accounts_count,
+      referral_reward_claimed: device.referral_reward_claimed === 1,
+      referral_restricted: device.referral_restricted === 1,
+      restriction_reason: device.restriction_reason,
+      risk_level: device.risk_level,
+      created_at: device.created_at,
+      last_seen_at: device.last_seen_at,
+    },
+    accounts,
+    attempts,
+  };
+}
+
+export function approveReferralRewardByAdmin(params: {
+  referralId: number;
+  adminUsername: string;
+}) {
+  const db = getRewardsDb();
+  const tx = db.transaction(() => {
+    const referral = db
+      .prepare('SELECT * FROM free_store_referrals WHERE id = ?')
+      .get(params.referralId) as
+      | {
+          id: number;
+          referrer_free_user_id: number;
+          referrer_user_code: string;
+          referred_free_user_id: number;
+          referred_user_code: string;
+          points_awarded: number;
+          status: string;
+          device_id: number | null;
+        }
+      | undefined;
+
+    if (!referral) {
+      throw new GetFreeRewardsError('Referral record not found.', 404, 'REFERRAL_NOT_FOUND');
+    }
+
+    if (referral.status === 'CREDITED') {
+      throw new GetFreeRewardsError(
+        'This referral reward has already been credited.',
+        409,
+        'REFERRAL_ALREADY_CREDITED'
+      );
+    }
+
+    if (referral.status !== 'PENDING') {
+      throw new GetFreeRewardsError(
+        `Only PENDING referrals can be approved (current status: ${referral.status}).`,
+        409,
+        'REFERRAL_NOT_PENDING'
+      );
+    }
+
+    const referrer = getFreeStoreUserById(db, referral.referrer_free_user_id);
+    if (referrer.status === 'blocked') {
+      throw new GetFreeRewardsError(
+        'Cannot approve referral reward because the referrer account is blocked.',
+        409,
+        'REFERRER_BLOCKED'
+      );
+    }
+
+    if (referral.device_id) {
+      const claimRes = db
+        .prepare(
+          `UPDATE free_store_devices
+           SET referral_reward_claimed = 1,
+               first_rewarded_free_user_id = COALESCE(first_rewarded_free_user_id, ?),
+               first_rewarded_referral_id = COALESCE(first_rewarded_referral_id, ?),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND referral_reward_claimed = 0 AND referral_restricted = 0`
+        )
+        .run(referral.referred_free_user_id, referral.id, referral.device_id);
+
+      if (claimRes.changes !== 1) {
+        const dev = db
+          .prepare('SELECT referral_restricted FROM free_store_devices WHERE id = ?')
+          .get(referral.device_id) as { referral_restricted: number } | undefined;
+        if (dev?.referral_restricted === 1) {
+          throw new GetFreeRewardsError(
+            'Device is currently restricted from referral rewards. Unrestrict the device first if legitimate.',
+            409,
+            'DEVICE_RESTRICTED'
+          );
+        }
+        throw new GetFreeRewardsError(
+          'One-device-one-referral-reward policy: this device has already received a referral reward.',
+          409,
+          'DEVICE_REWARD_ALREADY_CLAIMED'
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    const updateRef = db
+      .prepare(
+        `UPDATE free_store_referrals
+         SET status = 'CREDITED',
+             points_awarded = ?,
+             rejection_reason = NULL,
+             reviewed_by_admin = ?,
+             reviewed_at = ?
+         WHERE id = ? AND status = 'PENDING'`
+      )
+      .run(REWARD_POINTS_PER_REFERRAL, params.adminUsername, now, referral.id);
+
+    if (updateRef.changes !== 1) {
+      throw new GetFreeRewardsError(
+        'Concurrent referral approval detected; reward was not duplicated.',
+        409,
+        'CONCURRENT_APPROVAL'
+      );
+    }
+
+    db.prepare(
+      `UPDATE free_store_users
+       SET points_balance = points_balance + ?,
+           total_referral_count = total_referral_count + 1,
+           total_referral_points = total_referral_points + ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(REWARD_POINTS_PER_REFERRAL, REWARD_POINTS_PER_REFERRAL, referrer.id);
+
+    const updatedReferrer = db
+      .prepare('SELECT points_balance FROM free_store_users WHERE id = ?')
+      .get(referrer.id) as { points_balance: number };
+
+    db.prepare(
+      `INSERT INTO free_store_points_transactions
+       (tx_uid, free_user_id, user_code, tx_type, points_delta, balance_after, status, reference_uid, admin_username, reason)
+       VALUES (?, ?, ?, 'REFERRAL_REWARD', ?, ?, 'COMPLETED', ?, ?, ?)`
+    ).run(
+      generateTxUid('FS-REF'),
+      referrer.id,
+      referrer.user_code,
+      REWARD_POINTS_PER_REFERRAL,
+      updatedReferrer.points_balance,
+      referral.referred_user_code,
+      params.adminUsername,
+      `Admin approved pending FREE STORE referral: User ID ${referral.referred_user_code}`
+    );
+
+    return {
+      referral_id: referral.id,
+      referrer_user_code: referrer.user_code,
+      referred_user_code: referral.referred_user_code,
+      points_awarded: REWARD_POINTS_PER_REFERRAL,
+      referrer_balance_after: updatedReferrer.points_balance,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function rejectReferralRewardByAdmin(params: {
+  referralId: number;
+  reason?: string;
+  adminUsername: string;
+}) {
+  const db = getRewardsDb();
+  const tx = db.transaction(() => {
+    const referral = db
+      .prepare('SELECT * FROM free_store_referrals WHERE id = ?')
+      .get(params.referralId) as { id: number; status: string; referred_user_code: string } | undefined;
+    if (!referral) {
+      throw new GetFreeRewardsError('Referral record not found.', 404, 'REFERRAL_NOT_FOUND');
+    }
+    if (referral.status === 'CREDITED') {
+      throw new GetFreeRewardsError(
+        'Cannot reject an already credited referral reward directly. Adjust the user balance separately if needed.',
+        409,
+        'ALREADY_CREDITED'
+      );
+    }
+
+    const cleanReason =
+      (params.reason || '').trim().slice(0, 300) ||
+      'Rejected by administrator during device fraud review.';
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE free_store_referrals
+       SET status = 'REJECTED',
+           points_awarded = 0,
+           rejection_reason = ?,
+           reviewed_by_admin = ?,
+           reviewed_at = ?
+       WHERE id = ?`
+    ).run(cleanReason, params.adminUsername, now, referral.id);
+
+    return {
+      referral_id: referral.id,
+      status: 'REJECTED',
+      referred_user_code: referral.referred_user_code,
+      reason: cleanReason,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function markFreeStoreRegistrationLegitimate(params: {
+  freeUserId: number;
+  adminUsername: string;
+}) {
+  const db = getRewardsDb();
+  const user = getFreeStoreUserById(db, params.freeUserId);
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE free_store_user_devices
+       SET legitimate_override = 1,
+           is_flagged_multi_account = 0,
+           risk_level = 'LOW',
+           last_seen_at = CURRENT_TIMESTAMP
+       WHERE free_user_id = ?`
+    ).run(user.id);
+
+    const linkedDevice = db
+      .prepare('SELECT device_id FROM free_store_user_devices WHERE free_user_id = ? LIMIT 1')
+      .get(user.id) as { device_id: number } | undefined;
+
+    if (linkedDevice) {
+      db.prepare(
+        `UPDATE free_store_devices
+         SET risk_level = 'LOW',
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(linkedDevice.device_id);
+    }
+
+    db.prepare(
+      `INSERT INTO free_store_fraud_attempts
+       (free_user_id, free_user_code, device_id, attempt_type, risk_level, details)
+       VALUES (?, ?, ?, 'ADMIN_MARKED_LEGITIMATE', 'LOW', ?)`
+    ).run(
+      user.id,
+      user.user_code,
+      linkedDevice?.device_id || null,
+      `Administrator (${params.adminUsername}) marked registration as legitimate.`
+    );
+
+    return {
+      free_user_id: user.id,
+      user_code: user.user_code,
+      legitimate: true,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function setDeviceReferralRestrictionByAdmin(params: {
+  deviceId: number;
+  restricted: boolean;
+  reason?: string;
+  adminUsername: string;
+}) {
+  const db = getRewardsDb();
+  const device = db
+    .prepare('SELECT * FROM free_store_devices WHERE id = ?')
+    .get(params.deviceId) as DeviceRow | undefined;
+  if (!device) {
+    throw new GetFreeRewardsError('Device record not found.', 404, 'DEVICE_NOT_FOUND');
+  }
+
+  const cleanReason = params.restricted
+    ? (params.reason || '').trim().slice(0, 300) ||
+      `Referral eligibility restricted by ${params.adminUsername}.`
+    : null;
+
+  db.prepare(
+    `UPDATE free_store_devices
+     SET referral_restricted = ?,
+         restriction_reason = ?,
+         risk_level = CASE WHEN ? = 1 THEN 'HIGH' ELSE risk_level END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`
+  ).run(params.restricted ? 1 : 0, cleanReason, params.restricted ? 1 : 0, device.id);
+
+  db.prepare(
+    `INSERT INTO free_store_fraud_attempts
+     (device_id, attempt_type, risk_level, details)
+     VALUES (?, ?, ?, ?)`
+  ).run(
+    device.id,
+    params.restricted ? 'ADMIN_DEVICE_RESTRICTED' : 'ADMIN_DEVICE_UNRESTRICTED',
+    params.restricted ? 'HIGH' : 'LOW',
+    params.restricted
+      ? `Administrator (${params.adminUsername}) restricted referral eligibility for ${maskDeviceUid(
+          device.device_uid
+        )}.`
+      : `Administrator (${params.adminUsername}) restored referral eligibility for ${maskDeviceUid(
+          device.device_uid
+        )}.`
+  );
+
+  return {
+    device_id: device.id,
+    masked_device_id: maskDeviceUid(device.device_uid),
+    referral_restricted: params.restricted,
+    restriction_reason: cleanReason,
+  };
 }
