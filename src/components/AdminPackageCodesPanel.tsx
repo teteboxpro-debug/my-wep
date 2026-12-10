@@ -1,0 +1,1915 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Coins,
+  Crown,
+  History,
+  KeyRound,
+  Link2,
+  Package,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { apiRequest } from '../api';
+import type { Language } from '../types';
+
+type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS' | 'FREE_ACCESS';
+type PanelSubTab = 'stars' | 'usdt' | 'vip_access' | 'free_access' | 'app_connection';
+type UsdtRoundingMode = 'EXACT_2DP' | 'FLOOR' | 'ROUND';
+
+interface PackageCodeSettings {
+  id: number;
+  stars_unit_amount: number;
+  usd_per_stars_unit: number;
+  usdt_rounding_mode: UsdtRoundingMode;
+  vip_stars_price: number;
+  vip_usdt_price: number;
+  free_store_app_verification_enabled: number;
+  free_app_code_ttl_minutes: number;
+  updated_at: string;
+}
+
+interface TopupPackageItem {
+  id: number;
+  package_code: string;
+  name: string;
+  stars_amount: number;
+  credited_balance: number;
+  is_active: number;
+}
+
+interface UsdtPackageItem {
+  id: number;
+  package_code: string;
+  name: string;
+  usdt_amount: number;
+  is_active: number;
+  sort_order: number;
+  computed_website_stars: number;
+}
+
+interface VipOptionItem {
+  key: 'VIP_200_STARS' | 'VIP_USDT_2_55';
+  label: string;
+  paymentMethod: string;
+  defaultAmountLabel: string;
+}
+
+interface SectionStats {
+  total: number;
+  available: number;
+  reserved: number;
+  delivered: number;
+  redeemed: number;
+  expired: number;
+  disabled: number;
+}
+
+interface PackageCodeRow {
+  id: number;
+  section: PackageCodeSection;
+  package_ref_key: string;
+  package_label_snapshot: string;
+  batch_id: number | null;
+  code: string;
+  status: 'AVAILABLE' | 'RESERVED' | 'DELIVERED' | 'REDEEMED' | 'EXPIRED' | 'DISABLED';
+  payment_method: string;
+  payment_reference: string;
+  assigned_customer_id: number | null;
+  assigned_customer_code: string;
+  telegram_user_id: string;
+  reserved_at: string | null;
+  delivered_at: string | null;
+  redeemed_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+interface BatchRow {
+  id: number;
+  batch_uid: string;
+  section: PackageCodeSection;
+  package_ref_key: string;
+  package_label_snapshot: string;
+  code_count: number;
+  note: string;
+  created_by_admin: string;
+  created_at: string;
+}
+
+interface DeliveryHistoryRow {
+  id: number;
+  code_id: number | null;
+  section: string;
+  package_ref_key: string;
+  action: string;
+  customer_code: string;
+  telegram_user_id: string;
+  payment_method: string;
+  payment_reference: string;
+  admin_username: string;
+  details: string;
+  created_at: string;
+}
+
+interface FreeVerificationLogRow {
+  id: number;
+  code_hint: string;
+  code_source: 'FUTURE_APP' | 'ADMIN_BATCH';
+  telegram_user_id: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  redeemed_at: string | null;
+  resulting_free_user_code: string;
+  note: string;
+}
+
+interface AppConnectionConfig {
+  api_base_url: string;
+  has_api_secret: boolean;
+  api_secret_hint: string;
+  connection_status: 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
+  auto_sync_enabled: boolean;
+  last_sync_at: string | null;
+  last_error: string;
+  updated_at: string;
+}
+
+interface OverviewPayload {
+  ok: boolean;
+  settings: PackageCodeSettings;
+  starsPackages: TopupPackageItem[];
+  usdtPackages: UsdtPackageItem[];
+  vipOptions: VipOptionItem[];
+  statsBySection: Record<PackageCodeSection, SectionStats>;
+  batches: BatchRow[];
+  history: DeliveryHistoryRow[];
+  freeVerificationLogs: FreeVerificationLogRow[];
+  appConnection: AppConnectionConfig;
+}
+
+const EMPTY_STATS: SectionStats = {
+  total: 0,
+  available: 0,
+  reserved: 0,
+  delivered: 0,
+  redeemed: 0,
+  expired: 0,
+  disabled: 0,
+};
+
+function generateClientRandomCode(prefix = 'FSAPP'): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const arr = new Uint8Array(12);
+  window.crypto.getRandomValues(arr);
+  let out = '';
+  for (let i = 0; i < arr.length; i++) {
+    out += alphabet[arr[i] % alphabet.length];
+  }
+  return `${prefix}-${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}`;
+}
+
+function getStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'AVAILABLE':
+      return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+    case 'RESERVED':
+      return 'bg-sky-100 text-sky-800 border-sky-200';
+    case 'DELIVERED':
+      return 'bg-blue-100 text-blue-800 border-blue-200';
+    case 'REDEEMED':
+      return 'bg-amber-100 text-amber-800 border-amber-200';
+    case 'EXPIRED':
+      return 'bg-red-100 text-red-700 border-red-200';
+    default:
+      return 'bg-neutral-100 text-neutral-600 border-neutral-200';
+  }
+}
+
+export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
+  const isAr = lang === 'ar';
+  const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
+
+  const [subTab, setSubTab] = useState<PanelSubTab>('stars');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [codes, setCodes] = useState<PackageCodeRow[]>([]);
+  const [searchQ, setSearchQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [pkgFilter, setPkgFilter] = useState('');
+
+  // Stars batch inputs (5 codes)
+  const [starsTargetPkgId, setStarsTargetPkgId] = useState('');
+  const [starsBatchInputs, setStarsBatchInputs] = useState<string[]>(['', '', '', '', '']);
+  const [starsBatchNote, setStarsBatchNote] = useState('');
+
+  // USDT batch & conversion settings (5 codes)
+  const [usdtTargetPkgId, setUsdtTargetPkgId] = useState('');
+  const [usdtBatchInputs, setUsdtBatchInputs] = useState<string[]>(['', '', '', '', '']);
+  const [usdtBatchNote, setUsdtBatchNote] = useState('');
+  const [convStarsUnit, setConvStarsUnit] = useState('100');
+  const [convUsdPrice, setConvUsdPrice] = useState('1.60');
+  const [convRounding, setConvRounding] = useState<UsdtRoundingMode>('EXACT_2DP');
+  const [newUsdtName, setNewUsdtName] = useState('');
+  const [newUsdtAmount, setNewUsdtAmount] = useState('');
+
+  // VIP ACCESS batch & assignment (10 codes)
+  const [vipOptionKey, setVipOptionKey] = useState<'VIP_200_STARS' | 'VIP_USDT_2_55'>('VIP_200_STARS');
+  const [vipBatchInputs, setVipBatchInputs] = useState<string[]>(Array(10).fill(''));
+  const [vipBatchNote, setVipBatchNote] = useState('');
+  const [vipStarsPriceInput, setVipStarsPriceInput] = useState('200');
+  const [vipUsdtPriceInput, setVipUsdtPriceInput] = useState('2.55');
+  const [vipAssignCustomerId, setVipAssignCustomerId] = useState('');
+  const [vipAssignPaymentRef, setVipAssignPaymentRef] = useState('');
+  const [vipAssignNote, setVipAssignNote] = useState('');
+
+  // Verified Stars/USDT delivery helper
+  const [deliverPkgCustomer, setDeliverPkgCustomer] = useState('');
+  const [deliverPkgRef, setDeliverPkgRef] = useState('');
+  const [deliverCreditNow, setDeliverCreditNow] = useState(true);
+
+  // FREE STORE ACCESS (10 codes + verification toggle)
+  const [freeBatchInputs, setFreeBatchInputs] = useState<string[]>(Array(10).fill(''));
+  const [freeTgUserId, setFreeTgUserId] = useState('');
+  const [freeTtlMinutes, setFreeTtlMinutes] = useState('30');
+  const [freeBatchNote, setFreeBatchNote] = useState('');
+  const [confirmEnableFreeVerifyOpen, setConfirmEnableFreeVerifyOpen] = useState(false);
+
+  // APP CONNECTION
+  const [appBaseUrl, setAppBaseUrl] = useState('');
+  const [appSecretInput, setAppSecretInput] = useState('');
+  const [appAutoSync, setAppAutoSync] = useState(false);
+
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
+    setBanner({ type, text });
+    window.setTimeout(() => {
+      setBanner((prev) => (prev?.text === text ? null : prev));
+    }, 6000);
+  }, []);
+
+  const sectionForTab: PackageCodeSection | null =
+    subTab === 'stars'
+      ? 'STARS'
+      : subTab === 'usdt'
+      ? 'USDT'
+      : subTab === 'vip_access'
+      ? 'VIP_ACCESS'
+      : subTab === 'free_access'
+      ? 'FREE_ACCESS'
+      : null;
+
+  const loadOverviewAndCodes = useCallback(async () => {
+    try {
+      const ov = await apiRequest<OverviewPayload>('/api/admin/package-codes/overview');
+      setOverview(ov);
+      setConvStarsUnit(String(ov.settings.stars_unit_amount));
+      setConvUsdPrice(String(ov.settings.usd_per_stars_unit));
+      setConvRounding(ov.settings.usdt_rounding_mode);
+      setVipStarsPriceInput(String(ov.settings.vip_stars_price));
+      setVipUsdtPriceInput(String(ov.settings.vip_usdt_price));
+      setFreeTtlMinutes(String(ov.settings.free_app_code_ttl_minutes));
+
+      setStarsTargetPkgId((prev) => prev || (ov.starsPackages[0] ? String(ov.starsPackages[0].id) : ''));
+      setUsdtTargetPkgId((prev) => prev || (ov.usdtPackages[0] ? String(ov.usdtPackages[0].id) : ''));
+
+      setAppBaseUrl(ov.appConnection.api_base_url || '');
+      setAppAutoSync(Boolean(ov.appConnection.auto_sync_enabled));
+
+      if (sectionForTab) {
+        const qs = new URLSearchParams({ section: sectionForTab });
+        if (pkgFilter) qs.set('packageRefKey', pkgFilter);
+        if (statusFilter !== 'ALL') qs.set('status', statusFilter);
+        if (searchQ.trim()) qs.set('q', searchQ.trim());
+        const codeRes = await apiRequest<{ ok: boolean; codes: PackageCodeRow[] }>(
+          `/api/admin/package-codes/codes?${qs.toString()}`
+        );
+        setCodes(codeRes.codes || []);
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to load package codes data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify, pkgFilter, searchQ, sectionForTab, statusFilter]);
+
+  useEffect(() => {
+    void loadOverviewAndCodes();
+  }, [loadOverviewAndCodes]);
+
+  async function handleSaveBatch(
+    section: PackageCodeSection,
+    packageRefKey: string,
+    inputs: string[],
+    note: string,
+    resetFn: () => void,
+    extra?: { telegramUserId?: string; ttlMinutes?: number }
+  ) {
+    const nonEmpty = inputs.map((c) => c.trim()).filter(Boolean);
+    if (nonEmpty.length === 0) {
+      notify('err', tr('Please enter at least one code before saving.', 'يرجى إدخال كود واحد على الأقل قبل الحفظ.'));
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; addedCount: number }>(
+        '/api/admin/package-codes/batches',
+        {
+          method: 'POST',
+          body: {
+            section,
+            packageRefKey,
+            codes: nonEmpty,
+            note,
+            ...(extra || {}),
+          },
+        }
+      );
+      resetFn();
+      notify(
+        'ok',
+        isAr
+          ? `تم حفظ ${res.addedCount} كود بنجاح.`
+          : `Saved ${res.addedCount} code(s) cleanly to ${section} inventory.`
+      );
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save code batch.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleCodeStatus(item: PackageCodeRow) {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/admin/package-codes/codes/${item.id}/toggle-status`, {
+        method: 'PATCH',
+      });
+      notify('ok', tr('Code status updated.', 'تم تحديث حالة الكود.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to update code status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveUsdtConversion(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/settings', {
+        method: 'PUT',
+        body: {
+          stars_unit_amount: Number(convStarsUnit),
+          usd_per_stars_unit: Number(convUsdPrice),
+          usdt_rounding_mode: convRounding,
+        },
+      });
+      notify('ok', tr('USDT conversion formula saved.', 'تم حفظ معادلة تحويل USDT.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save conversion settings.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateUsdtPackage(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/usdt-packages', {
+        method: 'POST',
+        body: {
+          name: newUsdtName.trim(),
+          usdt_amount: Number(newUsdtAmount),
+        },
+      });
+      setNewUsdtName('');
+      setNewUsdtAmount('');
+      notify('ok', tr('USDT package created.', 'تمت إضافة باقة USDT.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to create USDT package.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleUsdtPackage(pkgId: number) {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/admin/package-codes/usdt-packages/${pkgId}/toggle`, {
+        method: 'PATCH',
+      });
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to toggle USDT package.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteUsdtPackage(pkgId: number) {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/admin/package-codes/usdt-packages/${pkgId}`, {
+        method: 'DELETE',
+      });
+      notify('ok', tr('USDT package deleted.', 'تم حذف باقة USDT.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to delete USDT package.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveVipPrices(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/settings', {
+        method: 'PUT',
+        body: {
+          vip_stars_price: Number(vipStarsPriceInput),
+          vip_usdt_price: Number(vipUsdtPriceInput),
+        },
+      });
+      notify('ok', tr('VIP Access pricing updated.', 'تم تحديث أسعار VIP.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save VIP Access prices.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAssignVipCode(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        assigned: { code: string; customer: { user_code: string } };
+      }>('/api/admin/package-codes/vip/assign-verified', {
+        method: 'POST',
+        body: {
+          optionKey: vipOptionKey,
+          customerIdentifier: vipAssignCustomerId.trim(),
+          paymentReference: vipAssignPaymentRef.trim(),
+          note: vipAssignNote.trim(),
+        },
+      });
+      setVipAssignCustomerId('');
+      setVipAssignPaymentRef('');
+      setVipAssignNote('');
+      notify(
+        'ok',
+        `Assigned VIP ACCESS code ${res.assigned.code} to VIP user ${res.assigned.customer.user_code}.`
+      );
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to assign VIP Access code.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeliverVerifiedPackageCode(section: 'STARS' | 'USDT', pkgId: string) {
+    if (!deliverPkgCustomer.trim() || !deliverPkgRef.trim()) {
+      notify('err', tr('Enter customer User ID and payment reference.', 'أدخل معرف العميل ومرجع الدفع.'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        delivered: { code: string; creditedStars: number };
+      }>('/api/admin/package-codes/deliver-verified', {
+        method: 'POST',
+        body: {
+          section,
+          packageRefKey: pkgId,
+          customerIdentifier: deliverPkgCustomer.trim(),
+          paymentReference: deliverPkgRef.trim(),
+          creditStarsImmediately: deliverCreditNow,
+        },
+      });
+      setDeliverPkgCustomer('');
+      setDeliverPkgRef('');
+      notify(
+        'ok',
+        res.delivered.creditedStars > 0
+          ? `Delivered code ${res.delivered.code} & credited ${res.delivered.creditedStars} Website Stars.`
+          : `Delivered code ${res.delivered.code} to customer.`
+      );
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to deliver package code.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyFreeVerificationToggle(enabled: boolean) {
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/free-verification', {
+        method: 'PUT',
+        body: { enabled },
+      });
+      setConfirmEnableFreeVerifyOpen(false);
+      notify(
+        'ok',
+        enabled
+          ? tr(
+              'FREE STORE APP REGISTRATION VERIFICATION is now ON.',
+              'تم تفعيل التحقق من تسجيل المتجر المجاني عبر التطبيق.'
+            )
+          : tr(
+              'FREE STORE APP REGISTRATION VERIFICATION is now OFF.',
+              'تم إيقاف التحقق من تسجيل المتجر المجاني عبر التطبيق.'
+            )
+      );
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to toggle verification setting.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveFreeTtl(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/settings', {
+        method: 'PUT',
+        body: { free_app_code_ttl_minutes: Number(freeTtlMinutes) },
+      });
+      notify('ok', tr('Code expiration window updated.', 'تم تحديث مدة صلاحية الكود.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save expiration window.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAppConnection(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/app-connection', {
+        method: 'PUT',
+        body: {
+          api_base_url: appBaseUrl.trim(),
+          ...(appSecretInput.trim() ? { api_secret: appSecretInput.trim() } : {}),
+          auto_sync_enabled: appAutoSync,
+        },
+      });
+      setAppSecretInput('');
+      notify('ok', tr('App Connection settings saved.', 'تم حفظ إعدادات ربط التطبيق.'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save App Connection settings.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestAppConnection() {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        connected: boolean;
+        appConnection: AppConnectionConfig;
+      }>('/api/admin/package-codes/app-connection/test', {
+        method: 'POST',
+      });
+      if (res.connected) {
+        notify('ok', tr('Connection test succeeded.', 'نجح اختبار الاتصال بالتطبيق.'));
+      } else {
+        notify(
+          'err',
+          res.appConnection.last_error ||
+            tr('NOT CONNECTED — FUTURE SETUP', 'غير متصل — إعداد مستقبلي')
+        );
+      }
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Connection test failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading && !overview) {
+    return (
+      <div className="p-8 text-center text-sm font-semibold text-[#8C6D1F]">
+        {tr('Loading Package Codes Management...', 'جارٍ تحميل إدارة أكواد الباقات...')}
+      </div>
+    );
+  }
+
+  const activeStats = sectionForTab
+    ? overview?.statsBySection?.[sectionForTab] || EMPTY_STATS
+    : EMPTY_STATS;
+  const freeVerifyEnabled = overview?.settings.free_store_app_verification_enabled === 1;
+  const appConn = overview?.appConnection;
+
+  const renderStatsBar = (stats: SectionStats) => (
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      {[
+        { label: tr('Total Codes', 'إجمالي الأكواد'), val: stats.total, cls: 'text-[#7A5B11]' },
+        { label: tr('Available', 'المتاحة'), val: stats.available, cls: 'text-emerald-700' },
+        { label: tr('Reserved', 'محجوزة'), val: stats.reserved, cls: 'text-sky-700' },
+        { label: tr('Delivered', 'المُسلّمة'), val: stats.delivered, cls: 'text-blue-700' },
+        {
+          label: sectionForTab === 'FREE_ACCESS' ? tr('Used / Expired', 'مستخدم / منتهي') : tr('Redeemed', 'المُستردة'),
+          val: sectionForTab === 'FREE_ACCESS' ? stats.redeemed + stats.expired : stats.redeemed,
+          cls: 'text-amber-700',
+        },
+      ].map((card) => (
+        <div key={card.label} className="bg-white border border-[#E8DFC8] rounded-xl p-3.5">
+          <div className="text-[11px] font-bold uppercase text-[#9A7B2C]">{card.label}</div>
+          <div className={`text-xl font-mono-tabular font-bold mt-1 ${card.cls}`}>{card.val}</div>
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderCodesTable = (section: PackageCodeSection) => (
+    <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <h3 className="text-sm font-bold text-[#7A5B11]">
+          {tr('Stored Code Inventory & Status Tracking', 'مخزون الأكواد وحالة التتبع')}
+        </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+              placeholder={tr('Search code, customer ID, ref...', 'ابحث بالكود أو العميل...')}
+              className="ps-9 pe-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+          >
+            <option value="ALL">{tr('All Statuses', 'جميع الحالات')}</option>
+            <option value="AVAILABLE">AVAILABLE</option>
+            <option value="RESERVED">RESERVED</option>
+            <option value="DELIVERED">DELIVERED</option>
+            <option value="REDEEMED">REDEEMED</option>
+            <option value="EXPIRED">EXPIRED</option>
+            <option value="DISABLED">DISABLED</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+        <table className="w-full text-start border-collapse text-xs">
+          <thead>
+            <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+              <th className="py-2.5 px-3 text-start font-bold">Code</th>
+              <th className="py-2.5 px-3 text-start font-bold">Package / Target</th>
+              <th className="py-2.5 px-3 text-start font-bold">Status</th>
+              <th className="py-2.5 px-3 text-start font-bold">
+                {section === 'FREE_ACCESS' ? 'Telegram ID / Account' : 'Customer / Payment Ref'}
+              </th>
+              <th className="py-2.5 px-3 text-start font-bold">Timestamps</th>
+              <th className="py-2.5 px-3 text-end font-bold">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFE7D4]">
+            {codes.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-6 px-4 text-center text-[#9A7B2C]">
+                  {tr('No codes match the current filter.', 'لا توجد أكواد مطابقة للبحث.')}
+                </td>
+              </tr>
+            ) : (
+              codes.map((item) => {
+                const lockedHistory = item.status === 'DELIVERED' || item.status === 'REDEEMED';
+                return (
+                  <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
+                    <td className="py-2.5 px-3 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
+                      {item.code}
+                    </td>
+                    <td className="py-2.5 px-3 text-[#7A5B11] max-w-xs truncate">
+                      {item.package_label_snapshot}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold border ${getStatusBadgeClass(
+                          item.status
+                        )}`}
+                      >
+                        {item.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono-tabular text-[#8C6D1F]">
+                      {section === 'FREE_ACCESS' ? (
+                        <div>
+                          <div>TG: {item.telegram_user_id || '—'}</div>
+                          {item.assigned_customer_code && (
+                            <div className="text-[11px] text-emerald-700 font-bold">
+                              Account: {item.assigned_customer_code}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <div>{item.assigned_customer_code || '—'}</div>
+                          {item.payment_reference && (
+                            <div className="text-[11px] text-[#9A7B2C]">
+                              Ref: {item.payment_reference}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-[11px] text-[#9A7B2C] whitespace-nowrap">
+                      <div>Added: {new Date(item.created_at).toLocaleDateString()}</div>
+                      {item.delivered_at && (
+                        <div>Delivered: {new Date(item.delivered_at).toLocaleString()}</div>
+                      )}
+                      {item.redeemed_at && (
+                        <div>Redeemed: {new Date(item.redeemed_at).toLocaleString()}</div>
+                      )}
+                      {item.expires_at && (
+                        <div>Expires: {new Date(item.expires_at).toLocaleString()}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                      {!lockedHistory && item.status !== 'EXPIRED' && item.status !== 'RESERVED' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleCodeStatus(item)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                            item.status === 'AVAILABLE'
+                              ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                              : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                          }`}
+                        >
+                          <Power className="w-3 h-3" />
+                          <span>{item.status === 'AVAILABLE' ? 'Disable' : 'Enable'}</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-[#A68942]">
+                          {lockedHistory ? tr('Preserved', 'محفوظ') : '—'}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+
+  const renderDeliveryHistory = (section: PackageCodeSection) => {
+    const rows = (overview?.history || []).filter((h) => h.section === section);
+    return (
+      <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3">
+        <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2.5">
+          <History className="w-4 h-4 text-[#C69316]" />
+          <h3 className="text-sm font-bold text-[#7A5B11]">
+            {tr('Audit & Delivery History', 'سجل التسليم والتدقيق')}
+          </h3>
+        </div>
+        <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl max-h-72">
+          <table className="w-full text-start border-collapse text-xs">
+            <thead>
+              <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                <th className="py-2 px-3 text-start font-bold">Time</th>
+                <th className="py-2 px-3 text-start font-bold">Action</th>
+                <th className="py-2 px-3 text-start font-bold">Customer / TG</th>
+                <th className="py-2 px-3 text-start font-bold">Payment Ref</th>
+                <th className="py-2 px-3 text-start font-bold">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EFE7D4]">
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-5 px-4 text-center text-[#9A7B2C]">
+                    {tr('No history events yet.', 'لا توجد أحداث مسجلة بعد.')}
+                  </td>
+                </tr>
+              ) : (
+                rows.map((h) => (
+                  <tr key={h.id}>
+                    <td className="py-2 px-3 whitespace-nowrap text-[#9A7B2C]">
+                      {new Date(h.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-2 px-3 font-mono-tabular font-bold text-[#5F4509]">
+                      {h.action}
+                    </td>
+                    <td className="py-2 px-3 font-mono-tabular text-[#7A5B11]">
+                      {h.customer_code || h.telegram_user_id || '—'}
+                    </td>
+                    <td className="py-2 px-3 font-mono-tabular text-[#8C6D1F]">
+                      {h.payment_reference || '—'}
+                    </td>
+                    <td className="py-2 px-3 text-[#7A5B11]">{h.details}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-[#7A5B11] flex items-center gap-2.5">
+            <KeyRound className="w-6 h-6 text-[#C69316]" />
+            <span>{tr('PACKAGE CODES MANAGEMENT', 'إدارة أكواد الباقات')}</span>
+          </h1>
+          <p className="text-xs text-[#9A7B2C] mt-1">
+            {tr(
+              'Independent code inventories for Stars Packages, USDT Packages, VIP Access, FREE STORE Access Verification, and Future App Connection.',
+              'مخازن أكواد مستقلة لباقات النجوم، باقات USDT، وصول VIP، التحقق من المتجر المجاني، وإعداد ربط التطبيق المستقبلي.'
+            )}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void loadOverviewAndCodes()}
+          disabled={busy}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#DFD2B2] bg-white hover:bg-[#FCFBF7] text-xs font-bold text-[#7A5B11] self-start cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+          <span>{tr('Refresh', 'تحديث')}</span>
+        </button>
+      </div>
+
+      {banner && (
+        <div
+          className={`p-3.5 rounded-lg border text-xs sm:text-sm font-semibold flex items-center justify-between gap-4 ${
+            banner.type === 'ok'
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : 'border-red-300 bg-red-50 text-red-800'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} className="p-1 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 5 Independent Pages Sub-Navigation */}
+      <div className="flex flex-wrap gap-2 border-b border-[#E8DFC8] pb-3">
+        {(
+          [
+            { id: 'stars', label: tr('STARS PACKAGES', 'باقات النجوم'), icon: Star },
+            { id: 'usdt', label: tr('USDT PACKAGES', 'باقات USDT'), icon: Coins },
+            { id: 'vip_access', label: tr('VIP ACCESS', 'وصول VIP'), icon: Crown },
+            { id: 'free_access', label: tr('FREE STORE ACCESS', 'دخول المتجر المجاني'), icon: Sparkles },
+            { id: 'app_connection', label: tr('APP CONNECTION', 'ربط التطبيق'), icon: Link2 },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setSubTab(tab.id);
+                setPkgFilter('');
+                setStatusFilter('ALL');
+                setSearchQ('');
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                  : 'bg-white text-[#7A5B11] border-[#DFD2B2] hover:bg-[#FCFBF7]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ================= 1. STARS PACKAGES ================= */}
+      {subTab === 'stars' && (
+        <div className="space-y-5">
+          {renderStatsBar(activeStats)}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveBatch('STARS', starsTargetPkgId, starsBatchInputs, starsBatchNote, () => {
+                  setStarsBatchInputs(['', '', '', '', '']);
+                  setStarsBatchNote('');
+                });
+              }}
+              className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4"
+            >
+              <div className="border-b border-[#EFE7D4] pb-2.5">
+                <h2 className="text-base font-bold text-[#7A5B11]">
+                  {tr('STARS PACKAGES — Add Batch (5 Codes)', 'باقات النجوم — إضافة دفعة (5 أكواد)')}
+                </h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  {tr(
+                    'Select an existing Stars package and enter up to 5 codes per batch. Submit multiple times to add unlimited batches.',
+                    'اختر باقة النجوم وأدخل حتى 5 أكواد في كل دفعة مع رفض الأكواد المكررة تلقائياً.'
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                  {tr('Select Stars Package', 'اختر باقة النجوم')}
+                </label>
+                <select
+                  required
+                  value={starsTargetPkgId}
+                  onChange={(e) => setStarsTargetPkgId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                >
+                  {(overview?.starsPackages || []).map((pkg) => (
+                    <option key={pkg.id} value={String(pkg.id)}>
+                      {pkg.name} ({pkg.stars_amount} TG Stars → {pkg.credited_balance} Website Stars)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {starsBatchInputs.map((val, idx) => (
+                  <input
+                    key={idx}
+                    type="text"
+                    maxLength={128}
+                    value={val}
+                    onChange={(e) =>
+                      setStarsBatchInputs((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
+                    }
+                    placeholder={`${tr('Code', 'كود')} #${idx + 1}`}
+                    className="px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                ))}
+              </div>
+
+              <input
+                type="text"
+                maxLength={200}
+                value={starsBatchNote}
+                onChange={(e) => setStarsBatchNote(e.target.value)}
+                placeholder={tr('Optional batch note...', 'ملاحظة اختيارية للدفعة...')}
+                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE CODES', 'حفظ الأكواد')}</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4">
+              <div className="border-b border-[#EFE7D4] pb-2.5">
+                <h2 className="text-sm font-bold text-[#7A5B11]">
+                  {tr('Verified Payment → Code Delivery', 'تسليم كود عند تأكيد الدفع')}
+                </h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  {tr(
+                    'Atomically assigns an available Stars package code to a verified customer and optionally credits Website Stars.',
+                    'تسليم كود متاح للعميل وتوثيق معرف العميل ومرجع الدفع.'
+                  )}
+                </p>
+              </div>
+              <input
+                type="text"
+                value={deliverPkgCustomer}
+                onChange={(e) => setDeliverPkgCustomer(e.target.value)}
+                placeholder={tr('VIP Customer 7-digit ID', 'معرف عميل VIP (7 أرقام)')}
+                className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              <input
+                type="text"
+                value={deliverPkgRef}
+                onChange={(e) => setDeliverPkgRef(e.target.value)}
+                placeholder={tr('Verified Payment Reference / TX ID', 'مرجع الدفع المعتمد')}
+                className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deliverCreditNow}
+                  onChange={(e) => setDeliverCreditNow(e.target.checked)}
+                  className="w-4 h-4 rounded border-[#DFD2B2]"
+                />
+                <span>{tr('Also credit Website Stars to customer balance', 'شحن رصيد نجوم الموقع للعميل فوراً')}</span>
+              </label>
+              <button
+                type="button"
+                disabled={busy || !starsTargetPkgId}
+                onClick={() => void handleDeliverVerifiedPackageCode('STARS', starsTargetPkgId)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C69316] hover:bg-[#B48410] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{tr('DELIVER CODE', 'تسليم الكود')}</span>
+              </button>
+            </div>
+          </div>
+
+          {renderCodesTable('STARS')}
+          {renderDeliveryHistory('STARS')}
+        </div>
+      )}
+
+      {/* ================= 2. USDT PACKAGES ================= */}
+      {subTab === 'usdt' && (
+        <div className="space-y-5">
+          {renderStatsBar(activeStats)}
+
+          {/* Configurable USDT Conversion Formula + Packages List */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={handleSaveUsdtConversion}
+              className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3.5"
+            >
+              <h2 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                {tr('USDT Conversion Formula Setting', 'إعداد معادلة تحويل USDT إلى نجوم الموقع')}
+              </h2>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+                    {tr('Website Stars Unit', 'وحدة نجوم الموقع')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={convStarsUnit}
+                    onChange={(e) => setConvStarsUnit(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+                    {tr('USD Equivalent ($)', 'المقابل بالدولار ($)')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={convUsdPrice}
+                    onChange={(e) => setConvUsdPrice(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+                  {tr('Rounding Mode', 'وضع التقريب')}
+                </label>
+                <select
+                  value={convRounding}
+                  onChange={(e) => setConvRounding(e.target.value as UsdtRoundingMode)}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg"
+                >
+                  <option value="EXACT_2DP">EXACT_2DP (e.g. $5 = 312.5 Stars)</option>
+                  <option value="FLOOR">FLOOR (truncate decimals)</option>
+                  <option value="ROUND">ROUND (nearest integer)</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{tr('SAVE CONVERSION RULE', 'حفظ معادلة التحويل')}</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE7D4] pb-2">
+                <h2 className="text-sm font-bold text-[#7A5B11]">
+                  {tr('Independent USDT Packages ($5, $10, $20, $50, $100)', 'باقات USDT المستقلة')}
+                </h2>
+                <span className="text-[11px] font-mono-tabular text-[#8C6D1F]">
+                  {convStarsUnit} Website Stars = ${convUsdPrice} USD
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-[#EFE7D4] rounded-lg">
+                <table className="w-full text-start text-xs">
+                  <thead>
+                    <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                      <th className="py-2 px-3 text-start">Package</th>
+                      <th className="py-2 px-3 text-start">USDT ($)</th>
+                      <th className="py-2 px-3 text-start">Website Stars</th>
+                      <th className="py-2 px-3 text-end">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFE7D4]">
+                    {(overview?.usdtPackages || []).map((pkg) => (
+                      <tr key={pkg.id}>
+                        <td className="py-2 px-3 font-semibold text-[#5F4509]">{pkg.name}</td>
+                        <td className="py-2 px-3 font-mono-tabular font-bold">${pkg.usdt_amount}</td>
+                        <td className="py-2 px-3 font-mono-tabular font-bold text-emerald-700">
+                          {pkg.computed_website_stars} ★
+                        </td>
+                        <td className="py-2 px-3 text-end space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleUsdtPackage(pkg.id)}
+                            className="px-2 py-1 rounded border border-[#DFD2B2] text-[11px] font-semibold cursor-pointer"
+                          >
+                            {pkg.is_active === 1 ? 'Active' : 'Disabled'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteUsdtPackage(pkg.id)}
+                            className="p-1 rounded bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
+                            title="Delete package if unused"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 inline" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <form onSubmit={handleCreateUsdtPackage} className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+                <input
+                  type="text"
+                  required
+                  value={newUsdtName}
+                  onChange={(e) => setNewUsdtName(e.target.value)}
+                  placeholder={tr('New package name (e.g. $250 USDT)', 'اسم باقة جديدة')}
+                  className="sm:col-span-6 px-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={newUsdtAmount}
+                  onChange={(e) => setNewUsdtAmount(e.target.value)}
+                  placeholder="USD $"
+                  className="sm:col-span-3 px-3 py-1.5 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="sm:col-span-3 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{tr('Add', 'إضافة')}</span>
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveBatch('USDT', usdtTargetPkgId, usdtBatchInputs, usdtBatchNote, () => {
+                  setUsdtBatchInputs(['', '', '', '', '']);
+                  setUsdtBatchNote('');
+                });
+              }}
+              className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4"
+            >
+              <h2 className="text-base font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                {tr('USDT PACKAGES — Add Batch (5 Codes)', 'باقات USDT — إضافة دفعة (5 أكواد)')}
+              </h2>
+              <select
+                required
+                value={usdtTargetPkgId}
+                onChange={(e) => setUsdtTargetPkgId(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              >
+                {(overview?.usdtPackages || []).map((pkg) => (
+                  <option key={pkg.id} value={String(pkg.id)}>
+                    {pkg.name} (${pkg.usdt_amount} USD → {pkg.computed_website_stars} Website Stars)
+                  </option>
+                ))}
+              </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {usdtBatchInputs.map((val, idx) => (
+                  <input
+                    key={idx}
+                    type="text"
+                    maxLength={128}
+                    value={val}
+                    onChange={(e) =>
+                      setUsdtBatchInputs((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
+                    }
+                    placeholder={`${tr('Code', 'كود')} #${idx + 1}`}
+                    className="px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={200}
+                value={usdtBatchNote}
+                onChange={(e) => setUsdtBatchNote(e.target.value)}
+                placeholder={tr('Optional batch note...', 'ملاحظة اختيارية للدفعة...')}
+                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE CODES', 'حفظ الأكواد')}</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4">
+              <h2 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                {tr('Verified USDT Payment → Code Delivery', 'تسليم كود USDT عند تأكيد الدفع')}
+              </h2>
+              <input
+                type="text"
+                value={deliverPkgCustomer}
+                onChange={(e) => setDeliverPkgCustomer(e.target.value)}
+                placeholder={tr('VIP Customer 7-digit ID', 'معرف عميل VIP (7 أرقام)')}
+                className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              <input
+                type="text"
+                value={deliverPkgRef}
+                onChange={(e) => setDeliverPkgRef(e.target.value)}
+                placeholder={tr('Verified USDT TX / Payment Reference', 'مرجع معاملة USDT')}
+                className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deliverCreditNow}
+                  onChange={(e) => setDeliverCreditNow(e.target.checked)}
+                  className="w-4 h-4 rounded border-[#DFD2B2]"
+                />
+                <span>{tr('Credit exact computed Website Stars immediately', 'شحن نجوم الموقع المحسوبة للعميل فوراً')}</span>
+              </label>
+              <button
+                type="button"
+                disabled={busy || !usdtTargetPkgId}
+                onClick={() => void handleDeliverVerifiedPackageCode('USDT', usdtTargetPkgId)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C69316] hover:bg-[#B48410] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{tr('DELIVER USDT CODE', 'تسليم كود USDT')}</span>
+              </button>
+            </div>
+          </div>
+
+          {renderCodesTable('USDT')}
+          {renderDeliveryHistory('USDT')}
+        </div>
+      )}
+
+      {/* ================= 3. VIP ACCESS ================= */}
+      {subTab === 'vip_access' && (
+        <div className="space-y-5">
+          {renderStatsBar(activeStats)}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveBatch('VIP_ACCESS', vipOptionKey, vipBatchInputs, vipBatchNote, () => {
+                  setVipBatchInputs(Array(10).fill(''));
+                  setVipBatchNote('');
+                });
+              }}
+              className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4"
+            >
+              <h2 className="text-base font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                {tr('VIP ACCESS — Add Batch (10 Codes)', 'وصول VIP — إضافة دفعة (10 أكواد)')}
+              </h2>
+
+              <select
+                value={vipOptionKey}
+                onChange={(e) =>
+                  setVipOptionKey(e.target.value as 'VIP_200_STARS' | 'VIP_USDT_2_55')
+                }
+                className="w-full px-3 py-2 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              >
+                {(overview?.vipOptions || []).map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {vipBatchInputs.map((val, idx) => (
+                  <input
+                    key={idx}
+                    type="text"
+                    maxLength={128}
+                    value={val}
+                    onChange={(e) =>
+                      setVipBatchInputs((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
+                    }
+                    placeholder={`${tr('VIP Code', 'كود VIP')} #${idx + 1}`}
+                    className="px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                ))}
+              </div>
+
+              <input
+                type="text"
+                maxLength={200}
+                value={vipBatchNote}
+                onChange={(e) => setVipBatchNote(e.target.value)}
+                placeholder={tr('Optional batch note...', 'ملاحظة اختيارية للدفعة...')}
+                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE CODES', 'حفظ الأكواد')}</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-5 space-y-4">
+              <form
+                onSubmit={handleAssignVipCode}
+                className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3"
+              >
+                <h2 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                  {tr('Verified Payment → Assign VIP Code', 'تخصيص كود VIP بعد تأكيد الدفع')}
+                </h2>
+                <input
+                  type="text"
+                  required
+                  value={vipAssignCustomerId}
+                  onChange={(e) => setVipAssignCustomerId(e.target.value)}
+                  placeholder={tr('VIP Customer 7-digit User ID', 'معرف عميل VIP (7 أرقام)')}
+                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                />
+                <input
+                  type="text"
+                  required
+                  value={vipAssignPaymentRef}
+                  onChange={(e) => setVipAssignPaymentRef(e.target.value)}
+                  placeholder={tr('Verified Payment Reference (Stars / USDT TX)', 'مرجع الدفع المؤكد')}
+                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                />
+                <input
+                  type="text"
+                  value={vipAssignNote}
+                  onChange={(e) => setVipAssignNote(e.target.value)}
+                  placeholder={tr('Note (optional)', 'ملاحظة (اختياري)')}
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C69316] hover:bg-[#B48410] text-white text-xs font-bold uppercase cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{tr('ASSIGN VERIFIED VIP CODE', 'تخصيص وتسليم كود VIP')}</span>
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleSaveVipPrices}
+                className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3"
+              >
+                <h3 className="text-xs font-bold uppercase text-[#7A5B11]">
+                  {tr('VIP Access Pricing Options', 'خيارات أسعار وصول VIP')}
+                </h3>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+                      Telegram Stars
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={vipStarsPriceInput}
+                      onChange={(e) => setVipStarsPriceInput(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+                      USDT (USD $)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={vipUsdtPriceInput}
+                      onChange={(e) => setVipUsdtPriceInput(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-3.5 py-1.5 rounded-lg border border-[#1D4ED8] text-[#1D4ED8] hover:bg-blue-50 text-xs font-bold cursor-pointer"
+                >
+                  {tr('Update VIP Pricing', 'تحديث أسعار VIP')}
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {renderCodesTable('VIP_ACCESS')}
+          {renderDeliveryHistory('VIP_ACCESS')}
+        </div>
+      )}
+
+      {/* ================= 4. FREE STORE ACCESS ================= */}
+      {subTab === 'free_access' && (
+        <div className="space-y-5">
+          {renderStatsBar(activeStats)}
+
+          {/* Toggle Card: FREE STORE APP REGISTRATION VERIFICATION */}
+          <section className="bg-white border-2 border-[#D4AF37]/70 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                {freeVerifyEnabled ? (
+                  <ShieldCheck className="w-5 h-5 text-emerald-700" />
+                ) : (
+                  <ShieldAlert className="w-5 h-5 text-amber-700" />
+                )}
+                <h2 className="text-base font-bold text-[#7A5B11]">
+                  {tr(
+                    'FREE STORE APP REGISTRATION VERIFICATION',
+                    'التحقق من تسجيل المتجر المجاني عبر التطبيق'
+                  )}
+                </h2>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                    freeVerifyEnabled
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-neutral-100 text-neutral-700 border-neutral-300'
+                  }`}
+                >
+                  {freeVerifyEnabled ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p className="text-xs text-[#9A7B2C]">
+                {freeVerifyEnabled
+                  ? tr(
+                      'ON: Create Free Account requires a Telegram-User-ID-bound single-use verification code. Every verified code creates a brand-new 0-point account.',
+                      'مفعّل: يتطلب إنشاء حساب مجاني رمز تحقق لمرة واحدة مرتبطاً بمعرّف تيليجرام وينشئ حساباً جديداً برصيد 0 نقطة.'
+                    )
+                  : tr(
+                      'OFF (Default): Existing Create Free Account registration works directly without a verification code. Existing accounts, points, referrals, and purchases remain untouched.',
+                      'متوقف (الافتراضي): يعمل إنشاء الحساب المجاني بالطريقة الحالية دون طلب كود تحقق.'
+                    )}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (!freeVerifyEnabled) {
+                    setConfirmEnableFreeVerifyOpen(true);
+                  } else {
+                    void applyFreeVerificationToggle(false);
+                  }
+                }}
+                className={`px-4 py-2.5 rounded-lg text-xs font-bold uppercase cursor-pointer ${
+                  freeVerifyEnabled
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+              >
+                {freeVerifyEnabled
+                  ? tr('TURN OFF VERIFICATION', 'إيقاف التحقق (OFF)')
+                  : tr('TURN ON VERIFICATION', 'تفعيل التحقق (ON)')}
+              </button>
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveBatch(
+                  'FREE_ACCESS',
+                  'FREE_APP_REGISTRATION',
+                  freeBatchInputs,
+                  freeBatchNote,
+                  () => {
+                    setFreeBatchInputs(Array(10).fill(''));
+                    setFreeBatchNote('');
+                  },
+                  {
+                    telegramUserId: freeTgUserId.trim(),
+                    ttlMinutes: Number(freeTtlMinutes) || 30,
+                  }
+                );
+              }}
+              className="lg:col-span-8 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE7D4] pb-2">
+                <div>
+                  <h2 className="text-base font-bold text-[#7A5B11]">
+                    {tr('FREE STORE ACCESS — Add Batch (10 Codes)', 'دخول المتجر المجاني — إضافة دفعة (10 أكواد)')}
+                  </h2>
+                  <p className="text-xs text-[#9A7B2C]">
+                    {tr(
+                      'Single-use, expiring verification codes bound to a numeric Telegram User ID.',
+                      'أكواد تحقق أحادية الاستخدام ومؤقتة مرتبطة بمعرّف تيليجرام الرقمي.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFreeBatchInputs(
+                      Array.from({ length: 10 }, () => generateClientRandomCode('FSAPP'))
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#FAF3DC] text-xs font-bold text-[#7A5B11] cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{tr('Generate 10 Random Codes', 'توليد 10 أكواد عشوائية')}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                    {tr('Customer Telegram User ID (Numeric)', 'معرف تيليجرام للعميل (أرقام فقط)')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={freeTgUserId}
+                    onChange={(e) => setFreeTgUserId(e.target.value)}
+                    placeholder="e.g. 581920441"
+                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                    {tr('Expiration Window (Minutes)', 'مدة الصلاحية (بالدقائق)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    required
+                    value={freeTtlMinutes}
+                    onChange={(e) => setFreeTtlMinutes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {freeBatchInputs.map((val, idx) => (
+                  <input
+                    key={idx}
+                    type="text"
+                    maxLength={128}
+                    value={val}
+                    onChange={(e) =>
+                      setFreeBatchInputs((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
+                    }
+                    placeholder={`${tr('Verification Code', 'كود التحقق')} #${idx + 1} (min 8 chars)`}
+                    className="px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                ))}
+              </div>
+
+              <input
+                type="text"
+                maxLength={200}
+                value={freeBatchNote}
+                onChange={(e) => setFreeBatchNote(e.target.value)}
+                placeholder={tr('Optional batch note...', 'ملاحظة اختيارية للدفعة...')}
+                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE CODES', 'حفظ الأكواد')}</span>
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleSaveFreeTtl}
+              className="lg:col-span-4 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4 self-start"
+            >
+              <h3 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
+                {tr('Default Verification Rules', 'قواعد التحقق الافتراضية')}
+              </h3>
+              <ul className="text-xs text-[#8C6D1F] space-y-2 list-disc ps-4">
+                <li>{tr('Strictly single-use and cryptographically hashed at rest.', 'أحادي الاستخدام ومشفّر في قاعدة البيانات.')}</li>
+                <li>{tr('Locked to the customer’s exact Telegram User ID.', 'مرتبط حصرياً بمعرف تيليجرام الخاص بالعميل.')}</li>
+                <li>{tr('Verified registration always starts with 0 points.', 'يبدأ الحساب الجديد الموثق برصيد 0 نقطة دائماً.')}</li>
+              </ul>
+              <div>
+                <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                  {tr('Default Expiration (Minutes)', 'الصلاحية الافتراضية (دقيقة)')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={freeTtlMinutes}
+                  onChange={(e) => setFreeTtlMinutes(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-lg border border-[#1D4ED8] text-[#1D4ED8] hover:bg-blue-50 text-xs font-bold cursor-pointer"
+              >
+                {tr('Save Default TTL', 'حفظ الصلاحية الافتراضية')}
+              </button>
+            </form>
+          </div>
+
+          {renderCodesTable('FREE_ACCESS')}
+
+          {/* Verification Audit Log */}
+          <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-bold text-[#7A5B11]">
+              {tr('Verification Code Audit Log', 'سجل تدقيق أكواد التحقق')}
+            </h3>
+            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl max-h-72">
+              <table className="w-full text-start border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                    <th className="py-2 px-3 text-start font-bold">Hint</th>
+                    <th className="py-2 px-3 text-start font-bold">Source</th>
+                    <th className="py-2 px-3 text-start font-bold">Telegram ID</th>
+                    <th className="py-2 px-3 text-start font-bold">Status</th>
+                    <th className="py-2 px-3 text-start font-bold">Resulting Account</th>
+                    <th className="py-2 px-3 text-start font-bold">Expires / Redeemed</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE7D4]">
+                  {(overview?.freeVerificationLogs || []).map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-2 px-3 font-mono-tabular font-bold">{log.code_hint}</td>
+                      <td className="py-2 px-3 text-[#8C6D1F]">{log.code_source}</td>
+                      <td className="py-2 px-3 font-mono-tabular text-[#5F4509]">
+                        {log.telegram_user_id}
+                      </td>
+                      <td className="py-2 px-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded text-[11px] font-bold border ${getStatusBadgeClass(
+                            log.status
+                          )}`}
+                        >
+                          {log.status}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 font-mono-tabular text-emerald-700 font-bold">
+                        {log.resulting_free_user_code || '—'}
+                      </td>
+                      <td className="py-2 px-3 text-[#9A7B2C]">
+                        <div>Exp: {new Date(log.expires_at).toLocaleString()}</div>
+                        {log.redeemed_at && (
+                          <div>Used: {new Date(log.redeemed_at).toLocaleString()}</div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* ================= 5. APP CONNECTION (FUTURE SETUP) ================= */}
+      {subTab === 'app_connection' && (
+        <div className="max-w-3xl space-y-5">
+          <div className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#7A5B11] flex items-center gap-2">
+                  <Package className="w-4 h-4 text-[#C69316]" />
+                  <span>{tr('APP CONNECTION (FUTURE ETEBOX APP INTEGRATION)', 'إعداد ربط التطبيق المستقبلي')}</span>
+                </h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  {tr(
+                    'Prepared integration settings for connecting the future external store app via HMAC-signed server-to-server requests.',
+                    'تهيئة إعدادات الربط المستقبلي لتطبيق المتجر الخارجي عبر طلبات موقّعة بين الخوادم.'
+                  )}
+                </p>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                  appConn?.connection_status === 'CONNECTED'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : appConn?.connection_status === 'ERROR'
+                    ? 'bg-red-100 text-red-800 border-red-300'
+                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                }`}
+              >
+                {appConn?.connection_status === 'CONNECTED'
+                  ? 'CONNECTED'
+                  : appConn?.connection_status === 'ERROR'
+                  ? 'CONNECTION ERROR'
+                  : 'NOT CONNECTED — FUTURE SETUP'}
+              </span>
+            </div>
+
+            <form onSubmit={handleSaveAppConnection} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                  API BASE URL
+                </label>
+                <input
+                  type="url"
+                  value={appBaseUrl}
+                  onChange={(e) => setAppBaseUrl(e.target.value)}
+                  placeholder="https://app-api.example.com"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-[#7A5B11]">
+                    API SECRET CONFIGURATION
+                  </label>
+                  <span className="text-[11px] font-mono-tabular text-[#9A7B2C]">
+                    {appConn?.has_api_secret
+                      ? `Stored encrypted (${appConn.api_secret_hint})`
+                      : 'Not Configured'}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={appSecretInput}
+                  onChange={(e) => setAppSecretInput(e.target.value)}
+                  placeholder={
+                    appConn?.has_api_secret
+                      ? 'Leave blank to keep stored encrypted secret (min 16 chars to replace)'
+                      : 'Enter shared HMAC secret (minimum 16 characters)'
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-semibold text-[#7A5B11] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={appAutoSync}
+                  onChange={(e) => setAppAutoSync(e.target.checked)}
+                  className="w-4 h-4 rounded border-[#DFD2B2]"
+                />
+                <span>AUTOMATIC CODE SYNCHRONIZATION</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#FCFBF7] border border-[#EFE7D4] text-xs">
+                <div>
+                  <div className="font-bold text-[#7A5B11]">LAST SUCCESSFUL SYNCHRONIZATION</div>
+                  <div className="font-mono-tabular text-[#8C6D1F] mt-0.5">
+                    {appConn?.last_sync_at
+                      ? new Date(appConn.last_sync_at).toLocaleString()
+                      : 'Never synchronized'}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-bold text-[#7A5B11]">LAST CONNECTION ERROR</div>
+                  <div className="text-red-700 mt-0.5">
+                    {appConn?.last_error || 'None'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{tr('SAVE SETTINGS', 'حفظ الإعدادات')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTestAppConnection()}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#FAF3DC] text-[#7A5B11] text-xs font-bold uppercase cursor-pointer"
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span>{tr('TEST CONNECTION', 'اختبار الاتصال')}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal before Turning ON Free Store Verification */}
+      {confirmEnableFreeVerifyOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <div className="flex items-center gap-2.5 text-amber-700">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold text-[#7A5B11]">
+                {tr(
+                  'Enable FREE STORE App Registration Verification?',
+                  'تفعيل التحقق من التسجيل في المتجر المجاني؟'
+                )}
+              </h3>
+            </div>
+            <p className="text-xs text-[#7A5B11] leading-relaxed">
+              {tr(
+                'When turned ON, visitors using "Create Free Account" will be required to provide a valid numeric Telegram User ID and a single-use Telegram-bound verification code. Existing FREE STORE accounts, points, referrals, and purchases will NOT be altered.',
+                'عند التفعيل، سيتطلب إنشاء أي حساب مجاني جديد إدخال معرف تيليجرام ورمز تحقق صالح لمرة واحدة. لن تتأثر الحسابات أو النقاط أو الإحالات الحالية.'
+              )}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmEnableFreeVerifyOpen(false)}
+                className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-[#7A5B11] text-xs font-semibold hover:bg-[#FAF7F0] cursor-pointer"
+              >
+                {tr('Cancel', 'إلغاء')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void applyFreeVerificationToggle(true)}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {tr('CONFIRM TURN ON', 'تأكيد التفعيل')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

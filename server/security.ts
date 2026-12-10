@@ -359,14 +359,16 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     next();
     return;
   }
-  // Telegram webhooks and S2S ad network postbacks use their own secret/signature verification
+  // Telegram webhooks, ad network postbacks, and future-app S2S endpoints use HMAC/secret signature verification
   if (
     req.path === '/payments/telegram/webhook' ||
     req.path === '/api/payments/telegram/webhook' ||
     req.path === '/payments/telegram/topup-confirm' ||
     req.path === '/api/payments/telegram/topup-confirm' ||
     req.path === '/get-free/ads/postback' ||
-    req.path === '/api/get-free/ads/postback'
+    req.path === '/api/get-free/ads/postback' ||
+    req.path === '/future-app/registration-codes' ||
+    req.path === '/api/future-app/registration-codes'
   ) {
     next();
     return;
@@ -990,6 +992,8 @@ const WAF_EXEMPT_VALUE_KEYS = new Set([
   'provider_video_player_url',
   'video_embed_url',
   'video_url',
+  'api_base_url',
+  'api_secret',
   'browserFingerprint',
 ]);
 

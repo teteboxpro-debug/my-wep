@@ -12,6 +12,12 @@ import deliveryAdminRouter from './server/routes/delivery.ts';
 import { getFreeAdminRouter, getFreePublicRouter } from './server/routes/getFree.ts';
 import { ensureGetFreeRewardsTables } from './server/getFreeRewardsDb.ts';
 import { getFreeRewardsAdminRouter, getFreeRewardsRouter } from './server/routes/getFreeRewards.ts';
+import { ensurePackageCodesTables } from './server/packageCodesDb.ts';
+import {
+  futureAppPublicRouter,
+  packageCodesAdminRouter,
+  type RequestWithRawBody,
+} from './server/routes/packageCodes.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
 import {
@@ -30,6 +36,7 @@ async function startServer() {
   const db = getDb();
   ensureSecurityTables(db);
   ensureGetFreeRewardsTables(db);
+  ensurePackageCodesTables(db);
   // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
   if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
     void deliveryBotManager.startIfConfigured();
@@ -98,7 +105,14 @@ async function startServer() {
 
   app.use(cookieParser());
   app.use('/api', corsMiddleware);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as RequestWithRawBody).rawBody = buf.toString('utf8');
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
   // Application-layer WAF payload inspection on API endpoints
@@ -113,6 +127,7 @@ async function startServer() {
       '/api/get-free/auth',
       '/api/get-free/rewards',
       '/api/get-free/points-store/my-purchases',
+      '/api/future-app',
     ],
     (_req, res, next) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -130,9 +145,11 @@ async function startServer() {
   app.use('/api/balance', balanceUserRouter);
   app.use('/api/admin/balance', balanceAdminRouter);
   app.use('/api/admin/delivery-bot', deliveryAdminRouter);
+  app.use('/api/admin/package-codes', packageCodesAdminRouter);
   app.use('/api/admin/get-free/rewards', getFreeRewardsAdminRouter);
   app.use('/api/admin/get-free', getFreeAdminRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/future-app', futureAppPublicRouter);
   app.use('/api/get-free', getFreePublicRouter);
   app.use('/api/get-free', getFreeRewardsRouter);
 

@@ -60,6 +60,7 @@ import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
 import { AdminFraudProtectionPanel } from './AdminFraudProtectionPanel';
 import { AdminFreePointsPanel } from './AdminFreePointsPanel';
 import { AdminGetFreePanel } from './AdminGetFreePanel';
+import { AdminPackageCodesPanel } from './AdminPackageCodesPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
 
@@ -84,6 +85,7 @@ type AdminSection =
   | 'topup-packages'
   | 'topup-requests'
   | 'balance-history'
+  | 'package-codes'
   | 'delivery-bot'
   | 'get-free'
   | 'free-points-management'
@@ -1167,6 +1169,11 @@ export function AdminDashboard({
       id: 'balance-history',
       label: tr('BALANCE TRANSACTION HISTORY', 'سجل معاملات الرصيد'),
       icon: History,
+    },
+    {
+      id: 'package-codes',
+      label: tr('PACKAGE CODES MANAGEMENT', 'إدارة أكواد الباقات'),
+      icon: KeyRound,
     },
     {
       id: 'delivery-bot',
@@ -2836,6 +2843,9 @@ export function AdminDashboard({
               </div>
             </div>
           )}
+
+          {/* ================= PACKAGE CODES MANAGEMENT ================= */}
+          {section === 'package-codes' && <AdminPackageCodesPanel lang={lang} />}
 
           {/* ================= APP DOWNLOAD LINKS ================= */}
           {section === 'app-downloads' && (

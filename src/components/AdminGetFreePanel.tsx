@@ -72,22 +72,6 @@ interface FreeStoreDashboardCounters {
   };
 }
 
-interface FreeStoreActivationCode {
-  id: number;
-  code: string;
-  is_active: number;
-  single_use: number;
-  used_count: number;
-  used_at: string | null;
-  used_by_free_user_id: number | null;
-  used_by_user_code?: string | null;
-  used_by_username?: string | null;
-  expires_at: string | null;
-  note: string;
-  created_at: string;
-  updated_at: string;
-}
-
 interface GetFreeVideoCode {
   id: number;
   code: string;
@@ -148,7 +132,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const [subTab, setSubTab] = useState<
     | 'access_codes'
     | 'points_management'
-    | 'fs_activation_codes'
     | 'cloud_storage'
     | RewardsAdminSubTab
   >('access_codes');
@@ -180,15 +163,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const [screenWatermarkEnabled, setScreenWatermarkEnabled] = useState(true);
   const [screenCaptureDetectionEnabled, setScreenCaptureDetectionEnabled] = useState(true);
   const [screenProtectedMediaEnabled, setScreenProtectedMediaEnabled] = useState(true);
-
-  // Section A1: FREE STORE Registration Activation Codes
-  const [activationCodes, setActivationCodes] = useState<FreeStoreActivationCode[]>([]);
-  const [newActCode, setNewActCode] = useState('');
-  const [newActSingleUse, setNewActSingleUse] = useState(true);
-  const [newActExpiresAt, setNewActExpiresAt] = useState('');
-  const [newActNote, setNewActNote] = useState('');
-  const [addingActCode, setAddingActCode] = useState(false);
-  const [busyActId, setBusyActId] = useState<number | null>(null);
 
   // Section A2: 5 Cloud Storage Buttons
   const [cloudButtons, setCloudButtons] =
@@ -242,19 +216,15 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [settingsRes, codesRes, cloudRes, actRes] = await Promise.all([
+      const [settingsRes, codesRes, cloudRes] = await Promise.all([
         apiRequest<{ settings: GetFreeSettings; counters?: FreeStoreDashboardCounters }>(
           '/api/admin/get-free/settings'
         ),
         apiRequest<{ codes: GetFreeVideoCode[] }>('/api/admin/get-free/video-codes'),
         apiRequest<{ buttons: CloudStorageButtonAdmin[] }>('/api/admin/get-free/cloud-buttons'),
-        apiRequest<{ ok: boolean; codes: FreeStoreActivationCode[] }>(
-          '/api/admin/get-free/rewards/activation-codes'
-        ),
       ]);
       applySettingsPayload(settingsRes.settings, settingsRes.counters);
       setVideoCodes(codesRes.codes || []);
-      setActivationCodes(actRes.codes || []);
       if (Array.isArray(cloudRes.buttons) && cloudRes.buttons.length === 5) {
         setCloudButtons(cloudRes.buttons);
       }
@@ -340,105 +310,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
       );
     } finally {
       setSavingSettings(false);
-    }
-  }
-
-  async function handleCreateActivationCode(e: React.FormEvent) {
-    e.preventDefault();
-    setAddingActCode(true);
-    setBanner(null);
-    try {
-      const res = await apiRequest<{ ok: boolean; code: FreeStoreActivationCode }>(
-        '/api/admin/get-free/rewards/activation-codes',
-        {
-          method: 'POST',
-          body: {
-            code: newActCode.trim(),
-            single_use: newActSingleUse ? 1 : 0,
-            is_active: 1,
-            expires_at: newActExpiresAt.trim() || null,
-            note: newActNote.trim(),
-          },
-        }
-      );
-      setActivationCodes((prev) => [res.code, ...prev]);
-      setNewActCode('');
-      setNewActExpiresAt('');
-      setNewActNote('');
-      notify(
-        'ok',
-        isAr
-          ? `تم إنشاء رمز التفعيل "${res.code.code}".`
-          : `FREE STORE activation code "${res.code.code}" created.`
-      );
-    } catch (err) {
-      notify(
-        'err',
-        err instanceof Error
-          ? err.message
-          : tr('Failed to create activation code.', 'فشل إنشاء رمز التفعيل.')
-      );
-    } finally {
-      setAddingActCode(false);
-    }
-  }
-
-  async function handleToggleActivationCode(item: FreeStoreActivationCode) {
-    setBusyActId(item.id);
-    setBanner(null);
-    try {
-      const res = await apiRequest<{ ok: boolean; code: FreeStoreActivationCode }>(
-        `/api/admin/get-free/rewards/activation-codes/${item.id}/toggle`,
-        { method: 'PATCH' }
-      );
-      setActivationCodes((prev) =>
-        prev.map((row) => (row.id === res.code.id ? res.code : row))
-      );
-      notify(
-        'ok',
-        isAr
-          ? `حالة رمز التفعيل "${res.code.code}" الآن: ${
-              res.code.is_active === 1 ? 'مفعّل' : 'معطّل'
-            }.`
-          : `Activation code "${res.code.code}" is now ${
-              res.code.is_active === 1 ? 'Enabled' : 'Disabled'
-            }.`
-      );
-    } catch (err) {
-      notify(
-        'err',
-        err instanceof Error
-          ? err.message
-          : tr('Failed to update activation code.', 'فشل تحديث رمز التفعيل.')
-      );
-    } finally {
-      setBusyActId(null);
-    }
-  }
-
-  async function handleDeleteActivationCode(item: FreeStoreActivationCode) {
-    setBusyActId(item.id);
-    setBanner(null);
-    try {
-      await apiRequest(`/api/admin/get-free/rewards/activation-codes/${item.id}`, {
-        method: 'DELETE',
-      });
-      setActivationCodes((prev) => prev.filter((row) => row.id !== item.id));
-      notify(
-        'ok',
-        isAr
-          ? `تم حذف رمز التفعيل "${item.code}".`
-          : `Activation code "${item.code}" deleted.`
-      );
-    } catch (err) {
-      notify(
-        'err',
-        err instanceof Error
-          ? err.message
-          : tr('Failed to delete activation code.', 'فشل حذف رمز التفعيل.')
-      );
-    } finally {
-      setBusyActId(null);
     }
   }
 
@@ -839,10 +710,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
               label: tr('FREE STORE POINTS MANAGEMENT', 'إدارة نقاط المتجر المجاني'),
             },
             {
-              id: 'fs_activation_codes',
-              label: tr('FREE STORE ACTIVATION CODES', 'أكواد التفعيل'),
-            },
-            {
               id: 'cloud_storage',
               label: tr('CLOUD STORAGE SETTINGS', 'إعدادات التخزين السحابي'),
             },
@@ -1009,220 +876,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
         </section>
       )}
 
-      {subTab === 'fs_activation_codes' && (
-        <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EFE7D4] pb-3">
-            <div>
-              <h2 className="text-base font-bold text-[#7A5B11]">
-                {tr('FREE STORE ACCOUNT ACTIVATION CODES', 'أكواد تفعيل حسابات المتجر المجاني')}
-              </h2>
-              <p className="text-xs text-[#9A7B2C] mt-0.5">
-                {tr(
-                  'Legacy / optional activation codes archive (no longer required for FREE STORE account registration; strictly separate from VIP codes, entry passwords, and video download codes).',
-                  'أرشيف أكواد التفعيل الاختيارية القديمة (لم تعد مطلوبة للتسجيل في المتجر المجاني؛ منفصلة تماماً عن أكواد VIP وكلمات مرور الدخول وأكواد الفيديو).'
-                )}
-              </p>
-            </div>
-            <div className="text-xs font-semibold text-[#7A5B11] bg-[#FCFBF7] border border-[#E8DFC8] px-3 py-1.5 rounded-lg self-start sm:self-auto">
-              {tr('Total Codes:', 'إجمالي الأكواد:')}{' '}
-              <span className="font-mono-tabular font-bold">{activationCodes.length}</span>
-            </div>
-          </div>
-
-          <form
-            onSubmit={handleCreateActivationCode}
-            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
-          >
-            <div className="md:col-span-3">
-              <label
-                htmlFor="fs-new-activation-code"
-                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-              >
-                {tr('Activation Code (Manual Entry)', 'رمز التفعيل (إدخال يدوي)')}
-              </label>
-              <input
-                id="fs-new-activation-code"
-                type="text"
-                required
-                minLength={3}
-                maxLength={64}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={newActCode}
-                onChange={(e) => setNewActCode(e.target.value)}
-                placeholder="e.g. FREE2026JOIN"
-                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                {tr('Usage Mode', 'نظام الاستخدام')}
-              </label>
-              <select
-                value={newActSingleUse ? 'single' : 'multi'}
-                onChange={(e) => setNewActSingleUse(e.target.value === 'single')}
-                className="w-full px-3 py-2.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              >
-                <option value="single">{tr('Single-Use (1 account)', 'استخدام واحد (حساب 1)')}</option>
-                <option value="multi">{tr('Multi-Use (reusable)', 'متعدد الاستخدام')}</option>
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label
-                htmlFor="fs-new-activation-expiry"
-                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-              >
-                {tr('Expires At (Optional)', 'تاريخ الانتهاء (اختياري)')}
-              </label>
-              <input
-                id="fs-new-activation-expiry"
-                type="date"
-                value={newActExpiresAt}
-                onChange={(e) => setNewActExpiresAt(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
-            </div>
-
-            <div className="md:col-span-3">
-              <label
-                htmlFor="fs-new-activation-note"
-                className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-              >
-                {tr('Note (Optional)', 'ملاحظة (اختياري)')}
-              </label>
-              <input
-                id="fs-new-activation-note"
-                type="text"
-                maxLength={200}
-                value={newActNote}
-                onChange={(e) => setNewActNote(e.target.value)}
-                placeholder={tr('e.g. Telegram channel batch', 'مثال: دفعة قناة تيليجرام')}
-                className="w-full px-3 py-2.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <button
-                type="submit"
-                disabled={addingActCode}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold tracking-wide uppercase cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span>{addingActCode ? tr('CREATING...', 'جارٍ الإنشاء...') : tr('CREATE', 'إنشاء')}</span>
-              </button>
-            </div>
-          </form>
-
-          <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-            <table className="w-full text-start border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                  <th className="py-3 px-4 text-start font-bold">{tr('Activation Code', 'رمز التفعيل')}</th>
-                  <th className="py-3 px-4 text-start font-bold">{tr('Type', 'النوع')}</th>
-                  <th className="py-3 px-4 text-start font-bold">{tr('Status', 'الحالة')}</th>
-                  <th className="py-3 px-4 text-start font-bold">{tr('Used By / Count', 'المستخدم / العدد')}</th>
-                  <th className="py-3 px-4 text-start font-bold">{tr('Expires', 'الانتهاء')}</th>
-                  <th className="py-3 px-4 text-start font-bold">{tr('Note', 'ملاحظة')}</th>
-                  <th className="py-3 px-4 text-end font-bold">{tr('Actions', 'الإجراءات')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFE7D4]">
-                {activationCodes.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 px-4 text-center text-[#9A7B2C] text-xs">
-                      {tr(
-                        'No FREE STORE activation codes created yet. Create your first code above.',
-                        'لم يتم إنشاء أي رموز تفعيل للمتجر المجاني بعد.'
-                      )}
-                    </td>
-                  </tr>
-                ) : (
-                  activationCodes.map((item) => {
-                    const isExpired =
-                      Boolean(item.expires_at) &&
-                      !Number.isNaN(Date.parse(item.expires_at!)) &&
-                      Date.parse(item.expires_at!) <= Date.now();
-                    const isConsumed = item.single_use === 1 && item.used_count > 0;
-                    const rowBusy = busyActId === item.id;
-                    const statusBadge =
-                      item.is_active !== 1
-                        ? { text: tr('Disabled', 'معطّل'), cls: 'bg-neutral-100 text-neutral-600 border-neutral-200' }
-                        : isConsumed
-                        ? { text: tr('Used', 'مستخدم'), cls: 'bg-amber-100 text-amber-800 border-amber-200' }
-                        : isExpired
-                        ? { text: tr('Expired', 'منتهي'), cls: 'bg-red-100 text-red-700 border-red-200' }
-                        : { text: tr('Active', 'نشط'), cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
-
-                    return (
-                      <tr key={item.id} className="hover:bg-[#FCFBF7]/70">
-                        <td className="py-3 px-4 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
-                          {item.code}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-xs">
-                          {item.single_use === 1
-                            ? tr('Single-Use', 'استخدام واحد')
-                            : tr('Multi-Use', 'متعدد الاستخدام')}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border ${statusBadge.cls}`}
-                          >
-                            {statusBadge.text}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-xs font-mono-tabular text-[#8C6D1F]">
-                          {item.used_by_user_code
-                            ? `${item.used_by_user_code} (${item.used_by_username || '-'})`
-                            : `${item.used_count} ${tr('uses', 'مرات')}`}
-                        </td>
-                        <td className="py-3 px-4 text-xs text-[#8C6D1F] whitespace-nowrap">
-                          {item.expires_at
-                            ? new Date(item.expires_at).toLocaleDateString()
-                            : tr('Never', 'دائم')}
-                        </td>
-                        <td className="py-3 px-4 text-xs text-[#8C6D1F] max-w-xs truncate">
-                          {item.note || '—'}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-end">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={rowBusy}
-                              onClick={() => void handleToggleActivationCode(item)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
-                                item.is_active === 1
-                                  ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
-                                  : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
-                              }`}
-                            >
-                              <Power className="w-3.5 h-3.5" />
-                              <span>{item.is_active === 1 ? tr('Disable', 'تعطيل') : tr('Enable', 'تفعيل')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={rowBusy}
-                              onClick={() => void handleDeleteActivationCode(item)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{tr('DELETE', 'حذف')}</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
       {subTab === 'points_management' && (
         <AdminFreePointsPanel
           lang={lang}
@@ -1232,7 +885,6 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
 
       {subTab !== 'access_codes' &&
         subTab !== 'points_management' &&
-        subTab !== 'fs_activation_codes' &&
         subTab !== 'cloud_storage' && (
           <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} lang={lang} />
         )}

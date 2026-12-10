@@ -14,6 +14,12 @@ import {
   validateDownloadLinkOrRef,
   validateSafeUrl,
 } from './security.ts';
+import {
+  consumeFreeAppRegistrationCodeTx,
+  getFreeStoreAppVerificationRequired,
+  sanitizeCodeInput,
+  validateNumericTelegramUserId,
+} from './packageCodesDb.ts';
 
 export type FraudRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 
@@ -943,112 +949,6 @@ function parseFreeStoreLoginIdentifier(
 }
 
 // ============================================================
-// FREE STORE ACCOUNT ACTIVATION CODES (ADMIN-CREATED ONLY)
-// ============================================================
-
-export function listFreeStoreActivationCodes(): FreeStoreActivationCodeRow[] {
-  const db = getRewardsDb();
-  return db
-    .prepare(
-      `SELECT c.*, u.user_code as used_by_user_code, u.username as used_by_username
-       FROM free_store_activation_codes c
-       LEFT JOIN free_store_users u ON u.id = c.used_by_free_user_id
-       ORDER BY c.id DESC`
-    )
-    .all() as FreeStoreActivationCodeRow[];
-}
-
-export function createFreeStoreActivationCode(input: {
-  code: string;
-  single_use?: number;
-  expires_at?: string | null;
-  note?: string;
-  is_active?: number;
-}): FreeStoreActivationCodeRow {
-  const db = getRewardsDb();
-  const cleanCode = (input.code || '').trim();
-  if (!cleanCode || cleanCode.length < 3 || cleanCode.length > 64 || /[\r\n\t\x00-\x1f]/.test(cleanCode)) {
-    throw new GetFreeRewardsError(
-      'Activation code must be between 3 and 64 characters.',
-      400,
-      'INVALID_ACTIVATION_CODE_FORMAT'
-    );
-  }
-
-  const duplicate = db
-    .prepare('SELECT id FROM free_store_activation_codes WHERE LOWER(code) = LOWER(?)')
-    .get(cleanCode);
-  if (duplicate) {
-    throw new GetFreeRewardsError(
-      `FREE STORE activation code "${cleanCode}" already exists.`,
-      409,
-      'DUPLICATE_ACTIVATION_CODE'
-    );
-  }
-
-  let normalizedExpires: string | null = null;
-  if (input.expires_at && input.expires_at.trim()) {
-    const rawExp = input.expires_at.trim();
-    const parsedMs = Date.parse(rawExp.length === 10 ? `${rawExp}T23:59:59.999Z` : rawExp);
-    if (Number.isNaN(parsedMs)) {
-      throw new GetFreeRewardsError(
-        'Invalid expiration date format.',
-        400,
-        'INVALID_EXPIRATION_DATE'
-      );
-    }
-    normalizedExpires = new Date(parsedMs).toISOString();
-  }
-
-  const singleUse = input.single_use === 0 ? 0 : 1;
-  const isActive = input.is_active === 0 ? 0 : 1;
-  const note = (input.note || '').trim().slice(0, 200);
-
-  const info = db
-    .prepare(
-      `INSERT INTO free_store_activation_codes (code, is_active, single_use, expires_at, note)
-       VALUES (?, ?, ?, ?, ?)`
-    )
-    .run(cleanCode, isActive, singleUse, normalizedExpires, note);
-
-  return db
-    .prepare('SELECT * FROM free_store_activation_codes WHERE id = ?')
-    .get(Number(info.lastInsertRowid)) as FreeStoreActivationCodeRow;
-}
-
-export function toggleFreeStoreActivationCode(id: number): FreeStoreActivationCodeRow | undefined {
-  const db = getRewardsDb();
-  const existing = db
-    .prepare('SELECT * FROM free_store_activation_codes WHERE id = ?')
-    .get(id) as FreeStoreActivationCodeRow | undefined;
-  if (!existing) return undefined;
-
-  const nextActive = existing.is_active === 1 ? 0 : 1;
-  db.prepare(
-    `UPDATE free_store_activation_codes
-     SET is_active = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`
-  ).run(nextActive, id);
-
-  return db
-    .prepare(
-      `SELECT c.*, u.user_code as used_by_user_code, u.username as used_by_username
-       FROM free_store_activation_codes c
-       LEFT JOIN free_store_users u ON u.id = c.used_by_free_user_id
-       WHERE c.id = ?`
-    )
-    .get(id) as FreeStoreActivationCodeRow;
-}
-
-export function deleteFreeStoreActivationCode(id: number): boolean {
-  const db = getRewardsDb();
-  const info = db
-    .prepare('DELETE FROM free_store_activation_codes WHERE id = ?')
-    .run(id);
-  return info.changes > 0;
-}
-
-// ============================================================
 // FREE STORE USER REGISTRATION, LOGIN & REFERRALS (ISOLATED)
 // ============================================================
 
@@ -1336,6 +1236,8 @@ function processFreeStoreRegistrationReferral(
 
 export async function registerFreeStoreUser(params: {
   activationCode?: string;
+  appRegistrationCode?: string;
+  telegramUserId?: string;
   contactType: string;
   contactValue: string;
   username?: string;
@@ -1353,6 +1255,25 @@ export async function registerFreeStoreUser(params: {
   browserFingerprintRaw?: string | null;
 }) {
   const db = getRewardsDb();
+  const appVerificationRequired = getFreeStoreAppVerificationRequired(db);
+  if (appVerificationRequired) {
+    const validTg = validateNumericTelegramUserId(params.telegramUserId);
+    if (!validTg) {
+      throw new GetFreeRewardsError(
+        'App registration verification is active. Please enter your valid numeric Telegram User ID.',
+        400,
+        'INVALID_TELEGRAM_USER_ID'
+      );
+    }
+    const validCode = sanitizeCodeInput(params.appRegistrationCode, 4, 128);
+    if (!validCode) {
+      throw new GetFreeRewardsError(
+        'App registration verification is active. Please enter a valid single-use verification code.',
+        400,
+        'MISSING_APP_VERIFICATION_CODE'
+      );
+    }
+  }
 
   if (params.contactType === 'whatsapp') {
     const stripped = (params.contactValue || '').trim().replace(/[\s\-().]/g, '');
@@ -1490,6 +1411,14 @@ export async function registerFreeStoreUser(params: {
       );
 
     const freeUserId = Number(inserted.lastInsertRowid);
+    if (getFreeStoreAppVerificationRequired(db)) {
+      consumeFreeAppRegistrationCodeTx(db, {
+        rawCode: params.appRegistrationCode || '',
+        telegramUserId: params.telegramUserId || '',
+        freeUserId,
+        freeUserCode: userCode,
+      });
+    }
     const newFreeUser = db
       .prepare('SELECT * FROM free_store_users WHERE id = ?')
       .get(freeUserId) as FreeStoreUserRow;

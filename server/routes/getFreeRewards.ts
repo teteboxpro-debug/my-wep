@@ -9,9 +9,7 @@ import {
   adjustUserPointsByAdmin,
   approveReferralRewardByAdmin,
   authenticateFreeStoreUser,
-  createFreeStoreActivationCode,
   createPointsProduct,
-  deleteFreeStoreActivationCode,
   deletePointsProduct,
   getAdminDeviceFraudDashboard,
   getAdminGetFreeRewardsDashboard,
@@ -23,7 +21,6 @@ import {
   hashSignal,
   isPointsProductSampleReferenced,
   linkDeviceOnFreeStoreLogin,
-  listFreeStoreActivationCodes,
   listManualFreeStorePointsHistory,
   listPointsProducts,
   lookupFreeStoreUserByCodeForAdmin,
@@ -37,12 +34,12 @@ import {
   setPointsProductSampleImage,
   startVideoAdWatchSession,
   syncDeviceIdentityRecord,
-  toggleFreeStoreActivationCode,
   updateAdSettingsFromAdmin,
   updateGetFreeAdSlot,
   updatePointsProduct,
   verifyAndCreditAdPostback,
 } from '../getFreeRewardsDb.ts';
+import { getFreeStoreAppVerificationRequired, PackageCodesError } from '../packageCodesDb.ts';
 import { getGetFreeSettings, validateFreeSampleSessionById } from '../getFreeDb.ts';
 import {
   ADMIN_COOKIE_NAME,
@@ -245,6 +242,12 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
     const rawReferralCode =
       typeof req.body?.referralCode === 'string' ? req.body.referralCode : '';
+    const appRegistrationCode =
+      typeof req.body?.appRegistrationCode === 'string' ? req.body.appRegistrationCode : '';
+    const telegramUserId =
+      typeof req.body?.telegramUserId === 'string' || typeof req.body?.telegramUserId === 'number'
+        ? String(req.body.telegramUserId)
+        : '';
 
     const rawDeviceCookie = req.cookies?.[DEVICE_COOKIE_NAME] as string | undefined;
     const deviceCookieCheck = verifySignedDeviceToken(rawDeviceCookie);
@@ -269,6 +272,8 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
 
     const clientIp = getClientIp(req);
     const result = await registerFreeStoreUser({
+      appRegistrationCode,
+      telegramUserId,
       contactType,
       contactValue,
       username,
@@ -323,6 +328,10 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       },
     });
   } catch (err) {
+    if (err instanceof PackageCodesError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     if (err instanceof GetFreeRewardsError) {
       if (err.code === 'BLOCKED_ABUSE') {
         const clientIp = getClientIp(req);
@@ -349,6 +358,13 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
     }
     res.status(500).json({ error: 'Unable to complete FREE STORE registration.' });
   }
+});
+
+getFreeRewardsRouter.get('/auth/config', (_req, res) => {
+  res.json({
+    ok: true,
+    app_verification_required: getFreeStoreAppVerificationRequired(getDb()),
+  });
 });
 
 getFreeRewardsRouter.post('/auth/login', freeAuthLimiter, async (req, res) => {
@@ -1239,115 +1255,6 @@ getFreeRewardsAdminRouter.post('/users/:id/revoke-sessions', (req, res) => {
       return;
     }
     res.status(500).json({ error: 'Failed to revoke FREE STORE user sessions.' });
-  }
-});
-
-// ================= ADMIN FREE STORE ACTIVATION CODES =================
-
-getFreeRewardsAdminRouter.get('/activation-codes', (_req, res) => {
-  try {
-    const codes = listFreeStoreActivationCodes();
-    res.json({ ok: true, codes });
-  } catch {
-    res.status(500).json({ error: 'Failed to load FREE STORE activation codes.' });
-  }
-});
-
-getFreeRewardsAdminRouter.post('/activation-codes', (req, res) => {
-  try {
-    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-    if (!code) {
-      res.status(400).json({ error: 'Activation code text is required.' });
-      return;
-    }
-    const singleUse = req.body?.single_use === false || req.body?.single_use === 0 ? 0 : 1;
-    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
-    const expiresAt = typeof req.body?.expires_at === 'string' ? req.body.expires_at : null;
-    const note = typeof req.body?.note === 'string' ? req.body.note : '';
-
-    const created = createFreeStoreActivationCode({
-      code,
-      single_use: singleUse,
-      is_active: isActive,
-      expires_at: expiresAt,
-      note,
-    });
-
-    logAdminAudit(getDb(), {
-      adminId: req.admin?.id,
-      adminUsername: req.admin?.username || 'admin',
-      action: 'FREE_STORE_ACTIVATION_CODE_CREATED',
-      targetType: 'free_store_activation_code',
-      targetId: created.id,
-      details: `Created FREE STORE activation code (single_use=${created.single_use})`,
-      req,
-    });
-
-    res.status(201).json({ ok: true, code: created });
-  } catch (err) {
-    if (err instanceof GetFreeRewardsError) {
-      res.status(err.statusCode).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to create FREE STORE activation code.' });
-  }
-});
-
-getFreeRewardsAdminRouter.patch('/activation-codes/:id/toggle', (req, res) => {
-  try {
-    const id = parsePositiveId(req.params.id);
-    if (!id) {
-      res.status(400).json({ error: 'Invalid activation code ID.' });
-      return;
-    }
-    const updated = toggleFreeStoreActivationCode(id);
-    if (!updated) {
-      res.status(404).json({ error: 'Activation code not found.' });
-      return;
-    }
-
-    logAdminAudit(getDb(), {
-      adminId: req.admin?.id,
-      adminUsername: req.admin?.username || 'admin',
-      action: 'FREE_STORE_ACTIVATION_CODE_TOGGLED',
-      targetType: 'free_store_activation_code',
-      targetId: id,
-      details: `Toggled activation code active=${updated.is_active}`,
-      req,
-    });
-
-    res.json({ ok: true, code: updated });
-  } catch {
-    res.status(500).json({ error: 'Failed to update FREE STORE activation code.' });
-  }
-});
-
-getFreeRewardsAdminRouter.delete('/activation-codes/:id', (req, res) => {
-  try {
-    const id = parsePositiveId(req.params.id);
-    if (!id) {
-      res.status(400).json({ error: 'Invalid activation code ID.' });
-      return;
-    }
-    const deleted = deleteFreeStoreActivationCode(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'Activation code not found.' });
-      return;
-    }
-
-    logAdminAudit(getDb(), {
-      adminId: req.admin?.id,
-      adminUsername: req.admin?.username || 'admin',
-      action: 'FREE_STORE_ACTIVATION_CODE_DELETED',
-      targetType: 'free_store_activation_code',
-      targetId: id,
-      details: `Deleted FREE STORE activation code #${id}`,
-      req,
-    });
-
-    res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: 'Failed to delete FREE STORE activation code.' });
   }
 });
 

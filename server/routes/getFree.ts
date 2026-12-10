@@ -23,6 +23,7 @@ import {
   type GetFreeSettingsRow,
 } from '../getFreeDb.ts';
 import { hashSignal, listPointsProducts } from '../getFreeRewardsDb.ts';
+import { getFreeStoreAppVerificationRequired } from '../packageCodesDb.ts';
 import { getDb } from '../db.ts';
 import { FREE_STORE_COOKIE_NAME, requireAdmin } from '../middleware.ts';
 import {
@@ -229,6 +230,7 @@ getFreePublicRouter.get('/public', (_req, res) => {
     channel_enabled: channelEnabled,
     sample_access_required: sampleAccessRequired,
     screen_protection: screenProtection,
+    app_verification_required: getFreeStoreAppVerificationRequired(getDb()),
   });
 });
 
