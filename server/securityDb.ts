@@ -66,6 +66,113 @@ export function ensureSecurityTables(db: Database.Database): void {
   initializedDbs.add(db);
 }
 
+const MAX_LOG_ROWS = 5000;
+const LOG_RETENTION_DAYS = 90;
+const alertDedupeCache = new Map<string, number>();
+const signalBurstTracker = new Map<string, { count: number; resetAt: number }>();
+let writeCounter = 0;
+
+export function maskSensitiveLogText(raw: string): string {
+  return String(raw || '')
+    .replace(/\b\d{5,15}:[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_BOT_TOKEN]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{10,}\b/gi, 'Bearer [REDACTED]')
+    .replace(/\b([A-Za-z0-9_-]{24,})\.([A-Za-z0-9_-]{24,})\b/g, '[REDACTED_SIGNED_TOKEN]')
+    .replace(/\b[a-f0-9]{48,}\b/gi, '[REDACTED_HEX]')
+    .replace(
+      /((?:password|passwd|secret|token|apiKey|api_key|key)=)([^\s&;,]+)/gi,
+      '$1[REDACTED]'
+    );
+}
+
+export function trackFailedAttemptSignal(
+  key: string,
+  windowMs: number,
+  threshold: number
+): { count: number; thresholdReached: boolean } {
+  const now = Date.now();
+  if (signalBurstTracker.size > 3000) {
+    for (const [k, v] of signalBurstTracker.entries()) {
+      if (v.resetAt <= now) signalBurstTracker.delete(k);
+    }
+  }
+  const existing = signalBurstTracker.get(key);
+  if (!existing || existing.resetAt <= now) {
+    signalBurstTracker.set(key, { count: 1, resetAt: now + windowMs });
+    return { count: 1, thresholdReached: 1 >= threshold };
+  }
+  existing.count += 1;
+  return { count: existing.count, thresholdReached: existing.count >= threshold };
+}
+
+function pruneAuditAndSecurityLogs(db: Database.Database): void {
+  writeCounter += 1;
+  if (writeCounter % 25 !== 0) return;
+
+  try {
+    db.prepare(
+      `DELETE FROM security_events
+       WHERE created_at < datetime('now', '-' || ? || ' days')
+          OR id NOT IN (SELECT id FROM security_events ORDER BY id DESC LIMIT ?)`
+    ).run(LOG_RETENTION_DAYS, MAX_LOG_ROWS);
+
+    db.prepare(
+      `DELETE FROM admin_audit_logs
+       WHERE created_at < datetime('now', '-' || ? || ' days')
+          OR id NOT IN (SELECT id FROM admin_audit_logs ORDER BY id DESC LIMIT ?)`
+    ).run(LOG_RETENTION_DAYS, MAX_LOG_ROWS);
+  } catch {
+    // Pruning must never disrupt active requests
+  }
+}
+
+export function emitAdminSecurityAlert(
+  db: Database.Database,
+  params: {
+    alertKey: string;
+    message: string;
+    dedupeWindowMs?: number;
+  }
+): void {
+  try {
+    const now = Date.now();
+    const dedupeMs = params.dedupeWindowMs ?? 5 * 60 * 1000;
+    if (alertDedupeCache.size > 500) {
+      for (const [k, expires] of alertDedupeCache.entries()) {
+        if (expires <= now) alertDedupeCache.delete(k);
+      }
+    }
+    const lastSent = alertDedupeCache.get(params.alertKey);
+    if (lastSent && lastSent > now) {
+      return;
+    }
+    alertDedupeCache.set(params.alertKey, now + dedupeMs);
+
+    const safeMessage = maskSensitiveLogText(params.message).slice(0, 350);
+    db.prepare(
+      `INSERT INTO notifications (type, message, is_read)
+       VALUES ('security_alert', ?, 0)`
+    ).run(safeMessage);
+  } catch {
+    // Alert emission failure must never crash requests
+  }
+}
+
+const ALERTABLE_HIGH_EVENTS = new Set([
+  'ADMIN_ACCOUNT_LOCKED',
+  'ADMIN_2FA_LOCKED',
+  'ADMIN_2FA_DISABLED',
+  'ADMIN_CREDENTIALS_UPDATED',
+  'ADMIN_LOGIN_UNKNOWN_USER',
+  'UNAUTHORIZED_ADMIN_ACCESS',
+  'SUSPICIOUS_PATH_PROBE',
+  'WAF_BLOCKED_REQUEST',
+  'SSRF_BLOCKED',
+  'REPEATED_RECHARGE_CODE_FAILURE',
+  'REPEATED_ACCESS_CODE_FAILURE',
+  'UNUSUAL_BALANCE_OR_POINTS_CHANGE',
+  'BOT_BURST_ABUSE_DETECTED',
+]);
+
 export function logAdminAudit(
   db: Database.Database,
   params: {
@@ -92,9 +199,10 @@ export function logAdminAudit(
       params.targetId !== undefined && params.targetId !== null
         ? String(params.targetId).slice(0, 80)
         : null,
-      params.details ? String(params.details).slice(0, 400) : null,
+      params.details ? maskSensitiveLogText(String(params.details)).slice(0, 400) : null,
       params.req ? getClientIp(params.req) : null
     );
+    pruneAuditAndSecurityLogs(db);
   } catch {
     // Audit failure must never crash primary transaction flow
   }
@@ -114,6 +222,11 @@ export function logSecurityEvent(
 ): void {
   try {
     ensureSecurityTables(db);
+    const safePath = params.path ? maskSensitiveLogText(String(params.path)).slice(0, 120) : null;
+    const safeDetails = params.details
+      ? maskSensitiveLogText(String(params.details)).slice(0, 400)
+      : null;
+
     db.prepare(
       `INSERT INTO security_events
        (severity, event_type, actor_type, actor_identifier, ip_address, path, details)
@@ -122,11 +235,22 @@ export function logSecurityEvent(
       params.severity,
       String(params.eventType).slice(0, 80),
       params.actorType ? String(params.actorType).slice(0, 40) : null,
-      params.actorIdentifier ? String(params.actorIdentifier).slice(0, 80) : null,
+      params.actorIdentifier ? maskSensitiveLogText(String(params.actorIdentifier)).slice(0, 80) : null,
       params.ipAddress ? String(params.ipAddress).slice(0, 64) : null,
-      params.path ? String(params.path).slice(0, 120) : null,
-      params.details ? String(params.details).slice(0, 400) : null
+      safePath,
+      safeDetails
     );
+
+    if (params.severity === 'high' && ALERTABLE_HIGH_EVENTS.has(params.eventType)) {
+      emitAdminSecurityAlert(db, {
+        alertKey: `${params.eventType}:${params.ipAddress || params.actorIdentifier || 'global'}`,
+        message: `Security Alert [${params.eventType}]: ${safeDetails || 'High-severity security event detected.'}${
+          params.ipAddress ? ` (IP: ${params.ipAddress})` : ''
+        }`,
+      });
+    }
+
+    pruneAuditAndSecurityLogs(db);
   } catch {
     // Non-fatal logging guard
   }

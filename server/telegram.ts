@@ -1,4 +1,4 @@
-import { timingSafeEqualStr } from './security.ts';
+import { safeServerFetch, timingSafeEqualStr } from './security.ts';
 
 export const ACCESS_FEE_STARS = 200;
 export const STARS_CURRENCY = 'XTR';
@@ -32,11 +32,14 @@ export async function createTelegramStarsInvoiceLink(params: {
   }
 
   try {
-    const response = await fetch(
+    const response = await safeServerFetch(
       `https://api.telegram.org/bot${encodeURIComponent(token)}/createInvoiceLink`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        allowedHosts: ['api.telegram.org'],
+        requireHttps: true,
+        timeoutMs: 12_000,
         body: JSON.stringify({
           title: 'ETEBOX VIP FOR MOVIES — Access Request',
           description: `VIP access registration fee (${ACCESS_FEE_STARS} Telegram Stars) for ${params.username}`,
@@ -48,7 +51,7 @@ export async function createTelegramStarsInvoiceLink(params: {
       }
     );
 
-    const data = (await response.json()) as {
+    const data = JSON.parse(response.bodyText || '{}') as {
       ok?: boolean;
       result?: string;
       description?: string;
@@ -80,11 +83,14 @@ export async function answerPreCheckoutQuery(
   const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   if (!token) return;
 
-  await fetch(
+  await safeServerFetch(
     `https://api.telegram.org/bot${encodeURIComponent(token)}/answerPreCheckoutQuery`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      allowedHosts: ['api.telegram.org'],
+      requireHttps: true,
+      timeoutMs: 10_000,
       body: JSON.stringify({
         pre_checkout_query_id: preCheckoutQueryId,
         ok,

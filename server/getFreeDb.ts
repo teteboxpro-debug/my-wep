@@ -1,7 +1,10 @@
+import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { getDb } from './db.ts';
 import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
-import { validateSafeUrl } from './security.ts';
+import { hashToken, validateSafeUrl } from './security.ts';
+
+export const SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second temporary sample access window
 
 export interface GetFreeSettingsRow {
   id: number;
@@ -52,9 +55,11 @@ export interface FreeStoreDashboardCounters {
     approvedRewards: number;
     pendingRewards: number;
     rejectedRewards: number;
+    manualPointsAdded: number;
   };
   productsAndDownloads: {
     totalProducts: number;
+    pointsPurchasesCount: number;
     downloadRequests: number;
     successfulDownloads: number;
   };
@@ -62,6 +67,7 @@ export interface FreeStoreDashboardCounters {
     suspiciousRegistrations: number;
     duplicateDeviceWarnings: number;
     pendingFraudReviews: number;
+    activeSampleSessions: number;
   };
 }
 
@@ -148,6 +154,22 @@ export function ensureGetFreeTables(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_gf_video_logs_created
       ON get_free_video_download_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS get_free_sample_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_token_hash TEXT NOT NULL UNIQUE,
+      free_user_id INTEGER,
+      fs_user_code TEXT,
+      sample_required INTEGER NOT NULL DEFAULT 1,
+      created_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      revoked_at_ms INTEGER,
+      ip_hash TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_gf_sample_sessions_exp
+      ON get_free_sample_sessions(expires_at_ms, revoked_at_ms);
   `);
 
   // Non-destructive upgrades for existing databases
@@ -390,12 +412,150 @@ export function logFreeVideoDownloadAttempt(input: {
   }
 }
 
+export function createFreeSampleSession(input: {
+  freeUserId?: number | null;
+  fsUserCode?: string | null;
+  sampleRequired: boolean;
+  ipHash?: string | null;
+  ttlMs?: number;
+}): {
+  sessionId: number;
+  sampleSessionToken: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  remainingMs: number;
+} {
+  const db = getGetFreeDb();
+  const ttlMs = Math.min(SAMPLE_SESSION_TTL_MS, Math.max(1000, Number(input.ttlMs || SAMPLE_SESSION_TTL_MS)));
+  const rawToken = `fss_${crypto.randomBytes(24).toString('hex')}`;
+  const tokenHash = hashToken(rawToken);
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + ttlMs;
+
+  // Opportunistically clean up very old expired rows (> 24h)
+  try {
+    db.prepare('DELETE FROM get_free_sample_sessions WHERE expires_at_ms < ?').run(
+      nowMs - 24 * 60 * 60 * 1000
+    );
+  } catch {
+    // Non-blocking cleanup
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO get_free_sample_sessions
+       (session_token_hash, free_user_id, fs_user_code, sample_required, created_at_ms, expires_at_ms, ip_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      tokenHash,
+      input.freeUserId ?? null,
+      input.fsUserCode || null,
+      input.sampleRequired ? 1 : 0,
+      nowMs,
+      expiresAtMs,
+      input.ipHash || null
+    );
+
+  return {
+    sessionId: Number(info.lastInsertRowid),
+    sampleSessionToken: rawToken,
+    createdAtMs: nowMs,
+    expiresAtMs,
+    remainingMs: ttlMs,
+  };
+}
+
+export function validateFreeSampleSession(rawToken: string): {
+  valid: boolean;
+  expired: boolean;
+  sessionId?: number;
+  expiresAtMs?: number;
+  remainingMs: number;
+  fsUserCode?: string | null;
+  freeUserId?: number | null;
+} {
+  const clean = (rawToken || '').trim();
+  if (!clean) {
+    return { valid: false, expired: true, remainingMs: 0 };
+  }
+  const db = getGetFreeDb();
+  const tokenHash = hashToken(clean);
+  const row = db
+    .prepare(
+      `SELECT id, free_user_id, fs_user_code, expires_at_ms, revoked_at_ms
+       FROM get_free_sample_sessions
+       WHERE session_token_hash = ?`
+    )
+    .get(tokenHash) as
+    | {
+        id: number;
+        free_user_id: number | null;
+        fs_user_code: string | null;
+        expires_at_ms: number;
+        revoked_at_ms: number | null;
+      }
+    | undefined;
+
+  if (!row) {
+    return { valid: false, expired: true, remainingMs: 0 };
+  }
+  const nowMs = Date.now();
+  if (row.revoked_at_ms !== null || row.expires_at_ms <= nowMs) {
+    return {
+      valid: false,
+      expired: true,
+      sessionId: row.id,
+      expiresAtMs: row.expires_at_ms,
+      remainingMs: 0,
+    };
+  }
+
+  return {
+    valid: true,
+    expired: false,
+    sessionId: row.id,
+    expiresAtMs: row.expires_at_ms,
+    remainingMs: Math.max(0, row.expires_at_ms - nowMs),
+    fsUserCode: row.fs_user_code,
+    freeUserId: row.free_user_id,
+  };
+}
+
+export function validateFreeSampleSessionById(sessionId: number): boolean {
+  if (!Number.isInteger(sessionId) || sessionId <= 0) return false;
+  const db = getGetFreeDb();
+  const nowMs = Date.now();
+  const row = db
+    .prepare(
+      `SELECT id FROM get_free_sample_sessions
+       WHERE id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`
+    )
+    .get(sessionId, nowMs);
+  return Boolean(row);
+}
+
+export function revokeFreeSampleSession(rawToken: string): boolean {
+  const clean = (rawToken || '').trim();
+  if (!clean) return false;
+  const db = getGetFreeDb();
+  const tokenHash = hashToken(clean);
+  const info = db
+    .prepare(
+      `UPDATE get_free_sample_sessions
+       SET revoked_at_ms = ?
+       WHERE session_token_hash = ? AND revoked_at_ms IS NULL`
+    )
+    .run(Date.now(), tokenHash);
+  return info.changes > 0;
+}
+
 export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
   const db = getGetFreeDb();
   ensureGetFreeRewardsTables(db);
 
-  const count = (sql: string): number => {
-    const row = db.prepare(sql).get() as { val?: number } | undefined;
+  const count = (sql: string, ...params: unknown[]): number => {
+    const row = db.prepare(sql).get(...params) as { val?: number } | undefined;
     return Number(row?.val || 0);
   };
 
@@ -419,6 +579,9 @@ export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
   const rejectedRewards = count(
     "SELECT COUNT(*) AS val FROM free_store_referrals WHERE status IN ('REJECTED', 'BLOCKED_ABUSE')"
   );
+  const manualPointsAdded = count(
+    "SELECT COALESCE(SUM(points_delta), 0) AS val FROM free_store_points_transactions WHERE tx_type = 'ADMIN_ADJUSTMENT' AND points_delta > 0 AND status = 'COMPLETED'"
+  );
 
   const totalProducts = count('SELECT COUNT(*) AS val FROM get_free_points_products');
   const videoRequests = count('SELECT COUNT(*) AS val FROM get_free_video_download_logs');
@@ -437,6 +600,10 @@ export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
     'SELECT COUNT(*) AS val FROM free_store_user_devices WHERE is_flagged_multi_account = 1 AND legitimate_override = 0'
   );
   const pendingFraudReviews = pendingRewards;
+  const activeSampleSessions = count(
+    'SELECT COUNT(*) AS val FROM get_free_sample_sessions WHERE revoked_at_ms IS NULL AND expires_at_ms > ?',
+    Date.now()
+  );
 
   return {
     users: {
@@ -451,9 +618,11 @@ export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
       approvedRewards,
       pendingRewards,
       rejectedRewards,
+      manualPointsAdded,
     },
     productsAndDownloads: {
       totalProducts,
+      pointsPurchasesCount: pointsOrderSuccesses,
       downloadRequests: videoRequests + pointsOrderRequests,
       successfulDownloads: videoSuccesses + pointsOrderSuccesses,
     },
@@ -461,6 +630,7 @@ export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
       suspiciousRegistrations,
       duplicateDeviceWarnings,
       pendingFraudReviews,
+      activeSampleSessions,
     },
   };
 }

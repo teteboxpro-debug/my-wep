@@ -12,23 +12,19 @@ import {
   Gift,
   History,
   KeyRound,
-  Lock,
   LogIn,
   LogOut,
   PackageCheck,
   Play,
   RefreshCw,
   ShoppingBag,
-  Sparkles,
   UserCheck,
   UserPlus,
   Users,
-  X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import type { ContactType, FreeStoreUser, Language } from '../types';
 import { getDeviceRegistrationPayload } from '../utils/deviceIdentity';
-import { ProtectedFreeMedia, type ScreenProtectionConfig } from './ProtectedFreeMedia';
 
 export interface RewardsProfile {
   user_id: number;
@@ -118,11 +114,8 @@ interface GetFreeRewardsSectionProps {
   pendingReferralCode?: string;
   fallbackSupportContactUrl?: string;
   fallbackRequestAccessEnabled?: boolean;
-  sampleAccessRequired?: boolean;
-  sampleUnlocked?: boolean;
-  signedSampleUrls?: Record<string, string>;
-  screenProtection?: ScreenProtectionConfig;
-  onRequireSampleUnlock?: () => void;
+  refreshSignal?: number;
+  onOpenPointsShop: () => void;
   onFreeUserAuthenticated: (user: FreeStoreUser) => void;
   onFreeUserLogout: () => Promise<void>;
 }
@@ -152,9 +145,9 @@ const COPY_MAP = {
     requestAccessCode: 'REQUEST ACCESS CODE',
     copyRequestMsg: 'Copy Request Message',
     copiedRequestMsg: 'Message Copied!',
-    payWithPoints: 'PAY WITH POINTS',
+    payWithPointsLarge: 'BUY PRODUCTS WITH POINTS',
+    payWithPointsSub: 'Open FREE STORE POINTS SHOP & unlock instant downloads',
     earnTab: 'EARN & HISTORY',
-    storeTab: 'PAY WITH POINTS',
     purchasesTab: 'MY DOWNLOADS',
     refresh: 'Refresh',
     signOut: 'Sign Out',
@@ -233,9 +226,9 @@ const COPY_MAP = {
     requestAccessCode: 'طلب رمز الدخول (REQUEST ACCESS CODE)',
     copyRequestMsg: 'نسخ رسالة الطلب',
     copiedRequestMsg: 'تم نسخ الرسالة!',
-    payWithPoints: 'الدفع بالنقاط',
+    payWithPointsLarge: 'شراء المنتجات مقابل النقاط',
+    payWithPointsSub: 'فتح متجر النقاط لاستبدال نقاطك والحصول على روابط التنزيل',
     earnTab: 'اكسب النقاط والسجل',
-    storeTab: 'الدفع بالنقاط',
     purchasesTab: 'مشترياتي وتنزيلاتي',
     refresh: 'تحديث',
     signOut: 'تسجيل الخروج',
@@ -313,9 +306,9 @@ const COPY_MAP = {
     requestAccessCode: 'ЗАПРОСИТЬ КОД ДОСТУПА',
     copyRequestMsg: 'Копировать сообщение',
     copiedRequestMsg: 'Скопировано!',
-    payWithPoints: 'ОПЛАТИТЬ БАЛЛАМИ',
+    payWithPointsLarge: 'КУПИТЬ ТОВАРЫ ЗА БАЛЛЫ',
+    payWithPointsSub: 'Открыть магазин баллов FREE STORE и получить загрузку',
     earnTab: 'ЗАРАБОТОК И ИСТОРИЯ',
-    storeTab: 'ОПЛАТИТЬ БАЛЛАМИ',
     purchasesTab: 'МОИ ЗАГРУЗКИ',
     refresh: 'Обновить',
     signOut: 'Выйти',
@@ -386,13 +379,6 @@ function getSafeHttpUrl(raw?: string | null): string {
   }
 }
 
-function makeClientRequestId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function buildAccessRequestMessage(userCode: string): string {
   return `Hello, I would like to request a GET FREE access code.\n\nMy User ID: ${userCode}`;
 }
@@ -426,22 +412,12 @@ export function GetFreeRewardsSection({
   pendingReferralCode = '',
   fallbackSupportContactUrl = '',
   fallbackRequestAccessEnabled = false,
-  sampleAccessRequired = false,
-  sampleUnlocked = true,
-  signedSampleUrls = {},
-  screenProtection = {
-    watermark_enabled: true,
-    capture_detection_enabled: true,
-    protected_media_enabled: true,
-  },
-  onRequireSampleUnlock,
+  refreshSignal = 0,
+  onOpenPointsShop,
   onFreeUserAuthenticated,
   onFreeUserLogout,
 }: GetFreeRewardsSectionProps) {
   const t = COPY_MAP[lang];
-  const watermarkText = currentFreeUser?.user_code
-    ? `${currentFreeUser.user_code} · ETEBOX`
-    : 'FREE-GUEST · ETEBOX';
 
   // Auth box state when not logged in
   const [authTab, setAuthTab] = useState<'login' | 'register'>(
@@ -462,9 +438,8 @@ export function GetFreeRewardsSection({
   const [showRegPwd, setShowRegPwd] = useState(false);
 
   // Rewards state when authenticated
-  const [activeSubTab, setActiveSubTab] = useState<'earn' | 'store' | 'purchases'>('earn');
+  const [activeSubTab, setActiveSubTab] = useState<'earn' | 'purchases'>('earn');
   const [overview, setOverview] = useState<RewardsOverviewResponse | null>(null);
-  const [publicProducts, setPublicProducts] = useState<PointsStoreProduct[]>([]);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
@@ -479,16 +454,6 @@ export function GetFreeRewardsSection({
     launchUrl: string;
   } | null>(null);
 
-  // Points Store purchase & preview state
-  const [confirmProduct, setConfirmProduct] = useState<{
-    product: PointsStoreProduct;
-    clientRequestId: string;
-  } | null>(null);
-  const [purchasing, setPurchasing] = useState(false);
-  const [purchaseError, setPurchaseError] = useState<string | null>(null);
-  const [purchasedSuccess, setPurchasedSuccess] = useState<PointsStorePurchase | null>(null);
-  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
-
   const loadRewardsOverview = useCallback(async (silent = false) => {
     if (!currentFreeUser) return;
     if (!silent) setLoadingOverview(true);
@@ -496,9 +461,6 @@ export function GetFreeRewardsSection({
     try {
       const res = await apiRequest<RewardsOverviewResponse>('/api/get-free/rewards/overview');
       setOverview(res);
-      if (Array.isArray(res.products)) {
-        setPublicProducts(res.products);
-      }
     } catch (err) {
       setOverviewError(
         err instanceof Error ? err.message : 'Unable to load rewards data.'
@@ -514,13 +476,8 @@ export function GetFreeRewardsSection({
     } else {
       setOverview(null);
       setActiveAdSession(null);
-      void apiRequest<{ ok: boolean; products: PointsStoreProduct[] }>(
-        '/api/get-free/points-store/products'
-      )
-        .then((res) => setPublicProducts(res.products || []))
-        .catch(() => undefined);
     }
-  }, [currentFreeUser, loadRewardsOverview]);
+  }, [currentFreeUser, loadRewardsOverview, refreshSignal]);
 
   // Poll overview periodically while a verified video ad session is open so S2S postback credits show up promptly
   useEffect(() => {
@@ -654,32 +611,6 @@ export function GetFreeRewardsSection({
       void loadRewardsOverview(true);
     } finally {
       setAdStarting(false);
-    }
-  }
-
-  async function handleConfirmPurchase() {
-    if (!confirmProduct) return;
-    setPurchasing(true);
-    setPurchaseError(null);
-    try {
-      const res = await apiRequest<{
-        ok: boolean;
-        purchase: PointsStorePurchase;
-        pointsBalance: number;
-      }>('/api/get-free/points-store/purchase', {
-        method: 'POST',
-        body: {
-          productId: confirmProduct.product.id,
-          clientRequestId: confirmProduct.clientRequestId,
-        },
-      });
-      setConfirmProduct(null);
-      setPurchasedSuccess(res.purchase);
-      await loadRewardsOverview(true);
-    } catch (err) {
-      setPurchaseError(err instanceof Error ? err.message : 'Unable to complete purchase.');
-    } finally {
-      setPurchasing(false);
     }
   }
 
@@ -1053,23 +984,19 @@ export function GetFreeRewardsSection({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveSubTab('store')}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase border border-[#D4AF37] shadow-sm cursor-pointer"
-                >
-                  <ShoppingBag className="w-4 h-4 shrink-0" />
-                  <span>{t.payWithPoints}</span>
-                </button>
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF0F6] border border-[#D4AF37]/60 text-xs font-bold text-[#7A5B11]">
+                  <Coins className="w-3.5 h-3.5 text-[#C69316]" />
+                  <span>{overview.profile.points_balance.toLocaleString()} {t.pts}</span>
+                </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setActiveSubTab('earn')}
-                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
+                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer truncate ${
                   activeSubTab === 'earn'
                     ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
                     : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
@@ -1079,19 +1006,8 @@ export function GetFreeRewardsSection({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveSubTab('store')}
-                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
-                  activeSubTab === 'store'
-                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
-                    : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
-                }`}
-              >
-                {t.storeTab}
-              </button>
-              <button
-                type="button"
                 onClick={() => setActiveSubTab('purchases')}
-                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer truncate ${
+                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer truncate ${
                   activeSubTab === 'purchases'
                     ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
                     : 'bg-white text-[#7A5B11] border-[#D4AF37]/60 hover:bg-[#FFF7FA]'
@@ -1102,6 +1018,23 @@ export function GetFreeRewardsSection({
             </div>
           </div>
         )}
+
+        {/* ONE LARGE PROMINENT GOLD BUTTON FOR FREE STORE POINTS SHOP */}
+        <button
+          type="button"
+          onClick={onOpenPointsShop}
+          className="w-full rounded-2xl bg-gradient-to-r from-[#B8860B] via-[#E5B83B] to-[#C69316] hover:from-[#9F7308] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] border-2 border-[#D4AF37] shadow-md hover:shadow-lg px-5 py-4 sm:py-5 transition-all cursor-pointer flex items-center justify-center gap-3 text-center"
+        >
+          <ShoppingBag className="w-6 h-6 shrink-0" />
+          <div className="min-w-0">
+            <div className="font-display text-base sm:text-xl font-bold tracking-wide leading-tight">
+              {t.payWithPointsLarge}
+            </div>
+            <div className="text-[11px] sm:text-xs font-semibold text-[#3D2C00] mt-0.5">
+              {t.payWithPointsSub}
+            </div>
+          </div>
+        </button>
 
         {overviewError && (
           <div className="p-3 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs">
@@ -1358,133 +1291,6 @@ export function GetFreeRewardsSection({
         </div>
       )}
 
-      {/* PAY WITH POINTS STORE SUB-TAB */}
-      {currentFreeUser && overview && activeSubTab === 'store' && (
-        <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#C69316]" />
-              <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
-                {t.pointsStoreTitle}
-              </h2>
-            </div>
-            <p className="text-xs text-[#8C6D1F]">{t.pointsStoreDesc}</p>
-          </div>
-
-          {publicProducts.length === 0 ? (
-            <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/40 text-center text-xs text-[#8C6D1F]">
-              {t.noProducts}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {publicProducts.map((product) => {
-                const canAfford = overview.profile.points_balance >= product.points_price;
-                const isAvailable = product.is_available === 1;
-                return (
-                  <div
-                    key={product.id}
-                    className="rounded-xl bg-white border border-[#D4AF37]/70 p-4 flex flex-col justify-between space-y-3"
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-display text-sm sm:text-base font-bold text-[#5F4509]">
-                          {product.name}
-                        </h3>
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap ${
-                            isAvailable
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-300'
-                              : 'bg-neutral-100 text-neutral-500 border border-neutral-300'
-                          }`}
-                        >
-                          {isAvailable ? t.available : t.outOfStock}
-                        </span>
-                      </div>
-
-                      {product.description && (
-                        <p className="text-xs text-[#8C6D1F] leading-relaxed">
-                          {product.description}
-                        </p>
-                      )}
-
-                      {product.sample_slots.length > 0 &&
-                        (sampleAccessRequired && !sampleUnlocked ? (
-                          <button
-                            type="button"
-                            onClick={() => onRequireSampleUnlock?.()}
-                            className="w-full py-2.5 px-3 rounded-xl border border-[#D4AF37]/70 bg-[#FFF7FA] hover:bg-[#FFF0F6] flex items-center justify-center gap-2 text-xs font-bold text-[#7A5B11] cursor-pointer"
-                          >
-                            <Lock className="w-3.5 h-3.5 text-[#C69316]" />
-                            <span>
-                              {lang === 'ar'
-                                ? 'العينات محمية · افتح قسم دخول العينات لعرضها'
-                                : 'Samples locked · Unlock SAMPLE ACCESS above to view'}
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            {product.sample_slots.map((slot) => {
-                              const imgUrl = signedSampleUrls[`${product.id}:${slot}`];
-                              if (!imgUrl) {
-                                return (
-                                  <div
-                                    key={slot}
-                                    className="aspect-video rounded-lg border border-[#D4AF37]/30 bg-[#FFF7FA]"
-                                  />
-                                );
-                              }
-                              return (
-                                <ProtectedFreeMedia
-                                  key={slot}
-                                  src={imgUrl}
-                                  alt={`${product.name} sample ${slot}`}
-                                  watermarkText={watermarkText}
-                                  screenProtection={screenProtection}
-                                  lang={lang}
-                                  onClick={() => setLightboxImageUrl(imgUrl)}
-                                  className="aspect-video rounded-lg border border-[#D4AF37]/70 hover:border-[#C69316] bg-[#FFF7FA]"
-                                />
-                              );
-                            })}
-                          </div>
-                        ))}
-                    </div>
-
-                    <div className="pt-2.5 border-t border-[#D4AF37]/30 flex items-center justify-between gap-2">
-                      <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold font-mono-tabular text-[#7A5B11]">
-                        <Coins className="w-4 h-4 shrink-0 text-[#C69316]" />
-                        <span>
-                          {product.points_price} {t.pts}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={!isAvailable || !canAfford}
-                        onClick={() => {
-                          setPurchaseError(null);
-                          setConfirmProduct({
-                            product,
-                            clientRequestId: makeClientRequestId(),
-                          });
-                        }}
-                        className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
-                      >
-                        {!isAvailable
-                          ? t.outOfStock
-                          : !canAfford
-                          ? t.insufficientPoints
-                          : t.buyWithPoints}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
       {/* MY PURCHASED PRODUCTS SUB-TAB */}
       {currentFreeUser && overview && activeSubTab === 'purchases' && (
         <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-4">
@@ -1540,127 +1346,6 @@ export function GetFreeRewardsSection({
             </div>
           )}
         </section>
-      )}
-
-      {/* Confirm Points Purchase Modal */}
-      {confirmProduct && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-[#5F4509]">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#7A5B11]">{t.confirmPurchaseTitle}</h3>
-              <button
-                type="button"
-                onClick={() => setConfirmProduct(null)}
-                className="p-1 rounded-lg text-[#8C6D1F] hover:bg-[#FCE7F1] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-[#8C6D1F] leading-relaxed">{t.confirmPurchaseMsg}</p>
-            <div className="p-3.5 rounded-xl bg-white border border-[#D4AF37]/60 space-y-1 text-xs">
-              <div className="font-bold text-sm text-[#7A5B11]">
-                {confirmProduct.product.name}
-              </div>
-              <div className="font-mono-tabular font-semibold text-[#C69316]">
-                {confirmProduct.product.points_price} {t.pts}
-              </div>
-            </div>
-
-            {purchaseError && (
-              <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs">
-                {purchaseError}
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmProduct(null)}
-                className="px-4 py-2 rounded-xl border border-[#D4AF37] bg-white text-[#7A5B11] text-xs font-semibold hover:bg-[#FFF0F6] cursor-pointer"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={purchasing}
-                onClick={() => void handleConfirmPurchase()}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] disabled:opacity-60 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
-              >
-                {purchasing ? '...' : t.confirmPayBtn}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Purchase Success Modal */}
-      {purchasedSuccess && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-[#5F4509]">
-            <div className="flex items-center justify-between">
-              <div className="inline-flex items-center gap-2 text-emerald-700 font-bold text-sm">
-                <CheckCircle2 className="w-5 h-5" />
-                <span>{t.purchaseSuccessTitle}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPurchasedSuccess(null)}
-                className="p-1 text-[#8C6D1F] hover:text-[#5F4509] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white border border-[#D4AF37]/60 space-y-1.5 text-xs">
-              <div className="text-base font-bold text-[#5F4509]">
-                {purchasedSuccess.product_name_snapshot}
-              </div>
-              <div className="text-[#8C6D1F] font-mono-tabular">
-                {purchasedSuccess.order_uid} &bull; -{purchasedSuccess.points_spent} {t.pts}
-              </div>
-            </div>
-
-            {getSafeHttpUrl(purchasedSuccess.resolved_download_url) && (
-              <a
-                href={getSafeHttpUrl(purchasedSuccess.resolved_download_url)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] font-display text-sm font-bold uppercase border border-[#D4AF37]"
-              >
-                <Download className="w-4 h-4" />
-                <span>{t.downloadNow}</span>
-                <ExternalLink className="w-4 h-4" />
-              </a>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Protected Sample Image Lightbox */}
-      {lightboxImageUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
-          onClick={() => setLightboxImageUrl(null)}
-        >
-          <div className="relative max-w-2xl w-full" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setLightboxImageUrl(null)}
-              className="absolute -top-10 end-0 p-2 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <ProtectedFreeMedia
-              src={lightboxImageUrl}
-              alt="Product sample"
-              watermarkText={watermarkText}
-              screenProtection={screenProtection}
-              lang={lang}
-              className="rounded-2xl border-2 border-[#D4AF37] bg-[#FFF0F6]"
-              imgClassName="w-full max-h-[80vh] object-contain"
-            />
-          </div>
-        </div>
       )}
     </div>
   );

@@ -22,6 +22,7 @@ export const REWARD_POINTS_PER_VIDEO_AD = 2;
 export const MAX_ADS_PER_12H = 10;
 export const MAX_AD_POINTS_PER_12H = 20;
 export const AD_WINDOW_MS = 12 * 60 * 60 * 1000; // Rolling 12 hours
+export const MAX_MANUAL_POINTS_ADD = 100_000; // Safe single-operation upper bound for admin manual points addition
 
 export interface FreeStoreUserRow {
   id: number;
@@ -466,6 +467,18 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_fs_referrals_device
       ON free_store_referrals(device_id, created_at DESC);
+  `);
+
+  const txCols = db
+    .prepare(`PRAGMA table_info(free_store_points_transactions)`)
+    .all() as { name: string }[];
+  if (!txCols.some((c) => c.name === 'idempotency_key')) {
+    db.exec('ALTER TABLE free_store_points_transactions ADD COLUMN idempotency_key TEXT');
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_fs_points_tx_idem
+      ON free_store_points_transactions(idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
   `);
 
   db.prepare(
@@ -3057,6 +3070,294 @@ export function adjustUserPointsByAdmin(params: {
   });
 
   return tx();
+}
+
+function validateStrictFreeStoreUserCodeOrThrow(
+  db: Database.Database,
+  rawUserCode: string
+): string {
+  const clean = (rawUserCode || '').trim();
+  if (!clean) {
+    throw new GetFreeRewardsError(
+      'Please enter a FREE STORE User ID (e.g. FS1234567).',
+      400,
+      'INVALID_FS_USER_ID'
+    );
+  }
+
+  // Strictly reject VIP User IDs (either bare numeric 7-digit IDs or any match in VIP users table)
+  if (/^\d{5,10}$/.test(clean)) {
+    throw new GetFreeRewardsError(
+      'VIP User IDs are not allowed here. FREE STORE Points Management applies strictly to FREE STORE accounts (FS User IDs).',
+      400,
+      'VIP_USER_REJECTED'
+    );
+  }
+  try {
+    const vipMatch = db
+      .prepare('SELECT id FROM users WHERE UPPER(user_code) = UPPER(?) LIMIT 1')
+      .get(clean);
+    if (vipMatch) {
+      throw new GetFreeRewardsError(
+        'This User ID belongs to VIP STORE and cannot be modified in FREE STORE Points Management.',
+        400,
+        'VIP_USER_REJECTED'
+      );
+    }
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) throw err;
+  }
+
+  if (!/^FS\d{7,8}$/i.test(clean)) {
+    throw new GetFreeRewardsError(
+      'Invalid FREE STORE User ID format. It must start with "FS" followed by 7-8 digits (e.g. FS1234567).',
+      400,
+      'INVALID_FS_USER_ID'
+    );
+  }
+
+  return clean.toUpperCase();
+}
+
+export function lookupFreeStoreUserByCodeForAdmin(rawUserCode: string) {
+  const db = getRewardsDb();
+  const normalizedCode = validateStrictFreeStoreUserCodeOrThrow(db, rawUserCode);
+
+  const user = db
+    .prepare(
+      `SELECT id, user_code, username, contact_type, contact_value, points_balance, status, created_at, last_login
+       FROM free_store_users
+       WHERE UPPER(user_code) = UPPER(?)`
+    )
+    .get(normalizedCode) as
+    | {
+        id: number;
+        user_code: string;
+        username: string;
+        contact_type: string;
+        contact_value: string;
+        points_balance: number;
+        status: 'active' | 'blocked';
+        created_at: string;
+        last_login: string | null;
+      }
+    | undefined;
+
+  if (!user) {
+    throw new GetFreeRewardsError(
+      `No FREE STORE account found with User ID "${normalizedCode}".`,
+      404,
+      'FREE_USER_NOT_FOUND'
+    );
+  }
+
+  const recentManualAdditions = db
+    .prepare(
+      `SELECT id, tx_uid, user_code, points_delta, balance_after, admin_username, reason, created_at
+       FROM free_store_points_transactions
+       WHERE free_user_id = ? AND tx_type = 'ADMIN_ADJUSTMENT' AND points_delta > 0
+       ORDER BY id DESC
+       LIMIT 10`
+    )
+    .all(user.id);
+
+  return { user, recentManualAdditions };
+}
+
+export function addManualFreeStorePointsByAdmin(params: {
+  userCode: string;
+  amount: number;
+  reason?: string;
+  clientRequestId?: string;
+  adminId: number;
+  adminUsername: string;
+}) {
+  const db = getRewardsDb();
+  const normalizedCode = validateStrictFreeStoreUserCodeOrThrow(db, params.userCode);
+
+  if (
+    typeof params.amount !== 'number' ||
+    !Number.isInteger(params.amount) ||
+    params.amount <= 0 ||
+    params.amount > MAX_MANUAL_POINTS_ADD
+  ) {
+    throw new GetFreeRewardsError(
+      `Points amount must be a whole positive number between 1 and ${MAX_MANUAL_POINTS_ADD.toLocaleString()}.`,
+      400,
+      'INVALID_POINTS_AMOUNT'
+    );
+  }
+
+  const cleanReason =
+    (params.reason || '').replace(/[\r\n\t\x00-\x1f]/g, ' ').trim().slice(0, 300) ||
+    'Manual points added by admin';
+  const rawReqId = (params.clientRequestId || '').trim().slice(0, 80);
+  const idempotencyKey = rawReqId ? `adm_add:${rawReqId}` : null;
+
+  const tx = db.transaction(() => {
+    if (idempotencyKey) {
+      const existingTx = db
+        .prepare(
+          `SELECT t.id, t.tx_uid, t.free_user_id, t.user_code, t.points_delta, t.balance_after,
+                  t.admin_id, t.admin_username, t.reason, t.created_at,
+                  u.username, u.points_balance
+           FROM free_store_points_transactions t
+           LEFT JOIN free_store_users u ON u.id = t.free_user_id
+           WHERE t.idempotency_key = ?`
+        )
+        .get(idempotencyKey) as
+        | {
+            id: number;
+            tx_uid: string;
+            free_user_id: number;
+            user_code: string;
+            points_delta: number;
+            balance_after: number;
+            admin_id: number | null;
+            admin_username: string | null;
+            reason: string | null;
+            created_at: string;
+            username: string | null;
+            points_balance: number | null;
+          }
+        | undefined;
+
+      if (existingTx) {
+        return {
+          alreadyProcessed: true,
+          user_id: existingTx.free_user_id,
+          user_code: existingTx.user_code,
+          username: existingTx.username || '',
+          points_added: existingTx.points_delta,
+          points_before: existingTx.balance_after - existingTx.points_delta,
+          points_balance: existingTx.points_balance ?? existingTx.balance_after,
+          historyItem: {
+            id: existingTx.id,
+            tx_uid: existingTx.tx_uid,
+            free_user_id: existingTx.free_user_id,
+            user_code: existingTx.user_code,
+            username: existingTx.username || '',
+            points_delta: existingTx.points_delta,
+            balance_after: existingTx.balance_after,
+            admin_id: existingTx.admin_id,
+            admin_username: existingTx.admin_username,
+            reason: existingTx.reason,
+            created_at: existingTx.created_at,
+          },
+        };
+      }
+    }
+
+    const freeUser = db
+      .prepare('SELECT * FROM free_store_users WHERE UPPER(user_code) = UPPER(?)')
+      .get(normalizedCode) as FreeStoreUserRow | undefined;
+
+    if (!freeUser) {
+      throw new GetFreeRewardsError(
+        `No FREE STORE account found with User ID "${normalizedCode}".`,
+        404,
+        'FREE_USER_NOT_FOUND'
+      );
+    }
+
+    const balanceBefore = freeUser.points_balance;
+    db.prepare(
+      `UPDATE free_store_users
+       SET points_balance = points_balance + ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(params.amount, freeUser.id);
+
+    const updated = db
+      .prepare('SELECT points_balance FROM free_store_users WHERE id = ?')
+      .get(freeUser.id) as { points_balance: number };
+
+    const txUid = generateTxUid('FS-MADD');
+    const info = db
+      .prepare(
+        `INSERT INTO free_store_points_transactions
+         (tx_uid, free_user_id, user_code, tx_type, points_delta, balance_after, status, admin_id, admin_username, reason, idempotency_key)
+         VALUES (?, ?, ?, 'ADMIN_ADJUSTMENT', ?, ?, 'COMPLETED', ?, ?, ?, ?)`
+      )
+      .run(
+        txUid,
+        freeUser.id,
+        freeUser.user_code,
+        params.amount,
+        updated.points_balance,
+        params.adminId,
+        params.adminUsername,
+        cleanReason,
+        idempotencyKey
+      );
+
+    const inserted = db
+      .prepare(
+        `SELECT id, tx_uid, free_user_id, user_code, points_delta, balance_after, admin_id, admin_username, reason, created_at
+         FROM free_store_points_transactions
+         WHERE id = ?`
+      )
+      .get(Number(info.lastInsertRowid)) as {
+      id: number;
+      tx_uid: string;
+      free_user_id: number;
+      user_code: string;
+      points_delta: number;
+      balance_after: number;
+      admin_id: number | null;
+      admin_username: string | null;
+      reason: string | null;
+      created_at: string;
+    };
+
+    return {
+      alreadyProcessed: false,
+      user_id: freeUser.id,
+      user_code: freeUser.user_code,
+      username: freeUser.username,
+      points_added: params.amount,
+      points_before: balanceBefore,
+      points_balance: updated.points_balance,
+      historyItem: {
+        ...inserted,
+        username: freeUser.username,
+      },
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function listManualFreeStorePointsHistory(limit = 150, userCodeFilter?: string) {
+  const db = getRewardsDb();
+  const safeLimit = Math.min(500, Math.max(1, limit));
+  const filterClean = (userCodeFilter || '').trim();
+  if (filterClean) {
+    return db
+      .prepare(
+        `SELECT t.id, t.tx_uid, t.free_user_id, t.user_code, u.username,
+                t.points_delta, t.balance_after, t.admin_id, t.admin_username, t.reason, t.created_at
+         FROM free_store_points_transactions t
+         LEFT JOIN free_store_users u ON u.id = t.free_user_id
+         WHERE t.tx_type = 'ADMIN_ADJUSTMENT' AND t.points_delta > 0
+           AND UPPER(t.user_code) LIKE UPPER(?)
+         ORDER BY t.id DESC
+         LIMIT ?`
+      )
+      .all(`%${filterClean}%`, safeLimit);
+  }
+
+  return db
+    .prepare(
+      `SELECT t.id, t.tx_uid, t.free_user_id, t.user_code, u.username,
+              t.points_delta, t.balance_after, t.admin_id, t.admin_username, t.reason, t.created_at
+       FROM free_store_points_transactions t
+       LEFT JOIN free_store_users u ON u.id = t.free_user_id
+       WHERE t.tx_type = 'ADMIN_ADJUSTMENT' AND t.points_delta > 0
+       ORDER BY t.id DESC
+       LIMIT ?`
+    )
+    .all(safeLimit);
 }
 
 export function isPointsProductSampleReferenced(db: Database.Database, filename: string): boolean {

@@ -2,6 +2,8 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import express from 'express';
 import {
+  SAMPLE_SESSION_TTL_MS,
+  createFreeSampleSession,
   createGetFreeVideoCode,
   deleteGetFreeVideoCode,
   findGetFreeVideoCodeByCode,
@@ -11,24 +13,27 @@ import {
   listCloudStorageButtons,
   listGetFreeVideoCodes,
   logFreeVideoDownloadAttempt,
+  revokeFreeSampleSession,
   toAdminGetFreeSettings,
   toggleGetFreeVideoCode,
   updateCloudStorageButtons,
   updateGetFreeSettings,
   updateGetFreeVideoCode,
+  validateFreeSampleSession,
   type GetFreeSettingsRow,
 } from '../getFreeDb.ts';
-import { listPointsProducts } from '../getFreeRewardsDb.ts';
+import { hashSignal, listPointsProducts } from '../getFreeRewardsDb.ts';
 import { getDb } from '../db.ts';
-import { requireAdmin } from '../middleware.ts';
+import { FREE_STORE_COOKIE_NAME, requireAdmin } from '../middleware.ts';
 import {
   createRateLimiter,
   derivePurposeSecret,
+  getClientIp,
+  hashToken,
   signServerPayload,
   validateSafeUrl,
-  verifyServerPayload,
 } from '../security.ts';
-import { logAdminAudit } from '../securityDb.ts';
+import { logAdminAudit, logSecurityEvent, trackFailedAttemptSignal } from '../securityDb.ts';
 
 const TOKEN_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const TOKEN_SIGNING_KEY: string | Buffer =
@@ -122,29 +127,61 @@ function getSampleProtectionFlags(settings: GetFreeSettingsRow) {
   };
 }
 
-function signSampleAccessToken(settings: GetFreeSettingsRow): string {
-  return signServerPayload(
-    {
-      purpose: 'get_free_sample',
-      entryDigest: sha256Hex((settings.access_code || '').trim()),
-      sampleDigest: sha256Hex(settings.sample_access_password_hash || ''),
-    },
-    TOKEN_TTL_MS
-  );
+function resolveAuthenticatedFreeUserFromCookie(req: express.Request): {
+  freeUserId: number | null;
+  fsUserCode: string | null;
+} {
+  const rawToken = req.cookies?.[FREE_STORE_COOKIE_NAME] as string | undefined;
+  if (!rawToken) return { freeUserId: null, fsUserCode: null };
+  try {
+    const row = getDb()
+      .prepare(
+        `SELECT u.id as free_user_id, u.user_code
+         FROM free_store_sessions s
+         JOIN free_store_users u ON u.id = s.free_user_id
+         WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'`
+      )
+      .get(hashToken(rawToken), new Date().toISOString()) as
+      | { free_user_id: number; user_code: string }
+      | undefined;
+    if (!row) return { freeUserId: null, fsUserCode: null };
+    return { freeUserId: row.free_user_id, fsUserCode: row.user_code };
+  } catch {
+    return { freeUserId: null, fsUserCode: null };
+  }
 }
 
-function verifySampleAccessToken(token: string, settings: GetFreeSettingsRow): boolean {
-  const parsed = verifyServerPayload(token, 'get_free_sample');
-  if (!parsed) return false;
-  if (typeof parsed.entryDigest !== 'string' || typeof parsed.sampleDigest !== 'string') {
-    return false;
+function buildSessionBoundSampleUrls(params: {
+  settings: GetFreeSettingsRow;
+  sampleSessionId: number;
+  remainingMs: number;
+  sampleAccessRequired: boolean;
+}): Record<string, string> {
+  const ttlMs = Math.max(1000, Math.min(SAMPLE_SESSION_TTL_MS, params.remainingMs));
+  const entryDigest = sha256Hex((params.settings.access_code || '').trim());
+  const sampleDigest = params.sampleAccessRequired
+    ? sha256Hex(params.settings.sample_access_password_hash || '')
+    : '';
+  const products = listPointsProducts(false);
+  const signedUrls: Record<string, string> = {};
+  for (const product of products) {
+    for (const slot of product.sample_slots) {
+      const mt = signServerPayload(
+        {
+          purpose: 'get_free_sample_media',
+          productId: product.id,
+          slot,
+          sampleSessionId: params.sampleSessionId,
+          entryDigest,
+          sampleDigest,
+        },
+        ttlMs
+      );
+      signedUrls[`${product.id}:${slot}`] =
+        `/api/get-free/points-store/products/${product.id}/sample-image/${slot}?mt=${encodeURIComponent(mt)}`;
+    }
   }
-  const expectedEntryDigest = sha256Hex((settings.access_code || '').trim());
-  const expectedSampleDigest = sha256Hex(settings.sample_access_password_hash || '');
-  return (
-    timingSafeCompareCode(parsed.entryDigest, expectedEntryDigest) &&
-    timingSafeCompareCode(parsed.sampleDigest, expectedSampleDigest)
-  );
+  return signedUrls;
 }
 
 function parsePositiveId(raw: string): number | null {
@@ -212,6 +249,18 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
   const settings = getGetFreeSettings();
   const expectedCode = (settings.access_code || '').trim();
   if (!expectedCode || !timingSafeCompareCode(providedCode, expectedCode)) {
+    const clientIp = getClientIp(req);
+    const spike = trackFailedAttemptSignal(`gf_access_fail:${clientIp}`, 10 * 60_000, 5);
+    if (spike.thresholdReached) {
+      logSecurityEvent(getDb(), {
+        severity: spike.count >= 10 ? 'high' : 'warning',
+        eventType: 'REPEATED_ACCESS_CODE_FAILURE',
+        actorType: 'anonymous',
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: `Repeated failed FREE STORE entry password attempts (${spike.count} in 10m).`,
+      });
+    }
     res.status(401).json({
       ok: false,
       error: 'Incorrect access code. Please check your code and try again.',
@@ -248,7 +297,8 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
 });
 
 /**
- * Verifies the separate SAMPLE ACCESS password on the server (never exposes plaintext password).
+ * Verifies SAMPLE ACCESS password (when enabled) and creates a strict server-side
+ * 15-second temporary sample viewing session + session-bound media URLs.
  */
 getFreePublicRouter.post('/verify-sample-access', verifyAccessLimiter, async (req, res) => {
   const settings = getGetFreeSettings();
@@ -268,45 +318,123 @@ getFreePublicRouter.post('/verify-sample-access', verifyAccessLimiter, async (re
   }
 
   const { sampleAccessRequired } = getSampleProtectionFlags(settings);
-  if (!sampleAccessRequired) {
-    res.json({
-      ok: true,
-      sampleRequired: false,
-      sampleToken: '',
-    });
-    return;
+  if (sampleAccessRequired) {
+    const providedPassword = validateCodeText(req.body?.samplePassword);
+    if (!providedPassword) {
+      res.status(400).json({
+        ok: false,
+        error: 'Please enter the Sample Access password.',
+      });
+      return;
+    }
+
+    const matched = await bcrypt.compare(providedPassword, settings.sample_access_password_hash);
+    if (!matched) {
+      res.status(401).json({
+        ok: false,
+        error: 'Incorrect Sample Access password. Please check and try again.',
+      });
+      return;
+    }
   }
 
-  const providedPassword = validateCodeText(req.body?.samplePassword);
-  if (!providedPassword) {
-    res.status(400).json({
-      ok: false,
-      error: 'Please enter the Sample Access password.',
-    });
-    return;
-  }
+  const freeUser = resolveAuthenticatedFreeUserFromCookie(req);
+  const sampleSession = createFreeSampleSession({
+    freeUserId: freeUser.freeUserId,
+    fsUserCode: freeUser.fsUserCode,
+    sampleRequired: sampleAccessRequired,
+    ipHash: hashSignal(getClientIp(req)),
+    ttlMs: SAMPLE_SESSION_TTL_MS,
+  });
 
-  const matched = await bcrypt.compare(providedPassword, settings.sample_access_password_hash);
-  if (!matched) {
-    res.status(401).json({
-      ok: false,
-      error: 'Incorrect Sample Access password. Please check and try again.',
-    });
-    return;
-  }
+  const signedUrls = buildSessionBoundSampleUrls({
+    settings,
+    sampleSessionId: sampleSession.sessionId,
+    remainingMs: sampleSession.remainingMs,
+    sampleAccessRequired,
+  });
 
-  const sampleToken = signSampleAccessToken(settings);
   res.json({
     ok: true,
-    sampleRequired: true,
-    sampleToken,
-    expiresInMs: TOKEN_TTL_MS,
+    sampleRequired: sampleAccessRequired,
+    sampleToken: sampleSession.sampleSessionToken,
+    sampleSessionToken: sampleSession.sampleSessionToken,
+    expiresAtMs: sampleSession.expiresAtMs,
+    remainingMs: sampleSession.remainingMs,
+    ttlMs: SAMPLE_SESSION_TTL_MS,
+    serverNowMs: Date.now(),
+    signedUrls,
   });
 });
 
 /**
- * Issues short-lived (5-minute) HMAC-signed URLs for product sample images after verifying
- * FREE STORE entry access AND Sample Access password (when Sample Access protection is enabled).
+ * Checks whether an active 15-second temporary sample viewing session is still valid.
+ * Never resets or extends the 15-second deadline.
+ */
+getFreePublicRouter.post('/sample-session/status', (req, res) => {
+  const settings = getGetFreeSettings();
+  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
+  const tokenFromHeader =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  const entryToken = tokenFromBody || tokenFromHeader;
+
+  if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      expired: true,
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const rawSampleToken = String(
+    req.body?.sampleSessionToken ||
+      req.body?.sampleToken ||
+      req.headers['x-sample-access-token'] ||
+      ''
+  ).trim();
+
+  const check = validateFreeSampleSession(rawSampleToken);
+  if (!check.valid) {
+    res.status(403).json({
+      ok: false,
+      valid: false,
+      expired: true,
+      remainingMs: 0,
+      error: 'Your temporary 15-second sample viewing session has expired.',
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    valid: true,
+    expired: false,
+    expiresAtMs: check.expiresAtMs,
+    remainingMs: check.remainingMs,
+    serverNowMs: Date.now(),
+  });
+});
+
+/**
+ * Immediately revokes an active temporary sample session on close/navigation away.
+ */
+getFreePublicRouter.post('/sample-session/expire', (req, res) => {
+  const rawSampleToken = String(
+    req.body?.sampleSessionToken ||
+      req.body?.sampleToken ||
+      req.headers['x-sample-access-token'] ||
+      ''
+  ).trim();
+  const revoked = revokeFreeSampleSession(rawSampleToken);
+  res.json({ ok: true, revoked });
+});
+
+/**
+ * Issues short-lived (strictly <= 15s remaining session lifetime) HMAC-signed URLs
+ * for product sample images bound to an active persistent 15-second sample session.
  */
 getFreePublicRouter.post('/sample-media-urls', (req, res) => {
   const settings = getGetFreeSettings();
@@ -325,52 +453,37 @@ getFreePublicRouter.post('/sample-media-urls', (req, res) => {
     return;
   }
 
+  const rawSampleToken = String(
+    req.body?.sampleSessionToken ||
+      req.body?.sampleToken ||
+      req.headers['x-sample-access-token'] ||
+      ''
+  ).trim();
+
+  const sessionCheck = validateFreeSampleSession(rawSampleToken);
+  if (!sessionCheck.valid || !sessionCheck.sessionId) {
+    res.status(403).json({
+      ok: false,
+      sampleLocked: true,
+      expired: true,
+      error: 'Your temporary 15-second sample session is missing or has expired.',
+    });
+    return;
+  }
+
   const { sampleAccessRequired } = getSampleProtectionFlags(settings);
-  if (sampleAccessRequired) {
-    const sampleFromBody =
-      typeof req.body?.sampleToken === 'string' ? req.body.sampleToken : '';
-    const sampleFromHeader =
-      typeof req.headers['x-sample-access-token'] === 'string'
-        ? req.headers['x-sample-access-token']
-        : '';
-    const sampleToken = sampleFromBody || sampleFromHeader;
-    if (!verifySampleAccessToken(sampleToken, settings)) {
-      res.status(403).json({
-        ok: false,
-        sampleLocked: true,
-        error: 'Sample Access password is required to view protected samples.',
-      });
-      return;
-    }
-  }
-
-  const mediaTtlMs = 5 * 60 * 1000;
-  const entryDigest = sha256Hex((settings.access_code || '').trim());
-  const sampleDigest = sampleAccessRequired
-    ? sha256Hex(settings.sample_access_password_hash || '')
-    : '';
-
-  const products = listPointsProducts(false);
-  const signedUrls: Record<string, string> = {};
-  for (const product of products) {
-    for (const slot of product.sample_slots) {
-      const mt = signServerPayload(
-        {
-          purpose: 'get_free_sample_media',
-          productId: product.id,
-          slot,
-          entryDigest,
-          sampleDigest,
-        },
-        mediaTtlMs
-      );
-      signedUrls[`${product.id}:${slot}`] = `/api/get-free/points-store/products/${product.id}/sample-image/${slot}?mt=${encodeURIComponent(mt)}`;
-    }
-  }
+  const signedUrls = buildSessionBoundSampleUrls({
+    settings,
+    sampleSessionId: sessionCheck.sessionId,
+    remainingMs: sessionCheck.remainingMs,
+    sampleAccessRequired,
+  });
 
   res.json({
     ok: true,
-    ttlMs: mediaTtlMs,
+    ttlMs: sessionCheck.remainingMs,
+    expiresAtMs: sessionCheck.expiresAtMs,
+    remainingMs: sessionCheck.remainingMs,
     signedUrls,
   });
 });
@@ -441,6 +554,18 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
       matchedCodeId: row?.id ?? null,
       status: 'FAILED',
     });
+    const clientIp = getClientIp(req);
+    const spike = trackFailedAttemptSignal(`gf_video_fail:${clientIp}`, 10 * 60_000, 8);
+    if (spike.thresholdReached) {
+      logSecurityEvent(getDb(), {
+        severity: 'warning',
+        eventType: 'REPEATED_VIDEO_CODE_FAILURE',
+        actorType: 'anonymous',
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: `Repeated invalid FREE STORE video code guesses (${spike.count} in 10m).`,
+      });
+    }
     res.status(404).json({
       ok: false,
       error: 'Invalid or inactive video code. Please check the code and try again.',

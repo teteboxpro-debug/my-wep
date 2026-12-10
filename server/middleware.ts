@@ -5,9 +5,11 @@ import {
   clearSessionCookie,
   derivePurposeSecret,
   generateRandomToken,
+  getClientIp,
   hashToken,
   timingSafeEqualStr,
 } from './security.ts';
+import { logSecurityEvent, trackFailedAttemptSignal } from './securityDb.ts';
 
 export const USER_COOKIE_NAME = 'etebox_user_session';
 export const FREE_STORE_COOKIE_NAME = 'etebox_free_store_session';
@@ -134,6 +136,19 @@ export function revokeAllSubjectSessions(role: 'user' | 'admin', subjectId: numb
   db.prepare('DELETE FROM sessions WHERE role = ? AND subject_id = ?').run(
     role,
     subjectId
+  );
+}
+
+export function revokeOtherSubjectSessions(
+  role: 'user' | 'admin',
+  subjectId: number,
+  keepTokenHash: string
+): void {
+  const db = getDb();
+  db.prepare('DELETE FROM sessions WHERE role = ? AND subject_id = ? AND token_hash != ?').run(
+    role,
+    subjectId,
+    keepTokenHash
   );
 }
 
@@ -345,12 +360,23 @@ export function requireAuthenticatedFreeUser(
 
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const rawToken = req.cookies?.[ADMIN_COOKIE_NAME] as string | undefined;
+  const db = getDb();
+  const clientIp = getClientIp(req);
+
   if (!rawToken) {
+    const spike = trackFailedAttemptSignal(`unauth_admin:${clientIp}`, 5 * 60_000, 3);
+    logSecurityEvent(db, {
+      severity: spike.thresholdReached ? 'high' : 'warning',
+      eventType: 'UNAUTHORIZED_ADMIN_ACCESS',
+      actorType: 'anonymous',
+      ipAddress: clientIp,
+      path: req.originalUrl,
+      details: 'Unauthenticated request attempted to access protected admin endpoint.',
+    });
     res.status(401).json({ error: 'Administrator authentication required.' });
     return;
   }
 
-  const db = getDb();
   const now = new Date().toISOString();
   const tokenHash = hashToken(rawToken);
   const session = db
@@ -362,6 +388,15 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 
   if (!session) {
     clearSessionCookie(res, req, ADMIN_COOKIE_NAME);
+    const spike = trackFailedAttemptSignal(`unauth_admin:${clientIp}`, 5 * 60_000, 3);
+    logSecurityEvent(db, {
+      severity: spike.thresholdReached ? 'high' : 'warning',
+      eventType: 'UNAUTHORIZED_ADMIN_ACCESS',
+      actorType: 'anonymous',
+      ipAddress: clientIp,
+      path: req.originalUrl,
+      details: 'Expired or revoked admin session attempted to access protected admin endpoint.',
+    });
     res.status(401).json({ error: 'Administrator session expired.' });
     return;
   }

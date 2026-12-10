@@ -10,6 +10,7 @@ import {
   createSession,
   requireAdmin,
   revokeAllSubjectSessions,
+  revokeOtherSubjectSessions,
   revokeSessionToken,
   SESSION_TTL_MS,
 } from '../middleware.ts';
@@ -596,13 +597,14 @@ router.post('/2fa/enable', async (req, res) => {
     const recoveryCodes = enableAdminTwoFactor(db, adminRow.id, secret);
     if (req.admin?.session_token_hash) {
       markSessionReauthenticated(db, req.admin.session_token_hash);
+      revokeOtherSubjectSessions('admin', adminRow.id, req.admin.session_token_hash);
     }
 
     logAdminAudit(db, {
       adminId: adminRow.id,
       adminUsername: adminRow.username,
       action: 'ADMIN_2FA_ENABLED',
-      details: 'Two-factor authentication (TOTP) enabled for administrator account.',
+      details: 'Two-factor authentication (TOTP) enabled and other admin sessions revoked.',
       req,
     });
 
@@ -656,6 +658,18 @@ router.post('/2fa/disable', async (req, res) => {
     }
 
     disableAdminTwoFactor(db, adminRow.id);
+    if (req.admin?.session_token_hash) {
+      revokeOtherSubjectSessions('admin', adminRow.id, req.admin.session_token_hash);
+    }
+    logSecurityEvent(db, {
+      severity: 'high',
+      eventType: 'ADMIN_2FA_DISABLED',
+      actorType: 'admin',
+      actorIdentifier: adminRow.username,
+      ipAddress: getClientIp(req),
+      path: req.originalUrl,
+      details: 'Two-factor authentication was disabled for administrator account.',
+    });
     logAdminAudit(db, {
       adminId: adminRow.id,
       adminUsername: adminRow.username,
@@ -667,6 +681,55 @@ router.post('/2fa/disable', async (req, res) => {
     res.json({ ok: true, totpEnabled: false });
   } catch {
     res.status(500).json({ error: 'Failed to disable two-factor authentication.' });
+  }
+});
+
+router.post('/sessions/revoke-others', (req, res) => {
+  if (!req.admin?.session_token_hash) {
+    res.status(401).json({ error: 'Active administrator session required.' });
+    return;
+  }
+  const db = getDb();
+  revokeOtherSubjectSessions('admin', req.admin.id, req.admin.session_token_hash);
+  logAdminAudit(db, {
+    adminId: req.admin.id,
+    adminUsername: req.admin.username,
+    action: 'ADMIN_REVOKED_OTHER_SESSIONS',
+    details: 'Revoked all other active administrator sessions.',
+    req,
+  });
+  res.json({ ok: true });
+});
+
+router.get('/backups/status', (_req, res) => {
+  try {
+    const dbPath = path.resolve(
+      process.cwd(),
+      process.env.DATABASE_PATH || './data/etebox.db'
+    );
+    const backupDir = path.resolve(path.dirname(dbPath), 'backups');
+    if (!fs.existsSync(backupDir)) {
+      res.json({ ok: true, backupCount: 0, backups: [] });
+      return;
+    }
+    const entries = fs
+      .readdirSync(backupDir)
+      .filter((name) => name.endsWith('.db.enc') || name.endsWith('.db'))
+      .map((name) => {
+        const stat = fs.statSync(path.join(backupDir, name));
+        return {
+          filename: name,
+          encrypted: name.endsWith('.db.enc'),
+          sizeBytes: stat.size,
+          createdAt: stat.mtime.toISOString(),
+        };
+      })
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+      .slice(0, 20);
+
+    res.json({ ok: true, backupCount: entries.length, backups: entries });
+  } catch {
+    res.status(500).json({ error: 'Unable to inspect backup status.' });
   }
 });
 
@@ -768,6 +831,15 @@ router.put('/account', async (req, res) => {
       revokeAllSubjectSessions('admin', adminRow.id);
       const { token } = createSession('admin', adminRow.id, SESSION_TTL_MS, getClientIp(req));
       setSessionCookie(res, req, ADMIN_COOKIE_NAME, token, SESSION_TTL_MS);
+      logSecurityEvent(db, {
+        severity: 'high',
+        eventType: 'ADMIN_CREDENTIALS_UPDATED',
+        actorType: 'admin',
+        actorIdentifier: finalUsername,
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: 'Administrator password changed and all prior sessions revoked.',
+      });
     } else if (req.admin?.session_token_hash) {
       markSessionReauthenticated(db, req.admin.session_token_hash);
     }
@@ -1324,6 +1396,42 @@ router.post('/users/:id/reset-password', async (req, res) => {
   } catch {
     res.status(500).json({ error: 'Failed to reset user password.' });
   }
+});
+
+router.post('/users/:id/revoke-sessions', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const db = getDb();
+  const user = db
+    .prepare('SELECT id, user_code FROM users WHERE id = ?')
+    .get(id) as { id: number; user_code: string } | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  revokeAllSubjectSessions('user', id);
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'ADMIN_REVOKED_USER_SESSIONS',
+    targetType: 'user',
+    targetId: id,
+    details: `Revoked all active VIP sessions for user ID ${user.user_code}`,
+    req,
+  });
+  logSecurityEvent(db, {
+    severity: 'info',
+    eventType: 'ADMIN_REVOKED_USER_SESSIONS',
+    actorType: 'admin',
+    actorIdentifier: req.admin?.username || 'admin',
+    ipAddress: getClientIp(req),
+    path: req.originalUrl,
+    details: `Revoked active VIP sessions for user ID ${user.user_code}`,
+  });
+  res.json({ ok: true });
 });
 
 // ================= C. CATEGORY MANAGEMENT =================

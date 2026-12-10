@@ -23,6 +23,7 @@ import {
   AdminGetFreeRewardsTabs,
   type RewardsAdminSubTab,
 } from './AdminGetFreeRewardsTabs';
+import { AdminFreePointsPanel } from './AdminFreePointsPanel';
 
 interface GetFreeSettings {
   id: number;
@@ -55,9 +56,11 @@ interface FreeStoreDashboardCounters {
     approvedRewards: number;
     pendingRewards: number;
     rejectedRewards: number;
+    manualPointsAdded: number;
   };
   productsAndDownloads: {
     totalProducts: number;
+    pointsPurchasesCount: number;
     downloadRequests: number;
     successfulDownloads: number;
   };
@@ -65,6 +68,7 @@ interface FreeStoreDashboardCounters {
     suspiciousRegistrations: number;
     duplicateDeviceWarnings: number;
     pendingFraudReviews: number;
+    activeSampleSessions: number;
   };
 }
 
@@ -121,9 +125,11 @@ const EMPTY_COUNTERS: FreeStoreDashboardCounters = {
     approvedRewards: 0,
     pendingRewards: 0,
     rejectedRewards: 0,
+    manualPointsAdded: 0,
   },
   productsAndDownloads: {
     totalProducts: 0,
+    pointsPurchasesCount: 0,
     downloadRequests: 0,
     successfulDownloads: 0,
   },
@@ -131,6 +137,7 @@ const EMPTY_COUNTERS: FreeStoreDashboardCounters = {
     suspiciousRegistrations: 0,
     duplicateDeviceWarnings: 0,
     pendingFraudReviews: 0,
+    activeSampleSessions: 0,
   },
 };
 
@@ -139,7 +146,11 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const tr = useCallback((en: string, ar: string) => (isAr ? ar : en), [isAr]);
 
   const [subTab, setSubTab] = useState<
-    'access_codes' | 'fs_activation_codes' | 'cloud_storage' | RewardsAdminSubTab
+    | 'access_codes'
+    | 'points_management'
+    | 'fs_activation_codes'
+    | 'cloud_storage'
+    | RewardsAdminSubTab
   >('access_codes');
   const [loading, setLoading] = useState(true);
   const [refreshingCounters, setRefreshingCounters] = useState(false);
@@ -649,7 +660,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
         </button>
       </div>
 
-      {/* Organized FREE STORE Counters (4 Sections: Users, Points/Referrals, Products/Downloads, Security) */}
+      {/* Organized FREE STORE Counters (4 Sections: Users, Points/Referrals, Products/Purchases, Security) */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {/* A. USERS */}
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
@@ -673,13 +684,13 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
               </dd>
             </div>
             <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('New (24h)', 'جديد (24 ساعة)')}</dt>
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('New Registrations (24h)', 'التسجيلات الجديدة')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
                 {counters.users.newRegistrations24h}
               </dd>
             </div>
             <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('New (7d)', 'جديد (7 أيام)')}</dt>
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('New (7d)', 'تسجيلات 7 أيام')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#7A5B11]">
                 {counters.users.newRegistrations7d}
               </dd>
@@ -703,51 +714,55 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
               </dd>
             </div>
             <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Referrals', 'تسجيلات الإحالة')}</dt>
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Referral Rewards', 'مكافآت الإحالات')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-emerald-700">
+                {counters.pointsAndReferrals.approvedRewards}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Pending Rewards', 'المكافآت المعلقة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-amber-700">
+                {counters.pointsAndReferrals.pendingRewards}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Manual Points Added', 'النقاط المضافة يدوياً')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#5F4509]">
-                {counters.pointsAndReferrals.referralRegistrations}
-              </dd>
-            </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Approved / Pending', 'مقبولة / معلقة')}</dt>
-              <dd className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
-                <span className="text-emerald-700">{counters.pointsAndReferrals.approvedRewards}</span>
-                {' / '}
-                <span className="text-amber-700">{counters.pointsAndReferrals.pendingRewards}</span>
-              </dd>
-            </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Rejected Rewards', 'مكافآت مرفوضة')}</dt>
-              <dd className="font-mono-tabular text-base font-bold text-red-700">
-                {counters.pointsAndReferrals.rejectedRewards}
+                +{counters.pointsAndReferrals.manualPointsAdded}
               </dd>
             </div>
           </dl>
         </div>
 
-        {/* C. PRODUCTS AND DOWNLOADS */}
+        {/* C. PRODUCTS AND PURCHASES */}
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-2.5">
           <div className="flex items-center gap-2 border-b border-[#EFE7D4] pb-2">
             <Package className="w-4 h-4 text-[#C69316]" />
             <h2 className="text-xs font-bold uppercase tracking-wide text-[#7A5B11]">
-              {tr('Products & Downloads', 'المنتجات والتنزيلات')}
+              {tr('Products & Purchases', 'المنتجات والمشتريات')}
             </h2>
           </div>
-          <dl className="grid grid-cols-1 gap-2 text-xs">
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
               <dt className="text-[11px] text-[#9A7B2C]">{tr('Total Products', 'إجمالي المنتجات')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#5F4509]">
                 {counters.productsAndDownloads.totalProducts}
               </dd>
             </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Download Requests', 'طلبات التنزيل')}</dt>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Points Purchases', 'مشتريات النقاط')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
+                {counters.productsAndDownloads.pointsPurchasesCount}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Download Requests', 'طلبات التحميل')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-[#7A5B11]">
                 {counters.productsAndDownloads.downloadRequests}
               </dd>
             </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Successful Downloads', 'التنزيلات الناجحة')}</dt>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Successful Orders / Downloads', 'عمليات الشراء / التحميل الناجحة')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-emerald-700">
                 {counters.productsAndDownloads.successfulDownloads}
               </dd>
@@ -763,23 +778,29 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
               {tr('Security', 'الأمان')}
             </h2>
           </div>
-          <dl className="grid grid-cols-1 gap-2 text-xs">
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Suspicious Registrations', 'تسجيلات مشبوهة')}</dt>
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Suspicious Signups', 'محاولات التسجيل المشبوهة')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-red-700">
                 {counters.security.suspiciousRegistrations}
               </dd>
             </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Duplicate-Device Warnings', 'تحذيرات تكرار الجهاز')}</dt>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Same-Device Accounts', 'الحسابات المرتبطة بالجهاز نفسه')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-amber-700">
                 {counters.security.duplicateDeviceWarnings}
               </dd>
             </div>
-            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2 flex items-center justify-between">
-              <dt className="text-[11px] text-[#9A7B2C]">{tr('Pending Fraud Reviews', 'مراجعات الاحتيال المعلقة')}</dt>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Pending Referral Reviews', 'مراجعات الإحالات المعلقة')}</dt>
               <dd className="font-mono-tabular text-base font-bold text-[#1D4ED8]">
                 {counters.security.pendingFraudReviews}
+              </dd>
+            </div>
+            <div className="bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg p-2">
+              <dt className="text-[11px] text-[#9A7B2C]">{tr('Active Sample Sessions', 'جلسات العينات النشطة')}</dt>
+              <dd className="font-mono-tabular text-base font-bold text-emerald-700">
+                {counters.security.activeSampleSessions}
               </dd>
             </div>
           </dl>
@@ -812,6 +833,10 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
             {
               id: 'access_codes',
               label: tr('FREE STORE SETTINGS & Video Codes', 'إعدادات المتجر وأكواد الفيديو'),
+            },
+            {
+              id: 'points_management',
+              label: tr('FREE STORE POINTS MANAGEMENT', 'إدارة نقاط المتجر المجاني'),
             },
             {
               id: 'fs_activation_codes',
@@ -1198,7 +1223,15 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
         </section>
       )}
 
+      {subTab === 'points_management' && (
+        <AdminFreePointsPanel
+          lang={lang}
+          onPointsUpdated={() => void handleRefreshCounters()}
+        />
+      )}
+
       {subTab !== 'access_codes' &&
+        subTab !== 'points_management' &&
         subTab !== 'fs_activation_codes' &&
         subTab !== 'cloud_storage' && (
           <AdminGetFreeRewardsTabs activeTab={subTab} notify={notify} lang={lang} />

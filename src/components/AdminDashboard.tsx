@@ -58,6 +58,7 @@ import {
 } from './AdminBalancePanels';
 import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
 import { AdminFraudProtectionPanel } from './AdminFraudProtectionPanel';
+import { AdminFreePointsPanel } from './AdminFreePointsPanel';
 import { AdminGetFreePanel } from './AdminGetFreePanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
@@ -85,6 +86,7 @@ type AdminSection =
   | 'balance-history'
   | 'delivery-bot'
   | 'get-free'
+  | 'free-points-management'
   | 'fraud-protection'
   | 'app-downloads'
   | 'settings'
@@ -1177,6 +1179,11 @@ export function AdminDashboard({
       icon: Sparkles,
     },
     {
+      id: 'free-points-management',
+      label: tr('FREE STORE POINTS MANAGEMENT', 'إدارة نقاط المتجر المجاني'),
+      icon: Coins,
+    },
+    {
       id: 'fraud-protection',
       label: tr('DEVICE & REFERRAL FRAUD PROTECTION', 'الحماية من تعدد الحسابات والاحتيال'),
       icon: ShieldCheck,
@@ -1397,6 +1404,8 @@ export function AdminDashboard({
                               ? t.accessRequests
                               : n.type === 'blocked_user'
                               ? t.blockedUsers
+                              : n.type === 'security_alert'
+                              ? tr('Security Alert', 'تنبيه أمني')
                               : t.recoveryRequests}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -3654,6 +3663,9 @@ export function AdminDashboard({
 
           {/* ================= GET FREE MANAGEMENT ================= */}
           {section === 'get-free' && <AdminGetFreePanel lang={lang} />}
+
+          {/* ================= FREE STORE POINTS MANAGEMENT ================= */}
+          {section === 'free-points-management' && <AdminFreePointsPanel lang={lang} />}
 
           {/* ================= DEVICE & REFERRAL FRAUD PROTECTION ================= */}
           {section === 'fraud-protection' && <AdminFraudProtectionPanel lang={lang} />}

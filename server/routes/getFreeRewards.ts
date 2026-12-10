@@ -5,6 +5,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { getDb } from '../db.ts';
 import {
+  addManualFreeStorePointsByAdmin,
   adjustUserPointsByAdmin,
   approveReferralRewardByAdmin,
   authenticateFreeStoreUser,
@@ -23,7 +24,9 @@ import {
   isPointsProductSampleReferenced,
   linkDeviceOnFreeStoreLogin,
   listFreeStoreActivationCodes,
+  listManualFreeStorePointsHistory,
   listPointsProducts,
+  lookupFreeStoreUserByCodeForAdmin,
   markFreeStoreRegistrationLegitimate,
   purchasePointsProduct,
   recordClientFraudAttempt,
@@ -40,7 +43,7 @@ import {
   updatePointsProduct,
   verifyAndCreditAdPostback,
 } from '../getFreeRewardsDb.ts';
-import { getGetFreeSettings } from '../getFreeDb.ts';
+import { getGetFreeSettings, validateFreeSampleSessionById } from '../getFreeDb.ts';
 import {
   ADMIN_COOKIE_NAME,
   createFreeStoreSession,
@@ -50,6 +53,7 @@ import {
   FREE_STORE_SESSION_TTL_MS,
   requireAdmin,
   requireAuthenticatedFreeUser,
+  revokeAllFreeUserSessions,
   revokeFreeStoreSessionToken,
   signDeviceToken,
   verifySignedDeviceToken,
@@ -70,6 +74,7 @@ import {
 import {
   logAdminAudit,
   logSecurityEvent,
+  trackFailedAttemptSignal,
   verifyAdminReauthOrRespond,
 } from '../securityDb.ts';
 
@@ -206,13 +211,22 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
       Object.prototype.hasOwnProperty.call(bodyObj, k)
     );
     if (tamperedKeys.length > 0) {
+      const clientIp = getClientIp(req);
       recordClientFraudAttempt({
         attemptType: 'CLIENT_MANIPULATION',
         riskLevel: 'HIGH',
         details: `Blocked manipulated registration payload containing protected field(s): ${tamperedKeys.join(
           ', '
         )}`,
-        ipHash: hashSignal(getClientIp(req)),
+        ipHash: hashSignal(clientIp),
+      });
+      logSecurityEvent(getDb(), {
+        severity: 'high',
+        eventType: 'BOT_BURST_ABUSE_DETECTED',
+        actorType: 'anonymous',
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: `Blocked manipulated registration payload (${tamperedKeys.join(', ')})`,
       });
       res.status(400).json({
         error: 'Unexpected protected fields in registration request.',
@@ -310,6 +324,18 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
     });
   } catch (err) {
     if (err instanceof GetFreeRewardsError) {
+      if (err.code === 'BLOCKED_ABUSE') {
+        const clientIp = getClientIp(req);
+        const burst = trackFailedAttemptSignal(`fs_reg_abuse:${clientIp}`, 10 * 60_000, 2);
+        logSecurityEvent(getDb(), {
+          severity: burst.thresholdReached ? 'high' : 'warning',
+          eventType: 'BOT_BURST_ABUSE_DETECTED',
+          actorType: 'anonymous',
+          ipAddress: clientIp,
+          path: req.originalUrl,
+          details: 'Automated or burst FREE STORE registration attempt blocked.',
+        });
+      }
       res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
@@ -545,13 +571,25 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
   const settings = getGetFreeSettings();
   const sampleRequired =
     settings.sample_access_enabled === 1 && Boolean(settings.sample_access_password_hash);
-  const protectedMedia = settings.screen_protected_media_enabled === 1;
 
-  if (!isAdminViewer && (sampleRequired || protectedMedia)) {
+  if (!isAdminViewer) {
     const rawMt = typeof req.query.mt === 'string' ? req.query.mt : '';
     const parsed = verifyServerPayload(rawMt, 'get_free_sample_media');
     if (!parsed) {
       res.status(401).json({ error: 'Protected media token missing or expired.' });
+      return;
+    }
+
+    const sessionId = Number(parsed.sampleSessionId);
+    const sessionValid =
+      Number.isInteger(sessionId) && sessionId > 0
+        ? validateFreeSampleSessionById(sessionId)
+        : false;
+    if (!sessionValid) {
+      res.status(403).json({
+        error: 'Temporary 15-second sample viewing session has expired.',
+        expired: true,
+      });
       return;
     }
 
@@ -595,12 +633,9 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', 'inline');
-  if (sampleRequired || protectedMedia) {
-    res.setHeader('Cache-Control', 'no-store, private, max-age=0');
-    res.setHeader('Pragma', 'no-cache');
-  } else {
-    res.setHeader('Cache-Control', 'public, max-age=300');
-  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.sendFile(resolved);
 });
 
@@ -1090,7 +1125,8 @@ getFreeRewardsAdminRouter.post('/users/:id/adjust-points', async (req, res) => {
       adminUsername: req.admin!.username,
     });
 
-    logAdminAudit(getDb(), {
+    const db = getDb();
+    logAdminAudit(db, {
       adminId: req.admin?.id,
       adminUsername: req.admin?.username || 'admin',
       action: 'GET_FREE_POINTS_ADJUSTED',
@@ -1099,6 +1135,17 @@ getFreeRewardsAdminRouter.post('/users/:id/adjust-points', async (req, res) => {
       details: `Adjusted points by ${delta}${reason ? ` (${reason.slice(0, 80)})` : ''}`,
       req,
     });
+    if (Math.abs(delta) >= 1000) {
+      logSecurityEvent(db, {
+        severity: 'high',
+        eventType: 'UNUSUAL_BALANCE_OR_POINTS_CHANGE',
+        actorType: 'admin',
+        actorIdentifier: req.admin?.username || 'admin',
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: `Large FREE STORE points adjustment (${delta >= 0 ? '+' : ''}${delta} pts) on user #${userId}.`,
+      });
+    }
 
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -1152,6 +1199,46 @@ getFreeRewardsAdminRouter.post('/users/:id/status', (req, res) => {
       return;
     }
     res.status(500).json({ error: 'Failed to update FREE STORE user status.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/users/:id/revoke-sessions', (req, res) => {
+  try {
+    const userId = parsePositiveId(req.params.id);
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const detail = getAdminUserRewardsDetail(userId);
+    revokeAllFreeUserSessions(userId);
+
+    const db = getDb();
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'ADMIN_REVOKED_FREE_USER_SESSIONS',
+      targetType: 'free_store_user',
+      targetId: userId,
+      details: `Revoked all active FREE STORE sessions for user ${detail.user.user_code}`,
+      req,
+    });
+    logSecurityEvent(db, {
+      severity: 'info',
+      eventType: 'ADMIN_REVOKED_FREE_USER_SESSIONS',
+      actorType: 'admin',
+      actorIdentifier: req.admin?.username || 'admin',
+      ipAddress: getClientIp(req),
+      path: req.originalUrl,
+      details: `Revoked active FREE STORE sessions for user ${detail.user.user_code}`,
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to revoke FREE STORE user sessions.' });
   }
 });
 
@@ -1430,3 +1517,106 @@ getFreeRewardsAdminRouter.post('/fraud/devices/:deviceId/restrict', (req, res) =
     res.status(500).json({ error: 'Failed to update device referral restriction.' });
   }
 });
+
+// ================= ADMIN FREE STORE POINTS MANAGEMENT (FREE STORE ONLY) =================
+
+getFreeRewardsAdminRouter.get('/points-management/lookup', (req, res) => {
+  try {
+    const userCode = typeof req.query.userCode === 'string' ? req.query.userCode.trim() : '';
+    const data = lookupFreeStoreUserByCodeForAdmin(userCode);
+    res.json({ ok: true, ...data });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to look up FREE STORE user.' });
+  }
+});
+
+getFreeRewardsAdminRouter.get('/points-management/history', (req, res) => {
+  try {
+    const limit = Number(req.query.limit || 100);
+    const userCode = typeof req.query.userCode === 'string' ? req.query.userCode.trim() : undefined;
+    const history = listManualFreeStorePointsHistory(limit, userCode);
+    res.json({ ok: true, history });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load manual points additions history.' });
+  }
+});
+
+getFreeRewardsAdminRouter.post('/points-management/add', (req, res) => {
+  try {
+    const userCode = typeof req.body?.userCode === 'string' ? req.body.userCode.trim() : '';
+    const amount = Number(req.body?.amount);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const clientRequestId =
+      typeof req.body?.clientRequestId === 'string' ? req.body.clientRequestId.trim() : '';
+
+    if (!Number.isInteger(amount) || amount <= 0) {
+      res.status(400).json({
+        error: 'Points amount must be a positive whole number greater than 0.',
+        code: 'INVALID_POINTS_AMOUNT',
+      });
+      return;
+    }
+
+    const result = addManualFreeStorePointsByAdmin({
+      userCode,
+      amount,
+      reason,
+      adminId: req.admin!.id,
+      adminUsername: req.admin!.username,
+      clientRequestId: clientRequestId || undefined,
+    });
+
+    if (!result.alreadyProcessed) {
+      const db = getDb();
+      logAdminAudit(db, {
+        adminId: req.admin?.id,
+        adminUsername: req.admin?.username || 'admin',
+        action: 'FREE_STORE_MANUAL_POINTS_ADDED',
+        targetType: 'free_store_user',
+        targetId: result.user_id,
+        details: `Added +${result.points_added} points to FREE STORE user ${result.user_code} (balance: ${result.points_before} -> ${result.points_balance})${
+          reason ? ` · Note: ${reason.slice(0, 80)}` : ''
+        }`,
+        req,
+      });
+      if (result.points_added >= 1000) {
+        logSecurityEvent(db, {
+          severity: 'high',
+          eventType: 'UNUSUAL_BALANCE_OR_POINTS_CHANGE',
+          actorType: 'admin',
+          actorIdentifier: req.admin?.username || 'admin',
+          ipAddress: getClientIp(req),
+          path: req.originalUrl,
+          details: `Large manual FREE STORE points addition (+${result.points_added} pts) on user ${result.user_code}.`,
+        });
+      }
+    }
+
+    const refreshed = lookupFreeStoreUserByCodeForAdmin(result.user_code);
+
+    res.status(result.alreadyProcessed ? 200 : 201).json({
+      ok: true,
+      alreadyProcessed: result.alreadyProcessed,
+      user: refreshed.user,
+      previousBalance: result.points_before,
+      pointsAdded: result.points_added,
+      newBalance: result.points_balance,
+      historyItem: result.historyItem,
+    });
+  } catch (err) {
+    if (err instanceof GetFreeRewardsError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to add FREE STORE points.' });
+  }
+});
+

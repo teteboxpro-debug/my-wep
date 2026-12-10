@@ -595,7 +595,22 @@ router.post('/change-password', requireAuthenticatedUser, authLimiter, async (re
       req.user!.id
     );
 
-    res.json({ ok: true });
+    revokeAllSubjectSessions('user', req.user!.id);
+    const clientIp = getClientIp(req);
+    const { token, expiresAt } = createSession('user', req.user!.id, USER_SESSION_TTL_MS, clientIp);
+    setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
+
+    logSecurityEvent(db, {
+      severity: 'info',
+      eventType: 'USER_PASSWORD_CHANGED',
+      actorType: 'user',
+      actorIdentifier: req.user!.user_code,
+      ipAddress: clientIp,
+      path: req.originalUrl,
+      details: 'VIP user changed password; all prior sessions revoked and current session rotated.',
+    });
+
+    res.json({ ok: true, session_expires_at: expiresAt });
   } catch {
     res.status(500).json({ error: 'Failed to update password.' });
   }

@@ -90,7 +90,7 @@ export interface PaginationMeta {
 
 export interface AdminNotification {
   id: number;
-  type: 'access_request' | 'blocked_user' | 'password_recovery';
+  type: 'access_request' | 'blocked_user' | 'password_recovery' | 'security_alert';
   message: string;
   is_read: number;
   created_at: string;

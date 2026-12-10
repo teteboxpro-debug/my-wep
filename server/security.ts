@@ -1,5 +1,7 @@
 import crypto from 'crypto';
+import dns from 'dns/promises';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -772,5 +774,595 @@ export function generateRecoveryCodes(count = 8): string[] {
   }
   return codes;
 }
+
+// ============================================================
+// APPLICATION WAF, SENSITIVE PATH BLOCKING & SSRF PROTECTION
+// ============================================================
+
+export type SecurityHook = (params: {
+  req: Request;
+  eventType: string;
+  severity: 'info' | 'warning' | 'high';
+  details: string;
+}) => void;
+
+const BLOCKED_EXACT_PATHS = new Set([
+  '/package.json',
+  '/package-lock.json',
+  '/bun.lock',
+  '/bun.lockb',
+  '/yarn.lock',
+  '/pnpm-lock.yaml',
+  '/tsconfig.json',
+  '/vite.config.ts',
+  '/server.ts',
+  '/metadata.json',
+  '/walkthrough.md',
+  '/security_hardening_and_incident_response.md',
+  '/wp-login.php',
+  '/xmlrpc.php',
+]);
+
+const BLOCKED_PREFIXES = [
+  '/data',
+  '/backups',
+  '/storage',
+  '/server',
+  '/scripts',
+  '/bot',
+  '/etc',
+  '/proc',
+  '/root',
+  '/var/log',
+];
+
+const BLOCKED_EXTENSIONS = new Set([
+  '.db',
+  '.db-wal',
+  '.db-shm',
+  '.sqlite',
+  '.sqlite3',
+  '.bak',
+  '.sql',
+  '.dump',
+  '.enc',
+  '.key',
+  '.pem',
+  '.crt',
+  '.p12',
+  '.map',
+  '.log',
+]);
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function blockSensitivePathsMiddleware(options?: {
+  isProd?: boolean;
+  onSecurityEvent?: SecurityHook;
+}) {
+  const isProd = options?.isProd ?? process.env.NODE_ENV === 'production';
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const rawUrl = (req.originalUrl || req.url || '').split('?')[0];
+    const decodedOnce = safeDecodeURIComponent(rawUrl);
+    const decodedTwice = safeDecodeURIComponent(decodedOnce);
+    const candidates = [rawUrl, decodedOnce, decodedTwice, req.path || ''];
+
+    for (const candidate of candidates) {
+      if (
+        candidate.includes('\0') ||
+        candidate.includes('\\') ||
+        /(^|[\/\\])\.\.($|[\/\\])/.test(candidate) ||
+        /%2e%2e/i.test(rawUrl) ||
+        /%252e/i.test(rawUrl)
+      ) {
+        options?.onSecurityEvent?.({
+          req,
+          eventType: 'SUSPICIOUS_PATH_PROBE',
+          severity: 'high',
+          details: `Blocked path traversal probe: ${rawUrl.slice(0, 120)}`,
+        });
+        res.status(403).json({ error: 'Access denied.' });
+        return;
+      }
+    }
+
+    const normalized = decodedTwice.toLowerCase().replace(/\/+/g, '/');
+
+    if (BLOCKED_EXACT_PATHS.has(normalized)) {
+      options?.onSecurityEvent?.({
+        req,
+        eventType: 'SUSPICIOUS_PATH_PROBE',
+        severity: 'high',
+        details: `Blocked sensitive root file probe: ${normalized.slice(0, 120)}`,
+      });
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    // Block private server/database/backup/storage directories (still allows /src/assets images)
+    for (const prefix of BLOCKED_PREFIXES) {
+      if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+        options?.onSecurityEvent?.({
+          req,
+          eventType: 'SUSPICIOUS_PATH_PROBE',
+          severity: 'high',
+          details: `Blocked private directory probe: ${normalized.slice(0, 120)}`,
+        });
+        res.status(403).json({ error: 'Access denied.' });
+        return;
+      }
+    }
+
+    // Block /src/* in production except /src/assets/*
+    if (
+      isProd &&
+      (normalized === '/src' ||
+        (normalized.startsWith('/src/') && !normalized.startsWith('/src/assets/')))
+    ) {
+      options?.onSecurityEvent?.({
+        req,
+        eventType: 'SUSPICIOUS_PATH_PROBE',
+        severity: 'warning',
+        details: `Blocked source path probe: ${normalized.slice(0, 120)}`,
+      });
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+
+    // Block dotfiles (/.env, /.git/config, /.etebox_secret.key, etc.), permitting /.well-known and Vite dev cache
+    const segments = normalized.split('/').filter(Boolean);
+    const isViteDevAsset = !isProd && (normalized.startsWith('/node_modules/.vite/') || normalized.startsWith('/@'));
+    if (!isViteDevAsset) {
+      for (const seg of segments) {
+        if (seg.startsWith('.') && seg !== '.well-known') {
+          options?.onSecurityEvent?.({
+            req,
+            eventType: 'SUSPICIOUS_PATH_PROBE',
+            severity: 'high',
+            details: `Blocked hidden dotfile probe: ${normalized.slice(0, 120)}`,
+          });
+          res.status(403).json({ error: 'Access denied.' });
+          return;
+        }
+      }
+    }
+
+    // Block sensitive extensions (.db, .sqlite, .bak, .sql, .enc, .key, .map, etc.)
+    const ext = path.extname(normalized);
+    if (ext && BLOCKED_EXTENSIONS.has(ext)) {
+      options?.onSecurityEvent?.({
+        req,
+        eventType: 'SUSPICIOUS_PATH_PROBE',
+        severity: 'high',
+        details: `Blocked restricted file extension probe: ${normalized.slice(0, 120)}`,
+      });
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    next();
+  };
+}
+
+// Fields intentionally permitted to contain arbitrary special symbols/passwords or admin URLs
+// (validated separately via bcrypt or validateSafeUrl; still checked for null bytes & prototype pollution)
+const WAF_EXEMPT_VALUE_KEYS = new Set([
+  'password',
+  'confirmPassword',
+  'currentPassword',
+  'newPassword',
+  'samplePassword',
+  'sample_access_password',
+  'accessCode',
+  'access_code',
+  'code',
+  'videoCode',
+  'downloadCode',
+  'botToken',
+  'token',
+  'provider_api_key',
+  'postback_secret',
+  'secret',
+  'downloadLink',
+  'download_url',
+  'buyLink',
+  'payment_url',
+  'telegram_link',
+  'whatsapp_link',
+  'support_link',
+  'vip_support_contact_url',
+  'instagram_link',
+  'twitter_link',
+  'youtube_link',
+  'android_app_url',
+  'apple_app_url',
+  'telegram_channel_url',
+  'free_storage_url',
+  'support_contact_url',
+  'entry_get_code_url',
+  'provider_video_player_url',
+  'video_embed_url',
+  'video_url',
+  'browserFingerprint',
+]);
+
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const SQLI_PATTERNS: RegExp[] = [
+  /\bunion\s+(all\s+)?select\b/i,
+  /\b(select|insert|update|delete|drop|alter|truncate|attach|pragma)\b[\s\S]{1,80}\b(from|into|table|database|sqlite_master|sqlite_schema)\b/i,
+  /['"]\s*(or|and)\s+(['"]?\d+['"]?\s*=\s*['"]?\d+['"]?|true|false)\b/i,
+  /;\s*(drop|delete|insert|update|alter|create|attach|pragma)\s+/i,
+  /\b(waitfor\s+delay|benchmark\s*\(|sleep\s*\(\s*\d)/i,
+  /(--|\#|\/\*)\s*(union|select|drop|or\s+1=1)/i,
+];
+
+const XSS_PATTERNS: RegExp[] = [
+  /<\s*script\b/i,
+  /<\s*\/\s*script\s*>/i,
+  /\bjavascript\s*:/i,
+  /\bvbscript\s*:/i,
+  /<\s*(iframe|object|embed|svg|math|img)\b[^>]{0,200}\bon\w+\s*=/i,
+  /<\s*(iframe|object|embed)\b/i,
+  /\$\{jndi:/i,
+];
+
+function findWafViolation(
+  value: unknown,
+  keyName: string | null,
+  depth = 0
+): string | null {
+  if (depth > 8 || value === null || value === undefined) return null;
+
+  if (typeof value === 'string') {
+    if (value.includes('\0')) {
+      return `Null byte detected in ${keyName || 'input'}`;
+    }
+    if (/\$\{jndi:/i.test(value)) {
+      return `JNDI exploit pattern detected in ${keyName || 'input'}`;
+    }
+    if (keyName && WAF_EXEMPT_VALUE_KEYS.has(keyName)) {
+      return null;
+    }
+    for (const pat of SQLI_PATTERNS) {
+      if (pat.test(value)) {
+        return `SQL injection signature detected in ${keyName || 'input'}`;
+      }
+    }
+    for (const pat of XSS_PATTERNS) {
+      if (pat.test(value)) {
+        return `XSS/script injection pattern detected in ${keyName || 'input'}`;
+      }
+    }
+    return null;
+  }
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < Math.min(value.length, 100); i++) {
+      const hit = findWafViolation(value[i], keyName, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    for (const k of Object.keys(obj)) {
+      if (PROTOTYPE_POLLUTION_KEYS.has(k)) {
+        return `Prototype pollution key "${k}" detected`;
+      }
+      const hit = findWafViolation(obj[k], k, depth + 1);
+      if (hit) return hit;
+    }
+  }
+
+  return null;
+}
+
+export function wafInspectionMiddleware(options?: {
+  onSecurityEvent?: SecurityHook;
+}) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const rawUrl = req.originalUrl || req.url || '';
+    const decodedUrl = safeDecodeURIComponent(safeDecodeURIComponent(rawUrl));
+
+    if (decodedUrl.includes('\0') || /\$\{jndi:/i.test(decodedUrl)) {
+      options?.onSecurityEvent?.({
+        req,
+        eventType: 'WAF_BLOCKED_REQUEST',
+        severity: 'high',
+        details: `Blocked malicious request URL pattern on ${req.path}`,
+      });
+      res.status(403).json({ error: 'Request blocked by application security policy.' });
+      return;
+    }
+
+    // Check URL path itself (excluding query string)
+    const pathPart = decodedUrl.split('?')[0];
+    for (const pat of [...SQLI_PATTERNS, ...XSS_PATTERNS]) {
+      if (pat.test(pathPart)) {
+        options?.onSecurityEvent?.({
+          req,
+          eventType: 'WAF_BLOCKED_REQUEST',
+          severity: 'high',
+          details: `Blocked malicious payload in URL path (${req.path.slice(0, 80)})`,
+        });
+        res.status(403).json({ error: 'Request blocked by application security policy.' });
+        return;
+      }
+    }
+
+    // Inspect query parameters
+    const queryViolation = findWafViolation(req.query, 'query', 0);
+    if (queryViolation) {
+      options?.onSecurityEvent?.({
+        req,
+        eventType: 'WAF_BLOCKED_REQUEST',
+        severity: 'warning',
+        details: `${queryViolation} on ${req.path.slice(0, 80)}`,
+      });
+      res.status(403).json({ error: 'Request blocked by application security policy.' });
+      return;
+    }
+
+    // Inspect JSON/urlencoded body (skipped gracefully for multipart file buffers)
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      const bodyViolation = findWafViolation(req.body, null, 0);
+      if (bodyViolation) {
+        options?.onSecurityEvent?.({
+          req,
+          eventType: 'WAF_BLOCKED_REQUEST',
+          severity: 'warning',
+          details: `${bodyViolation} on ${req.path.slice(0, 80)}`,
+        });
+        res.status(403).json({ error: 'Request blocked by application security policy.' });
+        return;
+      }
+    }
+
+    next();
+  };
+}
+
+export class SsrfBlockedError extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`Blocked server-side request: ${reason}`);
+    this.name = 'SsrfBlockedError';
+    this.reason = reason;
+  }
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  let ip = (rawIp || '').trim().replace(/^\[|\]$/g, '');
+  if (!ip) return true;
+
+  // Zone-scoped IPv6 addresses (e.g. fe80::1%eth0) are always non-public
+  if (ip.includes('%')) {
+    return true;
+  }
+
+  const lower = ip.toLowerCase();
+  // IPv4-mapped IPv6 dotted form ::ffff:127.0.0.1
+  if (lower.startsWith('::ffff:')) {
+    const tail = lower.slice(7);
+    if (net.isIPv4(tail)) {
+      return isPrivateOrReservedIp(tail);
+    }
+    // Hex-encoded IPv4-mapped IPv6 (::ffff:7f00:1)
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+      return isPrivateOrReservedIp(v4);
+    }
+  }
+
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b, c] = parts;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    if (a === 127) return true; // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
+    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+    if (a >= 224) return true; // Multicast & reserved (>= 224.0.0.0)
+    return false;
+  }
+
+  if (net.isIPv6(ip)) {
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // fc00::/7 ULA
+    if (/^fe[89ab][0-9a-f]:/i.test(lower) || lower.startsWith('fe80:')) return true; // fe80::/10
+    if (/^fec0:/i.test(lower)) return true; // Deprecated site-local
+    if (lower.startsWith('ff')) return true; // Multicast ff00::/8
+    if (lower.startsWith('2001:db8:') || lower.startsWith('2001:0db8:')) return true;
+    return false;
+  }
+
+  return true;
+}
+
+export async function validateExternalUrlForServerFetch(
+  rawUrl: string,
+  options?: {
+    allowedHosts?: string[];
+    requireHttps?: boolean;
+    allowLoopbackOverride?: boolean;
+    skipDnsLookup?: boolean;
+  }
+): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL((rawUrl || '').trim());
+  } catch {
+    return { ok: false, reason: 'Malformed URL.' };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, reason: `Unsupported protocol "${parsed.protocol}".` };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'Embedded URL credentials are not permitted.' };
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) {
+    return { ok: false, reason: 'Missing target hostname.' };
+  }
+
+  if (
+    !options?.allowLoopbackOverride &&
+    (host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === 'metadata.google.internal')
+  ) {
+    return { ok: false, reason: `Blocked internal hostname "${host}".` };
+  }
+
+  if (options?.requireHttps && parsed.protocol !== 'https:' && !options?.allowLoopbackOverride) {
+    return { ok: false, reason: 'HTTPS is required for outbound server requests.' };
+  }
+
+  if (options?.allowedHosts && options.allowedHosts.length > 0 && !options.allowLoopbackOverride) {
+    const allowed = options.allowedHosts.map((h) => h.toLowerCase());
+    if (!allowed.includes(host)) {
+      return { ok: false, reason: `Hostname "${host}" is outside the permitted allowlist.` };
+    }
+  }
+
+  if (net.isIP(host)) {
+    if (!options?.allowLoopbackOverride && isPrivateOrReservedIp(host)) {
+      return { ok: false, reason: `Blocked private or reserved IP address "${host}".` };
+    }
+    return { ok: true, url: parsed };
+  }
+
+  if (!options?.skipDnsLookup && !options?.allowLoopbackOverride) {
+    try {
+      const records = await dns.lookup(host, { all: true, verbatim: true });
+      if (!records || records.length === 0) {
+        return { ok: false, reason: `Hostname "${host}" did not resolve to any IP.` };
+      }
+      for (const rec of records) {
+        if (isPrivateOrReservedIp(rec.address)) {
+          return {
+            ok: false,
+            reason: `Hostname "${host}" resolved to restricted IP "${rec.address}".`,
+          };
+        }
+      }
+    } catch {
+      return { ok: false, reason: `DNS resolution failed for "${host}".` };
+    }
+  }
+
+  return { ok: true, url: parsed };
+}
+
+export async function safeServerFetch(
+  rawUrl: string,
+  init: RequestInit & {
+    timeoutMs?: number;
+    maxResponseBytes?: number;
+    allowedHosts?: string[];
+    requireHttps?: boolean;
+    allowLoopbackOverride?: boolean;
+    onBlocked?: (reason: string) => void;
+  } = {}
+): Promise<{ status: number; ok: boolean; headers: Headers; bodyText: string }> {
+  const {
+    timeoutMs = 15_000,
+    maxResponseBytes = 2 * 1024 * 1024,
+    allowedHosts,
+    requireHttps = false,
+    allowLoopbackOverride = false,
+    onBlocked,
+    signal: externalSignal,
+    ...fetchInit
+  } = init;
+
+  const check = await validateExternalUrlForServerFetch(rawUrl, {
+    allowedHosts,
+    requireHttps,
+    allowLoopbackOverride,
+  });
+
+  if (!check.ok) {
+    onBlocked?.(check.reason);
+    throw new SsrfBlockedError(check.reason);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const res = await fetch(check.url.toString(), {
+      ...fetchInit,
+      redirect: 'manual', // Never follow unvalidated redirects into internal services
+      signal: controller.signal,
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const reason = `Outbound HTTP redirect (${res.status}) rejected by SSRF policy.`;
+      onBlocked?.(reason);
+      throw new SsrfBlockedError(reason);
+    }
+
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > maxResponseBytes) {
+      throw new Error(`Outbound response exceeds maximum allowed size (${maxResponseBytes} bytes).`);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      return { status: res.status, ok: res.ok, headers: res.headers, bodyText: '' };
+    }
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`Outbound response stream exceeded ${maxResponseBytes} bytes.`);
+        }
+        chunks.push(value);
+      }
+    }
+
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    return { status: res.status, ok: res.ok, headers: res.headers, bodyText };
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
 
 

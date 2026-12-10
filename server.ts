@@ -15,12 +15,15 @@ import { getFreeRewardsAdminRouter, getFreeRewardsRouter } from './server/routes
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
 import {
+  blockSensitivePathsMiddleware,
   corsMiddleware,
   csrfProtection,
+  getClientIp,
   isRequestSecure,
   parseTrustProxy,
+  wafInspectionMiddleware,
 } from './server/security.ts';
-import { ensureSecurityTables } from './server/securityDb.ts';
+import { ensureSecurityTables, logSecurityEvent } from './server/securityDb.ts';
 
 async function startServer() {
   // Initialize SQLite database, run migrations, and seed initial catalog
@@ -68,10 +71,38 @@ async function startServer() {
     next();
   });
 
+  const securityHook = ({
+    req,
+    eventType,
+    severity,
+    details,
+  }: {
+    req: express.Request;
+    eventType: string;
+    severity: 'info' | 'warning' | 'high';
+    details: string;
+  }) => {
+    logSecurityEvent(db, {
+      severity,
+      eventType,
+      actorType: req.admin ? 'admin' : req.user ? 'user' : req.freeUser ? 'free_user' : 'anonymous',
+      actorIdentifier: req.admin?.username || req.user?.user_code || req.freeUser?.user_code,
+      ipAddress: getClientIp(req),
+      path: req.originalUrl,
+      details,
+    });
+  };
+
+  // Block path traversal, dotfiles, database files, backups, private storage, and server source paths
+  app.use(blockSensitivePathsMiddleware({ isProd, onSecurityEvent: securityHook }));
+
   app.use(cookieParser());
   app.use('/api', corsMiddleware);
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+
+  // Application-layer WAF payload inspection on API endpoints
+  app.use('/api', wafInspectionMiddleware({ onSecurityEvent: securityHook }));
 
   // Prevent intermediate caching of authenticated API responses
   app.use(

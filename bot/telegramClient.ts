@@ -4,6 +4,7 @@
  * - Supports AbortSignal on long-polling requests so bot token replacement stops the old loop immediately.
  * - Supports TELEGRAM_API_BASE override (defaults to https://api.telegram.org) for automated testing.
  */
+import { safeServerFetch, SsrfBlockedError } from '../server/security.ts';
 
 export interface TelegramUser {
   id: number;
@@ -81,23 +82,29 @@ export class TelegramApiClient {
       return { ok: false, description: 'Request aborted.' };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const onExternalAbort = () => controller.abort();
-    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    const apiBase = getApiBase();
+    const isCustomTestBase =
+      process.env.NODE_ENV !== 'production' &&
+      Boolean(process.env.TELEGRAM_API_BASE) &&
+      apiBase !== 'https://api.telegram.org';
 
     try {
-      const url = `${getApiBase()}/bot${encodeURIComponent(this.token)}/${method}`;
-      const res = await fetch(url, {
+      const url = `${apiBase}/bot${encodeURIComponent(this.token)}/${method}`;
+      const res = await safeServerFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {}),
-        signal: controller.signal,
+        timeoutMs,
+        maxResponseBytes: 4 * 1024 * 1024,
+        allowedHosts: isCustomTestBase ? undefined : ['api.telegram.org'],
+        requireHttps: !isCustomTestBase,
+        allowLoopbackOverride: isCustomTestBase,
+        signal: externalSignal,
       });
 
       let data: TelegramApiResult<T>;
       try {
-        data = (await res.json()) as TelegramApiResult<T>;
+        data = JSON.parse(res.bodyText || '{}') as TelegramApiResult<T>;
       } catch {
         return {
           ok: false,
@@ -116,6 +123,12 @@ export class TelegramApiClient {
 
       return data;
     } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return {
+          ok: false,
+          description: 'Telegram API target rejected by server request security policy.',
+        };
+      }
       const isAbort = err instanceof Error && err.name === 'AbortError';
       if (isAbort && externalSignal?.aborted) {
         return { ok: false, description: 'Request aborted.' };
@@ -126,9 +139,6 @@ export class TelegramApiClient {
           ? `Telegram API request timed out (${method}).`
           : `Unable to reach Telegram API (${method}). Check network connectivity.`,
       };
-    } finally {
-      clearTimeout(timer);
-      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
 

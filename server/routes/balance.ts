@@ -25,8 +25,13 @@ import {
 } from '../balanceDb.ts';
 import { getDb } from '../db.ts';
 import { requireAdmin, requireUser } from '../middleware.ts';
-import { createRateLimiter } from '../security.ts';
-import { logAdminAudit, verifyAdminReauthOrRespond } from '../securityDb.ts';
+import { createRateLimiter, getClientIp } from '../security.ts';
+import {
+  logAdminAudit,
+  logSecurityEvent,
+  trackFailedAttemptSignal,
+  verifyAdminReauthOrRespond,
+} from '../securityDb.ts';
 
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
@@ -154,6 +159,25 @@ balanceUserRouter.post('/redeem', redeemLimiter, (req, res) => {
       ...result,
     });
   } catch (err) {
+    const clientIp = getClientIp(req);
+    const signal = trackFailedAttemptSignal(
+      `redeem_fail:${req.user!.id}:${clientIp}`,
+      10 * 60_000,
+      4
+    );
+    logSecurityEvent(getDb(), {
+      severity: signal.thresholdReached ? 'high' : 'warning',
+      eventType: signal.thresholdReached
+        ? 'REPEATED_RECHARGE_CODE_FAILURE'
+        : 'RECHARGE_CODE_REDEMPTION_FAILED',
+      actorType: 'user',
+      actorIdentifier: req.user!.user_code,
+      ipAddress: clientIp,
+      path: req.originalUrl,
+      details: signal.thresholdReached
+        ? `Repeated failed recharge code redemption attempts (${signal.count} in 10m) by User ID ${req.user!.user_code}.`
+        : `Failed recharge code attempt by User ID ${req.user!.user_code}.`,
+    });
     handleDomainError(res, err, 'Failed to redeem recharge code.');
   }
 });
@@ -472,7 +496,8 @@ balanceAdminRouter.post('/adjust', async (req, res) => {
     }
 
     const result = adminAdjustUserBalance({ userId, direction, amount, note });
-    logAdminAudit(getDb(), {
+    const db = getDb();
+    logAdminAudit(db, {
       adminId: req.admin?.id,
       adminUsername: req.admin?.username || 'admin',
       action: 'CUSTOMER_BALANCE_ADJUSTED',
@@ -481,6 +506,17 @@ balanceAdminRouter.post('/adjust', async (req, res) => {
       details: `${direction.toUpperCase()} $${amount}${note ? ` (${note.slice(0, 80)})` : ''}`,
       req,
     });
+    if (amount >= 500) {
+      logSecurityEvent(db, {
+        severity: 'high',
+        eventType: 'UNUSUAL_BALANCE_OR_POINTS_CHANGE',
+        actorType: 'admin',
+        actorIdentifier: req.admin?.username || 'admin',
+        ipAddress: getClientIp(req),
+        path: req.originalUrl,
+        details: `Large balance adjustment (${direction.toUpperCase()} $${amount}) on VIP user #${userId}.`,
+      });
+    }
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
     handleDomainError(res, err, 'Failed to adjust customer balance.');

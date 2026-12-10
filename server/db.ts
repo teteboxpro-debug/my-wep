@@ -442,6 +442,38 @@ function runMigrations(db: Database.Database): void {
     });
     tx();
   }
+
+  // Migration 006: Non-destructively expand notifications.type CHECK constraint to include 'security_alert'
+  if (!applied.has('006_security_alert_notifications')) {
+    const tx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE notifications_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          type TEXT NOT NULL CHECK(type IN ('access_request', 'blocked_user', 'password_recovery', 'security_alert')),
+          message TEXT NOT NULL,
+          is_read INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO notifications_new (id, type, message, is_read, created_at)
+        SELECT id, type, message, is_read, created_at FROM notifications;
+        DROP TABLE notifications;
+        ALTER TABLE notifications_new RENAME TO notifications;
+        CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(is_read, created_at DESC);
+      `);
+
+      const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+      if (fkViolations.length > 0) {
+        throw new Error(
+          `Foreign key violation detected during migration 006: ${JSON.stringify(fkViolations)}`
+        );
+      }
+
+      db.prepare('INSERT INTO migrations (name) VALUES (?)').run(
+        '006_security_alert_notifications'
+      );
+    });
+    tx();
+  }
 }
 
 function copySeedSampleImage(sourceRelative: string, destFilename: string): string | null {
