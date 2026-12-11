@@ -13,6 +13,7 @@ import { getFreeAdminRouter, getFreePublicRouter } from './server/routes/getFree
 import { ensureGetFreeRewardsTables } from './server/getFreeRewardsDb.ts';
 import { getFreeRewardsAdminRouter, getFreeRewardsRouter } from './server/routes/getFreeRewards.ts';
 import { ensurePackageCodesTables } from './server/packageCodesDb.ts';
+import { ensureCryptoPaymentsTables } from './server/cryptoPaymentsDb.ts';
 import {
   futureAppPublicRouter,
   packageCodesAdminRouter,
@@ -37,6 +38,7 @@ async function startServer() {
   ensureSecurityTables(db);
   ensureGetFreeRewardsTables(db);
   ensurePackageCodesTables(db);
+  ensureCryptoPaymentsTables(db);
   // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
   if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
     void deliveryBotManager.startIfConfigured();

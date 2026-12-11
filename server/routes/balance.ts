@@ -32,6 +32,15 @@ import {
   trackFailedAttemptSignal,
   verifyAdminReauthOrRespond,
 } from '../securityDb.ts';
+import {
+  createCryptoPaymentOrder,
+  CryptoPaymentError,
+  getCustomerCryptoAvailability,
+  getCustomerCryptoOrder,
+  listCustomerCryptoOrders,
+  verifyCryptoOrderPayment,
+  type CryptoPaymentMethod,
+} from '../cryptoPaymentsDb.ts';
 
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
@@ -69,6 +78,31 @@ const topupRequestLimiter = createRateLimiter({
   max: 25,
   keyPrefix: 'balance-topup-req',
 });
+
+const cryptoOrderLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'balance-crypto-order',
+});
+
+const cryptoVerifyLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 35,
+  keyPrefix: 'balance-crypto-verify',
+});
+
+function handleCryptoError(res: express.Response, err: unknown, fallbackMessage: string): void {
+  if (err instanceof CryptoPaymentError) {
+    res.status(err.statusCode).json({
+      ok: false,
+      code: err.code,
+      error: err.message,
+      ...(err.meta || {}),
+    });
+    return;
+  }
+  res.status(500).json({ ok: false, error: fallbackMessage });
+}
 
 // ============================================================
 // CUSTOMER BALANCE & PURCHASE ROUTER (/api/balance)
@@ -228,6 +262,95 @@ balanceUserRouter.get('/transactions', (req, res) => {
     res.json({ ok: true, transactions });
   } catch (err) {
     handleDomainError(res, err, 'Failed to load transaction history.');
+  }
+});
+
+// --- Customer Cryptocurrency Top-Up & Verification (/api/balance/crypto/*) ---
+balanceUserRouter.get('/crypto/options', (_req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const availability = getCustomerCryptoAvailability();
+    res.json({ ok: true, ...availability });
+  } catch (err) {
+    handleCryptoError(res, err, 'Failed to load cryptocurrency payment options.');
+  }
+});
+
+balanceUserRouter.get('/crypto/orders', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const orders = listCustomerCryptoOrders(req.user!.id);
+    res.json({ ok: true, orders });
+  } catch (err) {
+    handleCryptoError(res, err, 'Failed to load cryptocurrency orders.');
+  }
+});
+
+balanceUserRouter.post('/crypto/orders', cryptoOrderLimiter, async (req, res) => {
+  try {
+    const packageId = Number(req.body?.packageId);
+    const paymentMethod = String(req.body?.paymentMethod || '').trim().toUpperCase() as CryptoPaymentMethod;
+    const expectedSenderAddress =
+      typeof req.body?.expectedSenderAddress === 'string'
+        ? req.body.expectedSenderAddress.trim()
+        : undefined;
+
+    if (!Number.isInteger(packageId) || packageId <= 0) {
+      res.status(400).json({ ok: false, error: 'Please select a valid package.' });
+      return;
+    }
+    if (paymentMethod !== 'USDT_TRC20' && paymentMethod !== 'GRAM_TON') {
+      res.status(400).json({ ok: false, error: 'Unsupported cryptocurrency payment method.' });
+      return;
+    }
+
+    const order = await createCryptoPaymentOrder({
+      userId: req.user!.id,
+      userCode: req.user!.user_code,
+      username: req.user!.username,
+      packageId,
+      paymentMethod,
+      expectedSenderAddress,
+    });
+
+    res.status(201).json({ ok: true, order });
+  } catch (err) {
+    handleCryptoError(res, err, 'Failed to create cryptocurrency payment order.');
+  }
+});
+
+balanceUserRouter.get('/crypto/orders/:orderUid', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const orderUid = String(req.params.orderUid || '').trim().toUpperCase();
+    if (!/^CRP-[A-F0-9]{10}$/.test(orderUid)) {
+      res.status(400).json({ ok: false, error: 'Invalid crypto order ID.' });
+      return;
+    }
+    const order = getCustomerCryptoOrder(req.user!.id, orderUid);
+    res.json({ ok: true, order });
+  } catch (err) {
+    handleCryptoError(res, err, 'Failed to load crypto payment order.');
+  }
+});
+
+balanceUserRouter.post('/crypto/orders/:orderUid/verify', cryptoVerifyLimiter, async (req, res) => {
+  try {
+    const orderUid = String(req.params.orderUid || '').trim().toUpperCase();
+    if (!/^CRP-[A-F0-9]{10}$/.test(orderUid)) {
+      res.status(400).json({ ok: false, error: 'Invalid crypto order ID.' });
+      return;
+    }
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.trim() : undefined;
+    const result = await verifyCryptoOrderPayment({
+      orderUid,
+      userId: req.user!.id,
+      txHash,
+      isAdmin: false,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleCryptoError(res, err, 'Unable to verify cryptocurrency payment.');
   }
 });
 

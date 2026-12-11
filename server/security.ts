@@ -969,6 +969,8 @@ const WAF_EXEMPT_VALUE_KEYS = new Set([
   'downloadCode',
   'botToken',
   'token',
+  'trongrid_api_key',
+  'toncenter_api_key',
   'provider_api_key',
   'postback_secret',
   'secret',

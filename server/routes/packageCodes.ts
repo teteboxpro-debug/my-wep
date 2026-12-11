@@ -39,7 +39,18 @@ import {
   timingSafeEqualStr,
   validateExternalUrlForServerFetch,
 } from '../security.ts';
-import { logAdminAudit, logSecurityEvent } from '../securityDb.ts';
+import { logAdminAudit, logSecurityEvent, verifyAdminReauthOrRespond } from '../securityDb.ts';
+import {
+  adminResolveCryptoOrder,
+  CryptoPaymentError,
+  getCryptoPaymentSettingsPublic,
+  listCryptoOrdersForAdmin,
+  testTonCenterAndVerifyGramContract,
+  testTronGridConnection,
+  updateGramCryptoSettings,
+  updateUsdtCryptoSettings,
+  verifyCryptoOrderPayment,
+} from '../cryptoPaymentsDb.ts';
 
 const VALID_SECTIONS = new Set<PackageCodeSection>([
   'STARS',
@@ -62,6 +73,10 @@ function parsePositiveId(raw: string): number | null {
 function handlePkgError(res: import('express').Response, err: unknown, fallback: string) {
   if (err instanceof PackageCodesError) {
     res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  if (err instanceof CryptoPaymentError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.meta || {}) });
     return;
   }
   if (err instanceof SsrfBlockedError) {
@@ -673,6 +688,251 @@ packageCodesAdminRouter.post('/app-connection/test', async (req, res) => {
       db
     );
     res.json({ ok: true, connected: false, appConnection: updated });
+  }
+});
+
+// ================= CRYPTOCURRENCY PAYMENT SETTINGS & HISTORY =================
+
+packageCodesAdminRouter.get('/crypto/overview', (req, res) => {
+  try {
+    const db = getDb();
+    const settings = getCryptoPaymentSettingsPublic(db);
+    const orders = listCryptoOrdersForAdmin(
+      {
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        method: typeof req.query.method === 'string' ? req.query.method : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        limit: 150,
+      },
+      db
+    );
+    res.json({ ok: true, settings, orders });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to load cryptocurrency payment settings.');
+  }
+});
+
+packageCodesAdminRouter.put('/crypto/usdt', async (req, res) => {
+  try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+    const db = getDb();
+    const updated = updateUsdtCryptoSettings(
+      {
+        usdt_enabled:
+          req.body?.usdt_enabled !== undefined ? Boolean(req.body.usdt_enabled) : undefined,
+        trongrid_api_key:
+          typeof req.body?.trongrid_api_key === 'string' ? req.body.trongrid_api_key : undefined,
+        clear_trongrid_api_key: Boolean(req.body?.clear_trongrid_api_key),
+        usdt_wallet_address:
+          req.body?.usdt_wallet_address !== undefined
+            ? String(req.body.usdt_wallet_address)
+            : undefined,
+        usdt_required_confirmations:
+          req.body?.usdt_required_confirmations !== undefined
+            ? Number(req.body.usdt_required_confirmations)
+            : undefined,
+      },
+      db
+    );
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'CRYPTO_USDT_SETTINGS_UPDATED',
+      targetType: 'crypto_payment_settings',
+      targetId: 1,
+      details: `Updated USDT TRC20 settings (enabled=${updated.usdt_enabled}, wallet=${updated.usdt_wallet_address || 'none'}).`,
+      req,
+    });
+
+    res.json({ ok: true, settings: updated });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to save USDT TRON TRC20 settings.');
+  }
+});
+
+packageCodesAdminRouter.post('/crypto/usdt/test', async (req, res) => {
+  try {
+    const db = getDb();
+    const result = await testTronGridConnection(db);
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: result.connected ? 'CRYPTO_USDT_API_TEST_OK' : 'CRYPTO_USDT_API_TEST_FAILED',
+      targetType: 'crypto_payment_settings',
+      targetId: 1,
+      details: result.message,
+      req,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to test TronGrid API connection.');
+  }
+});
+
+packageCodesAdminRouter.put('/crypto/gram', async (req, res) => {
+  try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+    const db = getDb();
+    const updated = updateGramCryptoSettings(
+      {
+        gram_enabled:
+          req.body?.gram_enabled !== undefined ? Boolean(req.body.gram_enabled) : undefined,
+        toncenter_api_key:
+          typeof req.body?.toncenter_api_key === 'string' ? req.body.toncenter_api_key : undefined,
+        clear_toncenter_api_key: Boolean(req.body?.clear_toncenter_api_key),
+        gram_wallet_address:
+          req.body?.gram_wallet_address !== undefined
+            ? String(req.body.gram_wallet_address)
+            : undefined,
+        gram_contract_address:
+          req.body?.gram_contract_address !== undefined
+            ? String(req.body.gram_contract_address)
+            : undefined,
+      },
+      db
+    );
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'CRYPTO_GRAM_SETTINGS_UPDATED',
+      targetType: 'crypto_payment_settings',
+      targetId: 1,
+      details: `Updated GRAM TON settings (enabled=${updated.gram_enabled}, contractVerified=${updated.gram_contract_verified}).`,
+      req,
+    });
+
+    res.json({ ok: true, settings: updated });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to save GRAM TON settings.');
+  }
+});
+
+packageCodesAdminRouter.post('/crypto/gram/test', async (req, res) => {
+  try {
+    const db = getDb();
+    const result = await testTonCenterAndVerifyGramContract(db);
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: result.connected ? 'CRYPTO_GRAM_API_TEST_OK' : 'CRYPTO_GRAM_API_TEST_FAILED',
+      targetType: 'crypto_payment_settings',
+      targetId: 1,
+      details: result.message,
+      req,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to verify TON Center and GRAM contract.');
+  }
+});
+
+packageCodesAdminRouter.get('/crypto/orders', (req, res) => {
+  try {
+    const db = getDb();
+    const orders = listCryptoOrdersForAdmin(
+      {
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        method: typeof req.query.method === 'string' ? req.query.method : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        limit: 200,
+      },
+      db
+    );
+    res.json({ ok: true, orders });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to load crypto payment history.');
+  }
+});
+
+packageCodesAdminRouter.post('/crypto/orders/:id/verify', async (req, res) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid crypto order ID.' });
+      return;
+    }
+    const db = getDb();
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.trim() : undefined;
+    const result = await verifyCryptoOrderPayment(
+      {
+        orderId: id,
+        txHash,
+        isAdmin: true,
+        adminUsername: req.admin?.username || 'admin',
+      },
+      db
+    );
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'CRYPTO_ORDER_ADMIN_VERIFIED',
+      targetType: 'crypto_payment_order',
+      targetId: id,
+      details: `Admin ran blockchain verification for ${result.order.order_uid} -> ${result.order.status}.`,
+      req,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to verify crypto order on blockchain.');
+  }
+});
+
+packageCodesAdminRouter.post('/crypto/orders/:id/resolve', async (req, res) => {
+  try {
+    if (!(await verifyAdminReauthOrRespond(req, res))) return;
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid crypto order ID.' });
+      return;
+    }
+    const action =
+      req.body?.action === 'MARK_FAILED_RELEASE_STOCK'
+        ? 'MARK_FAILED_RELEASE_STOCK'
+        : req.body?.action === 'DELIVER_VERIFIED_CODE'
+        ? 'DELIVER_VERIFIED_CODE'
+        : null;
+    if (!action) {
+      res.status(400).json({ error: 'Valid audited resolution action is required.' });
+      return;
+    }
+
+    const db = getDb();
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+    const updated = adminResolveCryptoOrder(
+      {
+        orderId: id,
+        action,
+        note,
+        adminId: req.admin?.id,
+        adminUsername: req.admin?.username || 'admin',
+      },
+      db
+    );
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: `CRYPTO_ORDER_RESOLVED_${action}`,
+      targetType: 'crypto_payment_order',
+      targetId: id,
+      details: `${action} on ${updated.order_uid}: ${note.trim().slice(0, 140)}`,
+      req,
+    });
+    logSecurityEvent(db, {
+      severity: 'info',
+      eventType: 'CRYPTO_ORDER_MANUAL_RESOLUTION',
+      actorType: 'admin',
+      actorIdentifier: req.admin?.username || 'admin',
+      ipAddress: getClientIp(req),
+      path: req.originalUrl,
+      details: `Admin ${req.admin?.username || 'admin'} resolved crypto order ${updated.order_uid} via ${action}.`,
+    });
+
+    res.json({ ok: true, order: updated });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to resolve crypto order.');
   }
 });
 

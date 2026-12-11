@@ -1104,6 +1104,176 @@ export function redeemCustomerRechargeCode(input: {
       | undefined;
 
     if (!codeRow) {
+      // Check delivered STARS / USDT inventory package codes (including crypto-delivered codes)
+      const hasPackageCodesTable = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='package_codes'")
+        .get();
+      if (hasPackageCodesTable) {
+        const pkgCodeRow = db
+          .prepare(
+            `SELECT id, section, package_ref_key, package_label_snapshot, batch_id, code, status,
+                    payment_method, payment_reference, assigned_customer_id, assigned_customer_code, redeemed_at
+             FROM package_codes
+             WHERE UPPER(code_norm) = UPPER(?)
+               AND section IN ('STARS', 'USDT')`
+          )
+          .get(code) as
+          | {
+              id: number;
+              section: 'STARS' | 'USDT';
+              package_ref_key: string;
+              package_label_snapshot: string;
+              batch_id: number | null;
+              code: string;
+              status: string;
+              payment_method: string;
+              payment_reference: string;
+              assigned_customer_id: number | null;
+              assigned_customer_code: string;
+              redeemed_at: string | null;
+            }
+          | undefined;
+
+        if (pkgCodeRow) {
+          if (pkgCodeRow.assigned_customer_id !== input.userId) {
+            throw new BalanceDomainError(
+              'This package code is not assigned to your account.',
+              403,
+              'CODE_WRONG_CUSTOMER'
+            );
+          }
+          if (pkgCodeRow.status === 'REDEEMED' || pkgCodeRow.redeemed_at) {
+            throw new BalanceDomainError('This package code has already been redeemed.', 409, 'CODE_ALREADY_USED');
+          }
+          if (pkgCodeRow.status !== 'DELIVERED') {
+            throw new BalanceDomainError('This package code is not currently redeemable.', 409, 'CODE_INACTIVE');
+          }
+
+          let pkgCreditAmount = 0;
+          if (pkgCodeRow.section === 'STARS') {
+            const topPkg = db
+              .prepare('SELECT credited_balance FROM topup_packages WHERE id = ?')
+              .get(Number(pkgCodeRow.package_ref_key)) as { credited_balance: number } | undefined;
+            pkgCreditAmount = roundMoney(topPkg?.credited_balance || 0);
+          } else {
+            const hasCryptoOrdersTable = db
+              .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='crypto_payment_orders'")
+              .get();
+            const cryptoOrd = hasCryptoOrdersTable
+              ? (db
+                  .prepare(
+                    `SELECT credited_stars_snapshot FROM crypto_payment_orders
+                     WHERE delivered_code_id = ? AND user_id = ? AND status = 'CODE DELIVERED'
+                     ORDER BY id DESC LIMIT 1`
+                  )
+                  .get(pkgCodeRow.id, input.userId) as { credited_stars_snapshot: number } | undefined)
+              : undefined;
+
+            if (cryptoOrd && Number.isFinite(cryptoOrd.credited_stars_snapshot) && cryptoOrd.credited_stars_snapshot > 0) {
+              pkgCreditAmount = roundMoney(cryptoOrd.credited_stars_snapshot);
+            } else {
+              const usdtPkg = db
+                .prepare('SELECT usdt_amount FROM usdt_packages WHERE id = ?')
+                .get(Number(pkgCodeRow.package_ref_key)) as { usdt_amount: number } | undefined;
+              const settings = db
+                .prepare('SELECT stars_unit_amount, usd_per_stars_unit, usdt_rounding_mode FROM package_code_settings WHERE id = 1')
+                .get() as
+                | { stars_unit_amount: number; usd_per_stars_unit: number; usdt_rounding_mode: string }
+                | undefined;
+              const usdtAmt = Number(usdtPkg?.usdt_amount || 0);
+              const unitStars = Number(settings?.stars_unit_amount || 100);
+              const unitUsd = Number(settings?.usd_per_stars_unit || 1.6);
+              if (usdtAmt > 0 && unitStars > 0 && unitUsd > 0) {
+                const rawStars = (usdtAmt / unitUsd) * unitStars;
+                if (settings?.usdt_rounding_mode === 'FLOOR') {
+                  pkgCreditAmount = Math.floor(rawStars);
+                } else if (settings?.usdt_rounding_mode === 'ROUND') {
+                  pkgCreditAmount = Math.round(rawStars);
+                } else {
+                  pkgCreditAmount = roundMoney(rawStars);
+                }
+              }
+            }
+          }
+
+          if (pkgCreditAmount <= 0) {
+            throw new BalanceDomainError('Unable to determine star balance credit for this package.', 409, 'INVALID_PACKAGE_CREDIT');
+          }
+
+          const nowIso = new Date().toISOString();
+          const pkgUpd = db
+            .prepare(
+              `UPDATE package_codes
+               SET status = 'REDEEMED',
+                   redeemed_at = ?,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status = 'DELIVERED' AND redeemed_at IS NULL`
+            )
+            .run(nowIso, pkgCodeRow.id);
+
+          if (pkgUpd.changes !== 1) {
+            throw new BalanceDomainError('This package code has already been redeemed.', 409, 'CODE_ALREADY_USED');
+          }
+
+          db.prepare(
+            `INSERT INTO user_balances (user_id, balance, updated_at)
+             VALUES (?, ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id) DO UPDATE SET
+               balance = ROUND(balance + excluded.balance, 2),
+               updated_at = CURRENT_TIMESTAMP`
+          ).run(input.userId, pkgCreditAmount);
+
+          const balRow = db
+            .prepare('SELECT balance FROM user_balances WHERE user_id = ?')
+            .get(input.userId) as { balance: number };
+          const newBalance = roundMoney(balRow.balance);
+
+          const txUid = generateUid('TXN');
+          const orderRef = pkgCodeRow.payment_reference || `PKGCODE-${pkgCodeRow.id}`;
+          db.prepare(
+            `INSERT INTO balance_transactions (
+              tx_uid, user_id, user_code_snapshot, username_snapshot,
+              tx_type, amount_added, amount_deducted, balance_after,
+              related_order_id, note, status
+            ) VALUES (?, ?, ?, ?, 'TOP-UP CREDIT', ?, 0, ?, ?, ?, 'COMPLETED')`
+          ).run(
+            txUid,
+            input.userId,
+            input.userCode,
+            input.username,
+            pkgCreditAmount,
+            newBalance,
+            orderRef,
+            `Redeemed ${pkgCodeRow.section} package code (${pkgCodeRow.package_label_snapshot})`
+          );
+
+          db.prepare(
+            `INSERT INTO package_code_delivery_history
+             (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+              payment_method, payment_reference, details)
+             VALUES (?, ?, ?, ?, 'REDEEMED', ?, ?, ?, ?, ?)`
+          ).run(
+            pkgCodeRow.id,
+            pkgCodeRow.section,
+            pkgCodeRow.package_ref_key,
+            pkgCodeRow.batch_id,
+            input.userId,
+            input.userCode,
+            pkgCodeRow.payment_method,
+            orderRef,
+            `Customer ${input.userCode} redeemed delivered code (+${pkgCreditAmount} Stars).`
+          );
+
+          return {
+            creditedAmount: pkgCreditAmount,
+            newBalance,
+            orderUid: orderRef,
+            packageName: pkgCodeRow.package_label_snapshot,
+            txUid,
+          };
+        }
+      }
+
       throw new BalanceDomainError(
         'Invalid recharge code. Please check the code and try again.',
         404,

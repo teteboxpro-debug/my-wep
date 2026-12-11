@@ -18,14 +18,22 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Wallet,
   Wand2,
   X,
 } from 'lucide-react';
-import { apiRequest } from '../api';
+import { ApiError, apiRequest } from '../api';
 import type { Language } from '../types';
 
 type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS' | 'FREE_ACCESS';
-type PanelSubTab = 'stars' | 'usdt' | 'vip_access' | 'free_access' | 'app_connection';
+type PanelSubTab =
+  | 'stars'
+  | 'usdt'
+  | 'vip_access'
+  | 'free_access'
+  | 'app_connection'
+  | 'crypto_settings'
+  | 'crypto_history';
 type UsdtRoundingMode = 'EXACT_2DP' | 'FLOOR' | 'ROUND';
 
 interface PackageCodeSettings {
@@ -160,6 +168,73 @@ interface OverviewPayload {
   appConnection: AppConnectionConfig;
 }
 
+interface CryptoPaymentSettingsData {
+  usdt_enabled: boolean;
+  has_trongrid_api_key: boolean;
+  trongrid_api_key_hint: string;
+  usdt_wallet_address: string;
+  usdt_wallet_hex: string;
+  usdt_network: string;
+  usdt_contract_address: string;
+  usdt_decimals: number;
+  usdt_required_confirmations: number;
+  usdt_verification_status: string;
+  usdt_connection_status: string;
+  usdt_last_verified_at: string | null;
+  usdt_last_error: string;
+  gram_enabled: boolean;
+  has_toncenter_api_key: boolean;
+  toncenter_api_key_hint: string;
+  gram_wallet_address: string;
+  gram_wallet_raw: string;
+  gram_contract_address: string;
+  gram_contract_raw: string;
+  gram_contract_verified: boolean;
+  gram_verified_decimals: number | null;
+  gram_verified_symbol: string;
+  gram_verified_name: string;
+  gram_network: string;
+  gram_verification_status: string;
+  gram_connection_status: string;
+  gram_last_verified_at: string | null;
+  gram_last_error: string;
+  updated_at: string;
+}
+
+interface CryptoPaymentOrderAdminRow {
+  id: number;
+  order_uid: string;
+  user_id: number;
+  user_code_snapshot: string;
+  username_snapshot: string;
+  package_name_snapshot: string;
+  usd_price_snapshot: number;
+  credited_stars_snapshot: number;
+  payment_method: 'USDT_TRC20' | 'GRAM_TON';
+  currency: 'USDT' | 'GRAM';
+  network: string;
+  token_contract_address: string;
+  receiving_wallet_address: string;
+  expected_sender_address: string;
+  payment_memo: string;
+  expected_amount_display: string;
+  expected_amount_raw: string;
+  token_decimals: number;
+  exchange_rate_usd: number;
+  exchange_rate_source: string;
+  status: string;
+  delivery_status: string;
+  delivered_code_snapshot: string;
+  verified_tx_hash: string;
+  received_amount_display: string;
+  confirmations: number;
+  verification_note: string;
+  created_at: string;
+  expires_at: string;
+  verified_at: string | null;
+  delivered_at: string | null;
+}
+
 const EMPTY_STATS: SectionStats = {
   total: 0,
   available: 0,
@@ -255,6 +330,32 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
   const [appSecretInput, setAppSecretInput] = useState('');
   const [appAutoSync, setAppAutoSync] = useState(false);
 
+  // CRYPTO PAYMENT SETTINGS & HISTORY
+  const [cryptoSettings, setCryptoSettings] = useState<CryptoPaymentSettingsData | null>(null);
+  const [cryptoOrders, setCryptoOrders] = useState<CryptoPaymentOrderAdminRow[]>([]);
+  const [cryptoUsdtEnabled, setCryptoUsdtEnabled] = useState(false);
+  const [cryptoUsdtWallet, setCryptoUsdtWallet] = useState('');
+  const [cryptoTrongridKeyInput, setCryptoTrongridKeyInput] = useState('');
+  const [cryptoUsdtConfs, setCryptoUsdtConfs] = useState('19');
+  const [cryptoGramEnabled, setCryptoGramEnabled] = useState(false);
+  const [cryptoGramWallet, setCryptoGramWallet] = useState('');
+  const [cryptoGramContract, setCryptoGramContract] = useState('');
+  const [cryptoToncenterKeyInput, setCryptoToncenterKeyInput] = useState('');
+  const [cryptoOrderSearch, setCryptoOrderSearch] = useState('');
+  const [cryptoOrderStatusFilter, setCryptoOrderStatusFilter] = useState('ALL');
+  const [cryptoOrderMethodFilter, setCryptoOrderMethodFilter] = useState('ALL');
+  const [inspectedCryptoOrder, setInspectedCryptoOrder] =
+    useState<CryptoPaymentOrderAdminRow | null>(null);
+  const [inspectVerifyTxHash, setInspectVerifyTxHash] = useState('');
+  const [resolveNoteInput, setResolveNoteInput] = useState('');
+  const [reauthPrompt, setReauthPrompt] = useState<{
+    pendingFn: (confirmPassword: string, totpCode: string) => Promise<void>;
+    totpRequired?: boolean;
+    errorText?: string;
+  } | null>(null);
+  const [reauthPasswordInput, setReauthPasswordInput] = useState('');
+  const [reauthTotpInput, setReauthTotpInput] = useState('');
+
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setBanner({ type, text });
     window.setTimeout(() => {
@@ -300,12 +401,42 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
         );
         setCodes(codeRes.codes || []);
       }
+
+      if (subTab === 'crypto_settings' || subTab === 'crypto_history') {
+        const qs = new URLSearchParams();
+        if (cryptoOrderStatusFilter !== 'ALL') qs.set('status', cryptoOrderStatusFilter);
+        if (cryptoOrderMethodFilter !== 'ALL') qs.set('method', cryptoOrderMethodFilter);
+        if (cryptoOrderSearch.trim()) qs.set('q', cryptoOrderSearch.trim());
+        const cryptoRes = await apiRequest<{
+          ok: boolean;
+          settings: CryptoPaymentSettingsData;
+          orders: CryptoPaymentOrderAdminRow[];
+        }>(`/api/admin/package-codes/crypto/overview?${qs.toString()}`);
+        setCryptoSettings(cryptoRes.settings);
+        setCryptoOrders(cryptoRes.orders || []);
+        setCryptoUsdtEnabled(cryptoRes.settings.usdt_enabled);
+        setCryptoUsdtWallet(cryptoRes.settings.usdt_wallet_address || '');
+        setCryptoUsdtConfs(String(cryptoRes.settings.usdt_required_confirmations || 19));
+        setCryptoGramEnabled(cryptoRes.settings.gram_enabled);
+        setCryptoGramWallet(cryptoRes.settings.gram_wallet_address || '');
+        setCryptoGramContract(cryptoRes.settings.gram_contract_address || '');
+      }
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to load package codes data.');
     } finally {
       setLoading(false);
     }
-  }, [notify, pkgFilter, searchQ, sectionForTab, statusFilter]);
+  }, [
+    cryptoOrderMethodFilter,
+    cryptoOrderSearch,
+    cryptoOrderStatusFilter,
+    notify,
+    pkgFilter,
+    searchQ,
+    sectionForTab,
+    statusFilter,
+    subTab,
+  ]);
 
   useEffect(() => {
     void loadOverviewAndCodes();
@@ -623,6 +754,188 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     }
   }
 
+  async function saveCryptoUsdt(confirmPassword?: string, totpCode?: string) {
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/crypto/usdt', {
+        method: 'PUT',
+        body: {
+          usdt_enabled: cryptoUsdtEnabled,
+          usdt_wallet_address: cryptoUsdtWallet.trim(),
+          usdt_required_confirmations: Number(cryptoUsdtConfs) || 19,
+          ...(cryptoTrongridKeyInput.trim()
+            ? { trongrid_api_key: cryptoTrongridKeyInput.trim() }
+            : {}),
+          ...(confirmPassword ? { confirmPassword } : {}),
+          ...(totpCode ? { totpCode } : {}),
+        },
+      });
+      setCryptoTrongridKeyInput('');
+      setReauthPrompt(null);
+      setReauthPasswordInput('');
+      setReauthTotpInput('');
+      notify('ok', tr('USDT (TRON TRC20) settings saved.', 'تم حفظ إعدادات USDT (TRON TRC20).'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.reauthRequired) {
+        setReauthPrompt({
+          pendingFn: (pwd, totp) => saveCryptoUsdt(pwd, totp),
+          totpRequired: Boolean(err.data?.totpRequired),
+          errorText: confirmPassword ? err.message : undefined,
+        });
+      } else {
+        notify('err', err instanceof Error ? err.message : 'Failed to save USDT settings.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestUsdtConnection() {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        connected: boolean;
+        message: string;
+        settings: CryptoPaymentSettingsData;
+      }>('/api/admin/package-codes/crypto/usdt/test', { method: 'POST' });
+      setCryptoSettings(res.settings);
+      notify(res.connected ? 'ok' : 'err', res.message);
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'TronGrid connection test failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCryptoGram(confirmPassword?: string, totpCode?: string) {
+    setBusy(true);
+    try {
+      await apiRequest('/api/admin/package-codes/crypto/gram', {
+        method: 'PUT',
+        body: {
+          gram_enabled: cryptoGramEnabled,
+          gram_wallet_address: cryptoGramWallet.trim(),
+          gram_contract_address: cryptoGramContract.trim(),
+          ...(cryptoToncenterKeyInput.trim()
+            ? { toncenter_api_key: cryptoToncenterKeyInput.trim() }
+            : {}),
+          ...(confirmPassword ? { confirmPassword } : {}),
+          ...(totpCode ? { totpCode } : {}),
+        },
+      });
+      setCryptoToncenterKeyInput('');
+      setReauthPrompt(null);
+      setReauthPasswordInput('');
+      setReauthTotpInput('');
+      notify('ok', tr('GRAM (TON) settings saved.', 'تم حفظ إعدادات GRAM (TON).'));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.reauthRequired) {
+        setReauthPrompt({
+          pendingFn: (pwd, totp) => saveCryptoGram(pwd, totp),
+          totpRequired: Boolean(err.data?.totpRequired),
+          errorText: confirmPassword ? err.message : undefined,
+        });
+      } else {
+        notify('err', err instanceof Error ? err.message : 'Failed to save GRAM settings.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestGramConnection() {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        connected: boolean;
+        message: string;
+        settings: CryptoPaymentSettingsData;
+      }>('/api/admin/package-codes/crypto/gram/test', { method: 'POST' });
+      setCryptoSettings(res.settings);
+      notify(res.connected ? 'ok' : 'err', res.message);
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'TON Center verification test failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAdminVerifyCryptoOrder(orderId: number, txHash?: string) {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        verified: boolean;
+        order: CryptoPaymentOrderAdminRow;
+        message: string;
+      }>(`/api/admin/package-codes/crypto/orders/${orderId}/verify`, {
+        method: 'POST',
+        body: txHash ? { txHash: txHash.trim() } : {},
+      });
+      if (inspectedCryptoOrder?.id === orderId) {
+        setInspectedCryptoOrder(res.order);
+      }
+      notify(res.verified ? 'ok' : 'err', res.message);
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Blockchain verification failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAdminResolveCryptoOrder(
+    orderId: number,
+    action: 'DELIVER_VERIFIED_CODE' | 'MARK_FAILED_RELEASE_STOCK',
+    confirmPassword?: string,
+    totpCode?: string
+  ) {
+    if (!resolveNoteInput.trim() || resolveNoteInput.trim().length < 5) {
+      notify('err', tr('Please enter an audit note (at least 5 characters).', 'يرجى إدخال ملاحظة تدقيق (5 أحرف على الأقل).'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; order: CryptoPaymentOrderAdminRow }>(
+        `/api/admin/package-codes/crypto/orders/${orderId}/resolve`,
+        {
+          method: 'POST',
+          body: {
+            action,
+            note: resolveNoteInput.trim(),
+            ...(confirmPassword ? { confirmPassword } : {}),
+            ...(totpCode ? { totpCode } : {}),
+          },
+        }
+      );
+      setInspectedCryptoOrder(res.order);
+      setResolveNoteInput('');
+      setReauthPrompt(null);
+      setReauthPasswordInput('');
+      setReauthTotpInput('');
+      notify('ok', tr(`Order ${res.order.order_uid} updated to ${res.order.status}.`, `تم تحديث الطلب ${res.order.order_uid} إلى ${res.order.status}.`));
+      await loadOverviewAndCodes();
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.reauthRequired) {
+        setReauthPrompt({
+          pendingFn: (pwd, totp) => handleAdminResolveCryptoOrder(orderId, action, pwd, totp),
+          totpRequired: Boolean(err.data?.totpRequired),
+          errorText: confirmPassword ? err.message : undefined,
+        });
+      } else {
+        notify('err', err instanceof Error ? err.message : 'Failed to resolve crypto order.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading && !overview) {
     return (
       <div className="p-8 text-center text-sm font-semibold text-[#8C6D1F]">
@@ -901,6 +1214,8 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             { id: 'vip_access', label: tr('VIP ACCESS', 'وصول VIP'), icon: Crown },
             { id: 'free_access', label: tr('FREE STORE ACCESS', 'دخول المتجر المجاني'), icon: Sparkles },
             { id: 'app_connection', label: tr('APP CONNECTION', 'ربط التطبيق'), icon: Link2 },
+            { id: 'crypto_settings', label: tr('CRYPTO PAYMENT SETTINGS', 'إعدادات الدفع بالعملات الرقمية'), icon: Wallet },
+            { id: 'crypto_history', label: tr('CRYPTO PAYMENT HISTORY', 'سجل المدفوعات الرقمية'), icon: History },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1864,6 +2179,678 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* ================= 6. CRYPTO PAYMENT SETTINGS ================= */}
+      {subTab === 'crypto_settings' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* A. USDT – TRON TRC20 SETTINGS */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveCryptoUsdt();
+            }}
+            className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE7D4] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#7A5B11]">
+                  USDT – TRON TRC20 SETTINGS
+                </h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  Network: <span className="font-mono-tabular font-bold">TRON TRC20</span> &middot; Contract:{' '}
+                  <span className="font-mono-tabular">TR7NHq...jLj6t</span> (6 decimals)
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  cryptoSettings?.usdt_connection_status === 'CONNECTED'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : cryptoSettings?.usdt_connection_status === 'ERROR'
+                    ? 'bg-red-100 text-red-800 border-red-300'
+                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                }`}
+              >
+                {cryptoSettings?.usdt_connection_status || 'NOT_CONNECTED'}
+              </span>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#FCFBF7] border border-[#EFE7D4] cursor-pointer">
+              <span className="text-xs font-bold text-[#7A5B11]">
+                {tr('Enable USDT (TRON TRC20) Payments', 'تفعيل الدفع عبر USDT (TRON TRC20)')}
+              </span>
+              <input
+                type="checkbox"
+                checked={cryptoUsdtEnabled}
+                onChange={(e) => setCryptoUsdtEnabled(e.target.checked)}
+                className="w-4 h-4 rounded border-[#DFD2B2]"
+              />
+            </label>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-bold text-[#7A5B11]">TronGrid API Key</label>
+                <span className="text-[11px] font-mono-tabular text-[#9A7B2C]">
+                  {cryptoSettings?.has_trongrid_api_key
+                    ? `Encrypted (${cryptoSettings.trongrid_api_key_hint})`
+                    : 'Not Configured'}
+                </span>
+              </div>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={cryptoTrongridKeyInput}
+                onChange={(e) => setCryptoTrongridKeyInput(e.target.value)}
+                placeholder={
+                  cryptoSettings?.has_trongrid_api_key
+                    ? 'Leave blank to keep stored encrypted TronGrid API Key'
+                    : 'Paste TronGrid API Key (TRON-PRO-API-KEY)'
+                }
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                USDT Receiving Wallet Address (TRON)
+              </label>
+              <input
+                type="text"
+                value={cryptoUsdtWallet}
+                onChange={(e) => setCryptoUsdtWallet(e.target.value)}
+                placeholder="T... (34-character TRON mainnet wallet)"
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#7A5B11] mb-1">Network</label>
+                <input
+                  type="text"
+                  readOnly
+                  value="TRON TRC20"
+                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#EFE7D4] rounded-lg text-[#7A5B11]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                  Required Confirmations
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={cryptoUsdtConfs}
+                  onChange={(e) => setCryptoUsdtConfs(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FCFBF7] border border-[#EFE7D4] space-y-1.5 text-xs">
+              <div>
+                <span className="font-bold text-[#7A5B11]">Payment Verification Status: </span>
+                <span className="font-mono-tabular text-[#5F4509]">
+                  {cryptoSettings?.usdt_verification_status || 'NOT CONFIGURED'}
+                </span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Last Successful Verification: </span>
+                <span className="font-mono-tabular text-[#8C6D1F]">
+                  {cryptoSettings?.usdt_last_verified_at
+                    ? new Date(cryptoSettings.usdt_last_verified_at).toLocaleString()
+                    : 'Never verified'}
+                </span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Last Connection Error: </span>
+                <span className="text-red-700">{cryptoSettings?.usdt_last_error || 'None'}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE USDT SETTINGS', 'حفظ إعدادات USDT')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTestUsdtConnection()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#FAF3DC] text-[#7A5B11] text-xs font-bold uppercase cursor-pointer"
+              >
+                <Link2 className="w-4 h-4" />
+                <span>TEST API CONNECTION</span>
+              </button>
+            </div>
+          </form>
+
+          {/* B. GRAM – TON SETTINGS */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveCryptoGram();
+            }}
+            className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE7D4] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#7A5B11]">GRAM – TON SETTINGS</h2>
+                <p className="text-xs text-[#9A7B2C] mt-0.5">
+                  Network: <span className="font-mono-tabular font-bold">TON</span> &middot; Verification via TON Center Jetton API
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  cryptoSettings?.gram_contract_verified &&
+                  cryptoSettings?.gram_connection_status === 'CONNECTED'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                }`}
+              >
+                {cryptoSettings?.gram_verification_status ||
+                  'NOT CONFIGURED – VERIFICATION REQUIRED'}
+              </span>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#FCFBF7] border border-[#EFE7D4] cursor-pointer">
+              <span className="text-xs font-bold text-[#7A5B11]">
+                {tr('Enable GRAM (TON) Payments', 'تفعيل الدفع عبر GRAM (TON)')}
+              </span>
+              <input
+                type="checkbox"
+                checked={cryptoGramEnabled}
+                onChange={(e) => setCryptoGramEnabled(e.target.checked)}
+                className="w-4 h-4 rounded border-[#DFD2B2]"
+              />
+            </label>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-bold text-[#7A5B11]">
+                  TON Center API Key
+                </label>
+                <span className="text-[11px] font-mono-tabular text-[#9A7B2C]">
+                  {cryptoSettings?.has_toncenter_api_key
+                    ? `Encrypted (${cryptoSettings.toncenter_api_key_hint})`
+                    : 'Not Configured'}
+                </span>
+              </div>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={cryptoToncenterKeyInput}
+                onChange={(e) => setCryptoToncenterKeyInput(e.target.value)}
+                placeholder={
+                  cryptoSettings?.has_toncenter_api_key
+                    ? 'Leave blank to keep stored encrypted TON Center API Key'
+                    : 'Paste TON Center API Key (X-API-Key)'
+                }
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                GRAM Receiving Wallet Address (TON)
+              </label>
+              <input
+                type="text"
+                value={cryptoGramWallet}
+                onChange={(e) => setCryptoGramWallet(e.target.value)}
+                placeholder="EQ... / UQ... / 0:... TON mainnet address"
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#7A5B11] mb-1">
+                GRAM Token Contract Address (Jetton Master)
+              </label>
+              <input
+                type="text"
+                value={cryptoGramContract}
+                onChange={(e) => setCryptoGramContract(e.target.value)}
+                placeholder="Verified Jetton Master address (must verify via TON Center)"
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+              />
+              {cryptoSettings?.gram_contract_verified ? (
+                <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                  Verified Jetton: {cryptoSettings.gram_verified_name || 'GRAM'} (
+                  {cryptoSettings.gram_verified_symbol || 'GRAM'}) &middot; Decimals:{' '}
+                  {cryptoSettings.gram_verified_decimals}
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                  NOT CONFIGURED – VERIFICATION REQUIRED: Save contract &amp; click TEST API CONNECTION before enabling GRAM.
+                </p>
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FCFBF7] border border-[#EFE7D4] space-y-1.5 text-xs">
+              <div>
+                <span className="font-bold text-[#7A5B11]">API Connection Status: </span>
+                <span className="font-mono-tabular text-[#5F4509]">
+                  {cryptoSettings?.gram_connection_status || 'NOT_CONNECTED'}
+                </span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Last Successful Verification: </span>
+                <span className="font-mono-tabular text-[#8C6D1F]">
+                  {cryptoSettings?.gram_last_verified_at
+                    ? new Date(cryptoSettings.gram_last_verified_at).toLocaleString()
+                    : 'Never verified'}
+                </span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Last Connection Error: </span>
+                <span className="text-red-700">{cryptoSettings?.gram_last_error || 'None'}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{tr('SAVE GRAM SETTINGS', 'حفظ إعدادات GRAM')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTestGramConnection()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#FAF3DC] text-[#7A5B11] text-xs font-bold uppercase cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>TEST API CONNECTION</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================= 7. CRYPTO PAYMENT HISTORY ================= */}
+      {subTab === 'crypto_history' && (
+        <div className="space-y-4">
+          <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#7A5B11]">CRYPTO PAYMENT HISTORY</h2>
+                <p className="text-xs text-[#9A7B2C]">
+                  Inspect blockchain payment orders, verified transaction hashes, delivered codes, and audit manual resolutions.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={cryptoOrderSearch}
+                  onChange={(e) => setCryptoOrderSearch(e.target.value)}
+                  placeholder="Search Order ID, User, TX, Memo..."
+                  className="px-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+                <select
+                  value={cryptoOrderMethodFilter}
+                  onChange={(e) => setCryptoOrderMethodFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                >
+                  <option value="ALL">All Methods</option>
+                  <option value="USDT_TRC20">USDT – TRON TRC20</option>
+                  <option value="GRAM_TON">GRAM – TON</option>
+                </select>
+                <select
+                  value={cryptoOrderStatusFilter}
+                  onChange={(e) => setCryptoOrderStatusFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="PENDING PAYMENT">PENDING PAYMENT</option>
+                  <option value="VERIFYING PAYMENT">VERIFYING PAYMENT</option>
+                  <option value="PAYMENT CONFIRMED">PAYMENT CONFIRMED</option>
+                  <option value="CODE DELIVERED">CODE DELIVERED</option>
+                  <option value="EXPIRED">EXPIRED</option>
+                  <option value="UNDERPAID">UNDERPAID</option>
+                  <option value="OVERPAID">OVERPAID</option>
+                  <option value="MANUAL REVIEW REQUIRED">MANUAL REVIEW REQUIRED</option>
+                  <option value="PAYMENT FAILED">PAYMENT FAILED</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+              <table className="w-full text-start border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                    <th className="py-2.5 px-3 text-start font-bold">Order ID / Memo</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Customer ID</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Package</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Currency / Network</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Expected / Received</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Transaction Hash</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Status</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Assigned Code</th>
+                    <th className="py-2.5 px-3 text-start font-bold">Created / Verified</th>
+                    <th className="py-2.5 px-3 text-end font-bold">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE7D4]">
+                  {cryptoOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-8 px-4 text-center text-[#9A7B2C]">
+                        No cryptocurrency payment orders recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    cryptoOrders.map((ord) => (
+                      <tr key={ord.id} className="hover:bg-[#FCFBF7]/70">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-mono-tabular font-bold text-[#5F4509]">{ord.order_uid}</div>
+                          <div className="text-[11px] font-mono-tabular text-[#9A7B2C]">
+                            Memo: {ord.payment_memo}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-mono-tabular font-bold text-[#5F4509]">
+                            {ord.user_code_snapshot}
+                          </div>
+                          <div className="text-[11px] text-[#9A7B2C]">{ord.username_snapshot}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-[#7A5B11]">{ord.package_name_snapshot}</div>
+                          <div className="text-[11px] text-[#9A7B2C]">
+                            ${ord.usd_price_snapshot.toFixed(2)} &rarr; +{ord.credited_stars_snapshot} Stars
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-bold text-[#5F4509]">{ord.currency}</div>
+                          <div className="text-[11px] text-[#9A7B2C]">{ord.network}</div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                          <div className="font-bold text-[#5F4509]">
+                            {ord.expected_amount_display} {ord.currency}
+                          </div>
+                          <div className="text-[11px] text-[#8C6D1F]">
+                            Recv: {ord.received_amount_display ? `${ord.received_amount_display} ${ord.currency}` : '—'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#7A5B11] max-w-[140px] truncate">
+                          {ord.verified_tx_hash || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded text-[11px] font-bold border ${
+                              ord.status === 'CODE DELIVERED'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : ord.status === 'PAYMENT CONFIRMED'
+                                ? 'bg-blue-100 text-blue-800 border-blue-300'
+                                : ord.status === 'MANUAL REVIEW REQUIRED' ||
+                                  ord.status === 'UNDERPAID' ||
+                                  ord.status === 'OVERPAID'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : ord.status === 'EXPIRED' || ord.status === 'PAYMENT FAILED'
+                                ? 'bg-red-100 text-red-700 border-red-200'
+                                : 'bg-sky-100 text-sky-800 border-sky-200'
+                            }`}
+                          >
+                            {ord.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
+                          {ord.delivered_code_snapshot || (
+                            <span className="text-[11px] text-[#9A7B2C]">{ord.delivery_status}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[11px] text-[#9A7B2C] whitespace-nowrap">
+                          <div>Cr: {new Date(ord.created_at).toLocaleString()}</div>
+                          {ord.verified_at && (
+                            <div>Ver: {new Date(ord.verified_at).toLocaleString()}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectedCryptoOrder(ord);
+                              setInspectVerifyTxHash(ord.verified_tx_hash || '');
+                              setResolveNoteInput('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-xs font-bold text-[#7A5B11] cursor-pointer"
+                          >
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Crypto Order Inspection & Audited Resolution Modal */}
+      {inspectedCryptoOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#EFE7D4] pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#7A5B11]">
+                  Crypto Order {inspectedCryptoOrder.order_uid}
+                </h3>
+                <p className="text-xs text-[#9A7B2C]">
+                  {inspectedCryptoOrder.package_name_snapshot} &middot; {inspectedCryptoOrder.currency} (
+                  {inspectedCryptoOrder.network})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedCryptoOrder(null)}
+                className="p-1 text-[#7A5B11] hover:bg-[#FCFBF7] rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-3.5">
+              <div>
+                <span className="font-bold text-[#7A5B11]">Status:</span>{' '}
+                <span className="font-mono-tabular">{inspectedCryptoOrder.status}</span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Delivery:</span>{' '}
+                <span className="font-mono-tabular">{inspectedCryptoOrder.delivery_status}</span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Expected:</span>{' '}
+                <span className="font-mono-tabular">
+                  {inspectedCryptoOrder.expected_amount_display} {inspectedCryptoOrder.currency}
+                </span>
+              </div>
+              <div>
+                <span className="font-bold text-[#7A5B11]">Received:</span>{' '}
+                <span className="font-mono-tabular">
+                  {inspectedCryptoOrder.received_amount_display || '—'}
+                </span>
+              </div>
+              <div className="col-span-2">
+                <span className="font-bold text-[#7A5B11]">Memo:</span>{' '}
+                <span className="font-mono-tabular">{inspectedCryptoOrder.payment_memo}</span>
+              </div>
+              <div className="col-span-2 break-all">
+                <span className="font-bold text-[#7A5B11]">TX Hash:</span>{' '}
+                <span className="font-mono-tabular">
+                  {inspectedCryptoOrder.verified_tx_hash || 'None'}
+                </span>
+              </div>
+              {inspectedCryptoOrder.verification_note && (
+                <div className="col-span-2 text-[#5F4509]">
+                  <span className="font-bold text-[#7A5B11]">Verification Note:</span>{' '}
+                  {inspectedCryptoOrder.verification_note}
+                </div>
+              )}
+            </div>
+
+            {inspectedCryptoOrder.status !== 'CODE DELIVERED' && (
+              <div className="space-y-3 border-t border-[#EFE7D4] pt-3">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#7A5B11]">
+                    Re-Verify Against Blockchain API (Optional TX Hash)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={inspectVerifyTxHash}
+                      onChange={(e) => setInspectVerifyTxHash(e.target.value)}
+                      placeholder="Optional TX Hash to inspect on TronGrid / TON Center"
+                      className="flex-1 px-3 py-2 text-xs font-mono-tabular border border-[#DFD2B2] rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void handleAdminVerifyCryptoOrder(
+                          inspectedCryptoOrder.id,
+                          inspectVerifyTxHash
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Verify On-Chain
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-[#EFE7D4] pt-3">
+                  <label className="block text-xs font-bold text-[#7A5B11]">
+                    Audited Manual Resolution Note (Required)
+                  </label>
+                  <input
+                    type="text"
+                    value={resolveNoteInput}
+                    onChange={(e) => setResolveNoteInput(e.target.value)}
+                    placeholder="Reason for manual approval/rejection (recorded in security audit)"
+                    className="w-full px-3 py-2 text-xs border border-[#DFD2B2] rounded-lg"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {(inspectedCryptoOrder.status === 'PAYMENT CONFIRMED' ||
+                      inspectedCryptoOrder.status === 'OVERPAID' ||
+                      inspectedCryptoOrder.status === 'MANUAL REVIEW REQUIRED') &&
+                      Boolean(inspectedCryptoOrder.verified_tx_hash) && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleAdminResolveCryptoOrder(
+                              inspectedCryptoOrder.id,
+                              'DELIVER_VERIFIED_CODE'
+                            )
+                          }
+                          className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Deliver Package Code (TX Verified)
+                        </button>
+                      )}
+                    {inspectedCryptoOrder.status !== 'PAYMENT CONFIRMED' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleAdminResolveCryptoOrder(
+                            inspectedCryptoOrder.id,
+                            'MARK_FAILED_RELEASE_STOCK'
+                          )
+                        }
+                        className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Mark Failed &amp; Release Code
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Re-Authentication Confirmation Modal for High-Risk Crypto Actions */}
+      {reauthPrompt && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void reauthPrompt.pendingFn(reauthPasswordInput, reauthTotpInput);
+            }}
+            className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center gap-2 text-[#7A5B11]">
+              <ShieldAlert className="w-5 h-5 text-[#C69316]" />
+              <h3 className="text-base font-bold">Administrator Re-Authentication Required</h3>
+            </div>
+            <p className="text-xs text-[#8C6D1F]">
+              Please enter your administrator password to confirm modifying wallet settings or resolving a cryptocurrency order.
+            </p>
+            {reauthPrompt.errorText && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
+                {reauthPrompt.errorText}
+              </div>
+            )}
+            <input
+              type="password"
+              required
+              autoFocus
+              value={reauthPasswordInput}
+              onChange={(e) => setReauthPasswordInput(e.target.value)}
+              placeholder="Administrator Password"
+              className="w-full px-3.5 py-2.5 text-sm border border-[#DFD2B2] rounded-lg"
+            />
+            {reauthPrompt.totpRequired && (
+              <input
+                type="text"
+                required
+                value={reauthTotpInput}
+                onChange={(e) => setReauthTotpInput(e.target.value)}
+                placeholder="6-digit 2FA Authenticator Code"
+                className="w-full px-3.5 py-2.5 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg"
+              />
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setReauthPrompt(null);
+                  setReauthPasswordInput('');
+                  setReauthTotpInput('');
+                }}
+                className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-xs font-semibold text-[#7A5B11] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold cursor-pointer"
+              >
+                Confirm &amp; Continue
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
