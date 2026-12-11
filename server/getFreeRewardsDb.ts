@@ -102,6 +102,7 @@ export interface GetFreePointsProductRow {
   description: string;
   points_price: number;
   download_url: string;
+  download_code: string;
   is_available: number;
   is_enabled: number;
   sample_image_1: string | null;
@@ -380,6 +381,7 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
       description TEXT NOT NULL DEFAULT '',
       points_price INTEGER NOT NULL CHECK(points_price > 0),
       download_url TEXT NOT NULL,
+      download_code TEXT NOT NULL DEFAULT '',
       is_available INTEGER NOT NULL DEFAULT 1,
       is_enabled INTEGER NOT NULL DEFAULT 1,
       sample_image_1 TEXT,
@@ -486,6 +488,13 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
       ON free_store_points_transactions(idempotency_key)
       WHERE idempotency_key IS NOT NULL;
   `);
+
+  const prodCols = db
+    .prepare(`PRAGMA table_info(get_free_points_products)`)
+    .all() as { name: string }[];
+  if (!prodCols.some((c) => c.name === 'download_code')) {
+    db.exec("ALTER TABLE get_free_points_products ADD COLUMN download_code TEXT NOT NULL DEFAULT ''");
+  }
 
   db.prepare(
     `INSERT OR IGNORE INTO get_free_ad_settings (id, provider_name, ads_enabled, video_only_confirmed)
@@ -2403,21 +2412,41 @@ export function getUserRewardsOverview(freeUserId: number) {
 
   const purchases = db
     .prepare(
-      `SELECT id, order_uid, product_id, product_name_snapshot, points_spent, download_url_snapshot, status, created_at
-       FROM free_store_points_purchases
-       WHERE free_user_id = ?
-       ORDER BY id DESC
+      `SELECT p.id, p.order_uid, p.free_user_id, p.user_code, p.product_id,
+              p.product_name_snapshot, p.points_spent, p.status, p.created_at,
+              pr.download_code as product_download_code
+       FROM free_store_points_purchases p
+       LEFT JOIN get_free_points_products pr ON pr.id = p.product_id
+       WHERE p.free_user_id = ?
+       ORDER BY p.id DESC
        LIMIT 100`
     )
-    .all(freeUserId) as FreeStorePointsPurchaseRow[];
+    .all(freeUserId) as Array<{
+    id: number;
+    order_uid: string;
+    free_user_id: number;
+    user_code: string;
+    product_id: number;
+    product_name_snapshot: string;
+    points_spent: number;
+    status: 'COMPLETED' | 'REFUNDED';
+    created_at: string;
+    product_download_code: string | null;
+  }>;
 
-  const safePurchases = purchases.map((p) => {
-    const resolved = resolveProductDownloadUrl(p.download_url_snapshot);
-    return {
-      ...p,
-      resolved_download_url: resolved.resolvedUrl,
-    };
-  });
+  // Never expose download URLs before per-product Download Code verification
+  const safePurchases = purchases.map((p) => ({
+    id: p.id,
+    order_uid: p.order_uid,
+    free_user_id: p.free_user_id,
+    user_code: p.user_code,
+    product_id: p.product_id,
+    product_name_snapshot: p.product_name_snapshot,
+    points_spent: p.points_spent,
+    status: p.status,
+    created_at: p.created_at,
+    product_download_code: p.status === 'COMPLETED' ? p.product_download_code || '' : '',
+  }));
 
   return {
     profile: {
@@ -2466,7 +2495,9 @@ export function listPointsProducts(includeDisabled = false) {
       sample_slots: slots,
       created_at: r.created_at,
       updated_at: r.updated_at,
-      ...(includeDisabled ? { download_url: r.download_url } : {}),
+      ...(includeDisabled
+        ? { download_url: r.download_url, download_code: r.download_code || '' }
+        : {}),
     };
   });
 }
@@ -2483,6 +2514,7 @@ export function createPointsProduct(input: {
   description: string;
   points_price: number;
   download_url: string;
+  download_code?: string;
   is_available: number;
   is_enabled: number;
 }) {
@@ -2495,17 +2527,28 @@ export function createPointsProduct(input: {
       'INVALID_DOWNLOAD_URL'
     );
   }
+  const cleanDownloadCode = String(input.download_code ?? '')
+    .replace(/[\r\n\t\x00-\x1f]/g, '')
+    .trim();
+  if (cleanDownloadCode.length > 128) {
+    throw new GetFreeRewardsError(
+      'Download code must be 128 characters or fewer.',
+      400,
+      'INVALID_DOWNLOAD_CODE'
+    );
+  }
   const info = db
     .prepare(
       `INSERT INTO get_free_points_products
-       (name, description, points_price, download_url, is_available, is_enabled)
-       VALUES (?, ?, ?, ?, ?, ?)`
+       (name, description, points_price, download_url, download_code, is_available, is_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.name.trim(),
       input.description.trim(),
       input.points_price,
       safeDownload,
+      cleanDownloadCode,
       input.is_available ? 1 : 0,
       input.is_enabled ? 1 : 0
     );
@@ -2520,6 +2563,7 @@ export function updatePointsProduct(
     description: string;
     points_price: number;
     download_url: string;
+    download_code?: string;
     is_available: number;
     is_enabled: number;
   }
@@ -2537,12 +2581,26 @@ export function updatePointsProduct(
       'INVALID_DOWNLOAD_URL'
     );
   }
+  const cleanDownloadCode =
+    input.download_code !== undefined
+      ? String(input.download_code)
+          .replace(/[\r\n\t\x00-\x1f]/g, '')
+          .trim()
+      : existing.download_code || '';
+  if (cleanDownloadCode.length > 128) {
+    throw new GetFreeRewardsError(
+      'Download code must be 128 characters or fewer.',
+      400,
+      'INVALID_DOWNLOAD_CODE'
+    );
+  }
   db.prepare(
     `UPDATE get_free_points_products
      SET name = ?,
          description = ?,
          points_price = ?,
          download_url = ?,
+         download_code = ?,
          is_available = ?,
          is_enabled = ?,
          updated_at = CURRENT_TIMESTAMP
@@ -2552,6 +2610,7 @@ export function updatePointsProduct(
     input.description.trim(),
     input.points_price,
     safeDownload,
+    cleanDownloadCode,
     input.is_available ? 1 : 0,
     input.is_enabled ? 1 : 0,
     id
@@ -2623,12 +2682,23 @@ export function purchasePointsProduct(params: {
         .get(params.freeUserId, reqId) as FreeStorePointsPurchaseRow | undefined;
 
       if (existingPurchase) {
-        const resolved = resolveProductDownloadUrl(existingPurchase.download_url_snapshot);
+        const prod = db
+          .prepare('SELECT download_code FROM get_free_points_products WHERE id = ?')
+          .get(existingPurchase.product_id) as { download_code?: string } | undefined;
         return {
           alreadyProcessed: true,
           purchase: {
-            ...existingPurchase,
-            resolved_download_url: resolved.resolvedUrl,
+            id: existingPurchase.id,
+            order_uid: existingPurchase.order_uid,
+            free_user_id: existingPurchase.free_user_id,
+            user_code: existingPurchase.user_code,
+            product_id: existingPurchase.product_id,
+            product_name_snapshot: existingPurchase.product_name_snapshot,
+            points_spent: existingPurchase.points_spent,
+            status: existingPurchase.status,
+            created_at: existingPurchase.created_at,
+            product_download_code:
+              existingPurchase.status === 'COMPLETED' ? prod?.download_code || '' : '',
           },
           pointsBalance: freeUser.points_balance,
         };
@@ -2716,18 +2786,129 @@ export function purchasePointsProduct(params: {
       .prepare('SELECT * FROM free_store_points_purchases WHERE id = ?')
       .get(Number(info.lastInsertRowid)) as FreeStorePointsPurchaseRow;
 
-    const resolved = resolveProductDownloadUrl(purchase.download_url_snapshot);
     return {
       alreadyProcessed: false,
       purchase: {
-        ...purchase,
-        resolved_download_url: resolved.resolvedUrl,
+        id: purchase.id,
+        order_uid: purchase.order_uid,
+        free_user_id: purchase.free_user_id,
+        user_code: purchase.user_code,
+        product_id: purchase.product_id,
+        product_name_snapshot: purchase.product_name_snapshot,
+        points_spent: purchase.points_spent,
+        status: purchase.status,
+        created_at: purchase.created_at,
+        product_download_code: product.download_code || '',
       },
       pointsBalance: updatedUser.points_balance,
     };
   });
 
   return tx();
+}
+
+/**
+ * Verifies the user-entered per-product Download Code for a purchased Points Store item
+ * before revealing or opening its resolved download URL.
+ */
+export function verifyPointsPurchaseDownloadCode(params: {
+  freeUserId: number;
+  orderUid: string;
+  downloadCode: string;
+}): {
+  ok: true;
+  order_uid: string;
+  product_id: number;
+  product_name: string;
+  resolved_download_url: string;
+} {
+  const db = getRewardsDb();
+  const cleanOrderUid = (params.orderUid || '').trim();
+  const providedCode = String(params.downloadCode || '')
+    .replace(/[\r\n\t\x00-\x1f]/g, '')
+    .trim();
+
+  if (!cleanOrderUid) {
+    throw new GetFreeRewardsError('Order ID is required.', 400, 'ORDER_ID_REQUIRED');
+  }
+  if (!providedCode) {
+    throw new GetFreeRewardsError(
+      'Please enter the Download Code.',
+      400,
+      'DOWNLOAD_CODE_REQUIRED'
+    );
+  }
+
+  const purchase = db
+    .prepare(
+      `SELECT id, order_uid, free_user_id, product_id, product_name_snapshot, download_url_snapshot, status
+       FROM free_store_points_purchases
+       WHERE order_uid = ? AND free_user_id = ?`
+    )
+    .get(cleanOrderUid, params.freeUserId) as
+    | {
+        id: number;
+        order_uid: string;
+        free_user_id: number;
+        product_id: number;
+        product_name_snapshot: string;
+        download_url_snapshot: string;
+        status: string;
+      }
+    | undefined;
+
+  if (!purchase) {
+    throw new GetFreeRewardsError('Purchase record not found.', 404, 'PURCHASE_NOT_FOUND');
+  }
+  if (purchase.status !== 'COMPLETED') {
+    throw new GetFreeRewardsError(
+      'This purchase is no longer active for download.',
+      403,
+      'PURCHASE_NOT_COMPLETED'
+    );
+  }
+
+  const product = db
+    .prepare('SELECT id, name, download_url, download_code FROM get_free_points_products WHERE id = ?')
+    .get(purchase.product_id) as
+    | { id: number; name: string; download_url: string; download_code: string }
+    | undefined;
+
+  const expectedCode = (product?.download_code || '').trim();
+  if (!expectedCode) {
+    throw new GetFreeRewardsError(
+      'Download code is not configured for this product. Please contact administrator.',
+      403,
+      'DOWNLOAD_CODE_NOT_CONFIGURED'
+    );
+  }
+
+  if (!timingSafeEqualStr(providedCode, expectedCode)) {
+    throw new GetFreeRewardsError(
+      'Incorrect Download Code for this product.',
+      403,
+      'INVALID_DOWNLOAD_CODE'
+    );
+  }
+
+  const rawLink = purchase.download_url_snapshot || product?.download_url || '';
+  const resolved = resolveProductDownloadUrl(rawLink);
+  const safeUrl = validateSafeUrl(resolved.resolvedUrl || '', false);
+  if (!safeUrl) {
+    throw new GetFreeRewardsError(
+      'Download destination URL is currently unavailable.',
+      400,
+      'INVALID_DOWNLOAD_DESTINATION'
+    );
+  }
+
+  return {
+    ok: true,
+    order_uid: purchase.order_uid,
+    product_id: purchase.product_id,
+    product_name: purchase.product_name_snapshot,
+    resolved_download_url: safeUrl,
+  };
 }
 
 // ============================================================

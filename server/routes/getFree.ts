@@ -2,9 +2,11 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import express from 'express';
 import {
+  POINTS_STORE_SAMPLE_SESSION_TTL_MS,
   SAMPLE_SESSION_TTL_MS,
   createFreeSampleSession,
   createGetFreeVideoCode,
+  createPointsStoreSampleSession,
   deleteGetFreeVideoCode,
   findGetFreeVideoCodeByCode,
   findGetFreeVideoCodeById,
@@ -170,6 +172,42 @@ function buildSessionBoundSampleUrls(params: {
       const mt = signServerPayload(
         {
           purpose: 'get_free_sample_media',
+          productId: product.id,
+          slot,
+          sampleSessionId: params.sampleSessionId,
+          entryDigest,
+          sampleDigest,
+        },
+        ttlMs
+      );
+      signedUrls[`${product.id}:${slot}`] =
+        `/api/get-free/points-store/products/${product.id}/sample-image/${slot}?mt=${encodeURIComponent(mt)}`;
+    }
+  }
+  return signedUrls;
+}
+
+function buildPointsStoreSampleUrls(params: {
+  settings: GetFreeSettingsRow;
+  sampleSessionId: number;
+  remainingMs: number;
+  sampleAccessRequired: boolean;
+}): Record<string, string> {
+  const ttlMs = Math.max(
+    1000,
+    Math.min(POINTS_STORE_SAMPLE_SESSION_TTL_MS, params.remainingMs)
+  );
+  const entryDigest = sha256Hex((params.settings.access_code || '').trim());
+  const sampleDigest = params.sampleAccessRequired
+    ? sha256Hex(params.settings.sample_access_password_hash || '')
+    : '';
+  const products = listPointsProducts(false);
+  const signedUrls: Record<string, string> = {};
+  for (const product of products) {
+    for (const slot of product.sample_slots) {
+      const mt = signServerPayload(
+        {
+          purpose: 'get_free_points_sample_media',
           productId: product.id,
           slot,
           sampleSessionId: params.sampleSessionId,
@@ -365,6 +403,86 @@ getFreePublicRouter.post('/verify-sample-access', verifyAccessLimiter, async (re
     remainingMs: sampleSession.remainingMs,
     ttlMs: SAMPLE_SESSION_TTL_MS,
     serverNowMs: Date.now(),
+    signedUrls,
+  });
+});
+
+/**
+ * Global Samples Access Code verification inside FREE STORE -> POINTS STORE.
+ * Unlocks sample image thumbnails for all products inside the current Points Store session.
+ */
+getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimiter, async (req, res) => {
+  const settings = getGetFreeSettings();
+  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
+  const tokenFromHeader =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  const entryToken = tokenFromBody || tokenFromHeader;
+
+  if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const { sampleAccessRequired } = getSampleProtectionFlags(settings);
+  if (sampleAccessRequired) {
+    const providedCode = validateCodeText(req.body?.samplePassword ?? req.body?.code);
+    if (!providedCode) {
+      res.status(400).json({
+        ok: false,
+        error: 'Please enter the Samples Access Code.',
+      });
+      return;
+    }
+
+    const matched = await bcrypt.compare(providedCode, settings.sample_access_password_hash);
+    if (!matched) {
+      const clientIp = getClientIp(req);
+      const spike = trackFailedAttemptSignal(`gf_points_sample_fail:${clientIp}`, 10 * 60_000, 6);
+      if (spike.thresholdReached) {
+        logSecurityEvent(getDb(), {
+          severity: 'warning',
+          eventType: 'REPEATED_SAMPLE_ACCESS_FAILURE',
+          actorType: 'anonymous',
+          ipAddress: clientIp,
+          path: req.originalUrl,
+          details: `Repeated invalid Points Store Samples Access Code guesses (${spike.count} in 10m).`,
+        });
+      }
+      res.status(401).json({
+        ok: false,
+        error: 'Incorrect Samples Access Code. Please check and try again.',
+      });
+      return;
+    }
+  }
+
+  const freeUser = resolveAuthenticatedFreeUserFromCookie(req);
+  const storeSampleSession = createPointsStoreSampleSession({
+    freeUserId: freeUser.freeUserId,
+    fsUserCode: freeUser.fsUserCode,
+    sampleRequired: sampleAccessRequired,
+    ipHash: hashSignal(getClientIp(req)),
+    ttlMs: POINTS_STORE_SAMPLE_SESSION_TTL_MS,
+  });
+
+  const signedUrls = buildPointsStoreSampleUrls({
+    settings,
+    sampleSessionId: storeSampleSession.sessionId,
+    remainingMs: storeSampleSession.remainingMs,
+    sampleAccessRequired,
+  });
+
+  res.json({
+    ok: true,
+    sampleRequired: sampleAccessRequired,
+    samplesToken: storeSampleSession.samplesToken,
+    expiresAtMs: storeSampleSession.expiresAtMs,
+    remainingMs: storeSampleSession.remainingMs,
     signedUrls,
   });
 });

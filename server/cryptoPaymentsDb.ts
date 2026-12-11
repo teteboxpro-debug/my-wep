@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { getDb } from './db.ts';
-import { ensureBalanceTables } from './balanceDb.ts';
 import {
   computeWebsiteStarsFromUsdt,
   ensurePackageCodesTables,
@@ -17,14 +16,8 @@ import {
   SsrfBlockedError,
 } from './security.ts';
 
-// Official Tether USD (USDT) TRC20 contract on TRON mainnet
-export const TRON_USDT_CONTRACT_BASE58 = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
-export const TRON_USDT_CONTRACT_HEX41 = '41a614f803b6fd780986a42c78ec9c7f77e6ded13c';
-export const TRON_USDT_DECIMALS = 6;
-export const TRON_DEFAULT_REQUIRED_CONFIRMATIONS = 19;
-
 export type CryptoPaymentMethod = 'USDT_TRC20' | 'GRAM_TON';
-export type CryptoCurrency = 'USDT' | 'GRAM';
+
 export type CryptoOrderStatus =
   | 'PENDING PAYMENT'
   | 'VERIFYING PAYMENT'
@@ -43,12 +36,10 @@ export type CryptoDeliveryStatus =
   | 'NEEDS_ADMIN_CODE_RESOLUTION'
   | 'RELEASED';
 
-export type CryptoFetchFn = typeof safeServerFetch;
-
-export interface CryptoFetchDeps {
-  fetchFn?: CryptoFetchFn;
-  nowMs?: number;
-}
+export const USDT_TRC20_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+export const USDT_TRC20_DECIMALS = 6;
+const CRYPTO_ORDER_EXPIRATION_MS = 30 * 60_000;
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
 export class CryptoPaymentError extends Error {
   statusCode: number;
@@ -69,34 +60,64 @@ export class CryptoPaymentError extends Error {
   }
 }
 
-export interface CryptoPaymentSettingsPublic {
-  usdt_enabled: boolean;
-  has_trongrid_api_key: boolean;
+export interface CryptoPaymentSettingsRow {
+  id: number;
+  usdt_enabled: number;
+  trongrid_api_key_enc: string;
   trongrid_api_key_hint: string;
   usdt_wallet_address: string;
   usdt_wallet_hex: string;
   usdt_network: string;
   usdt_contract_address: string;
-  usdt_decimals: number;
   usdt_required_confirmations: number;
   usdt_verification_status: string;
-  usdt_connection_status: string;
+  usdt_connection_status: 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
   usdt_last_verified_at: string | null;
   usdt_last_error: string;
-  gram_enabled: boolean;
-  has_toncenter_api_key: boolean;
+  gram_enabled: number;
+  toncenter_api_key_enc: string;
   toncenter_api_key_hint: string;
   gram_wallet_address: string;
   gram_wallet_raw: string;
   gram_contract_address: string;
   gram_contract_raw: string;
+  gram_contract_verified: number;
+  gram_verified_decimals: number | null;
+  gram_verified_symbol: string;
+  gram_verified_name: string;
+  gram_network: string;
+  gram_verification_status: string;
+  gram_connection_status: 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
+  gram_last_verified_at: string | null;
+  gram_last_error: string;
+  updated_at: string;
+}
+
+export interface CryptoPaymentSettingsPublic {
+  usdt_enabled: boolean;
+  has_trongrid_api_key: boolean;
+  trongrid_api_key_hint: string;
+  usdt_wallet_address: string;
+  usdt_network: string;
+  usdt_contract_address: string;
+  usdt_required_confirmations: number;
+  usdt_verification_status: string;
+  usdt_connection_status: 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
+  usdt_last_verified_at: string | null;
+  usdt_last_error: string;
+
+  gram_enabled: boolean;
+  has_toncenter_api_key: boolean;
+  toncenter_api_key_hint: string;
+  gram_wallet_address: string;
+  gram_contract_address: string;
   gram_contract_verified: boolean;
   gram_verified_decimals: number | null;
   gram_verified_symbol: string;
   gram_verified_name: string;
   gram_network: string;
   gram_verification_status: string;
-  gram_connection_status: string;
+  gram_connection_status: 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
   gram_last_verified_at: string | null;
   gram_last_error: string;
   updated_at: string;
@@ -114,7 +135,7 @@ export interface CryptoPaymentOrderRow {
   usd_price_snapshot: number;
   credited_stars_snapshot: number;
   payment_method: CryptoPaymentMethod;
-  currency: CryptoCurrency;
+  currency: 'USDT' | 'GRAM';
   network: string;
   token_contract_address: string;
   token_contract_raw: string;
@@ -146,14 +167,6 @@ export interface CryptoPaymentOrderRow {
 }
 
 const initializedDbs = new WeakSet<Database.Database>();
-
-function getCryptoDb(explicitDb?: Database.Database): Database.Database {
-  const db = explicitDb || getDb();
-  ensureBalanceTables(db);
-  ensurePackageCodesTables(db);
-  ensureCryptoPaymentsTables(db);
-  return db;
-}
 
 export function ensureCryptoPaymentsTables(db: Database.Database): void {
   if (initializedDbs.has(db)) return;
@@ -248,9 +261,13 @@ export function ensureCryptoPaymentsTables(db: Database.Database): void {
       delivered_at TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
-    CREATE INDEX IF NOT EXISTS idx_crypto_orders_user ON crypto_payment_orders(user_id, created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_crypto_orders_status ON crypto_payment_orders(status, expires_at);
-    CREATE INDEX IF NOT EXISTS idx_crypto_orders_method_amt ON crypto_payment_orders(payment_method, expected_amount_raw, status);
+    CREATE INDEX IF NOT EXISTS idx_crypto_orders_user
+      ON crypto_payment_orders(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_crypto_orders_status
+      ON crypto_payment_orders(status, created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_crypto_orders_unique_tx_hash
+      ON crypto_payment_orders(verified_tx_hash)
+      WHERE verified_tx_hash != '';
 
     CREATE TABLE IF NOT EXISTS crypto_verified_transactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -281,29 +298,29 @@ export function ensureCryptoPaymentsTables(db: Database.Database): void {
     );
   `);
 
-  db.prepare(
-    `INSERT OR IGNORE INTO crypto_payment_settings (id) VALUES (1)`
-  ).run();
+  db.prepare(`INSERT OR IGNORE INTO crypto_payment_settings (id) VALUES (1)`).run();
 
   initializedDbs.add(db);
 }
 
-// ============================================================
-// ADDRESS VALIDATION & CANONICALIZATION (TRON & TON)
-// ============================================================
-
-const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-const BASE58_MAP = new Map<string, number>();
-for (let i = 0; i < BASE58_ALPHABET.length; i++) {
-  BASE58_MAP.set(BASE58_ALPHABET[i], i);
+function getCryptoDb(explicitDb?: Database.Database): Database.Database {
+  const db = explicitDb || getDb();
+  ensurePackageCodesTables(db);
+  ensureCryptoPaymentsTables(db);
+  return db;
 }
 
+// ============================================================
+// CRYPTOGRAPHIC ADDRESS & AMOUNT HELPERS
+// ============================================================
+
 function decodeBase58(input: string): Buffer | null {
-  if (!input || !/^[1-9A-HJ-NP-Za-km-z]+$/.test(input)) return null;
-  const bytes: number[] = [0];
-  for (const ch of input) {
-    const val = BASE58_MAP.get(ch);
-    if (val === undefined) return null;
+  if (!input || typeof input !== 'string') return null;
+  const bytes = [0];
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    const val = BASE58_ALPHABET.indexOf(c);
+    if (val === -1) return null;
     let carry = val;
     for (let j = 0; j < bytes.length; j++) {
       carry += bytes[j] * 58;
@@ -315,88 +332,33 @@ function decodeBase58(input: string): Buffer | null {
       carry >>= 8;
     }
   }
-  for (const ch of input) {
-    if (ch !== '1') break;
+  for (let i = 0; i < input.length && input[i] === '1'; i++) {
     bytes.push(0);
   }
   return Buffer.from(bytes.reverse());
 }
 
-function encodeBase58(buffer: Buffer): string {
-  const digits: number[] = [0];
-  for (let i = 0; i < buffer.length; i++) {
-    let carry = buffer[i];
-    for (let j = 0; j < digits.length; j++) {
-      carry += digits[j] << 8;
-      digits[j] = carry % 58;
-      carry = Math.floor(carry / 58);
-    }
-    while (carry > 0) {
-      digits.push(carry % 58);
-      carry = Math.floor(carry / 58);
-    }
+export function tronAddressToHex(address: string): string | null {
+  const trimmed = (address || '').trim();
+  if (/^41[0-9a-fA-F]{40}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
   }
-  let leadingZeros = '';
-  for (let i = 0; i < buffer.length && buffer[i] === 0; i++) {
-    leadingZeros += '1';
+  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trimmed)) {
+    return null;
   }
-  return leadingZeros + digits.reverse().map((d) => BASE58_ALPHABET[d]).join('');
-}
-
-function doubleSha256(buf: Buffer): Buffer {
-  const first = crypto.createHash('sha256').update(buf).digest();
-  return crypto.createHash('sha256').update(first).digest();
-}
-
-export function validateAndNormalizeTronAddress(
-  rawInput: string
-): { valid: true; base58: string; hex41: string } | { valid: false; reason: string } {
-  const trimmed = (rawInput || '').trim();
-  if (!trimmed) {
-    return { valid: false, reason: 'TRON address is required.' };
-  }
-
-  // Handle hex form 41<40hex> (returned by some TronGrid endpoints) or 0x41<40hex>
-  const cleanHex = trimmed.startsWith('0x') || trimmed.startsWith('0X') ? trimmed.slice(2) : trimmed;
-  if (/^41[0-9a-fA-F]{40}$/.test(cleanHex)) {
-    const payload = Buffer.from(cleanHex.toLowerCase(), 'hex');
-    const checksum = doubleSha256(payload).subarray(0, 4);
-    const full = Buffer.concat([payload, checksum]);
-    const base58 = encodeBase58(full);
-    return { valid: true, base58, hex41: cleanHex.toLowerCase() };
-  }
-
-  // Handle EVM 20-byte hex from ABI topic logs (32-byte padded or 40-char)
-  if (/^[0-9a-fA-F]{40}$/.test(cleanHex)) {
-    const payload = Buffer.from(`41${cleanHex.toLowerCase()}`, 'hex');
-    const checksum = doubleSha256(payload).subarray(0, 4);
-    const base58 = encodeBase58(Buffer.concat([payload, checksum]));
-    return { valid: true, base58, hex41: `41${cleanHex.toLowerCase()}` };
-  }
-
-  if (!trimmed.startsWith('T') || trimmed.length !== 34) {
-    return { valid: false, reason: 'TRON TRC20 address must be a valid 34-character T-address.' };
-  }
-
   const decoded = decodeBase58(trimmed);
-  if (!decoded || decoded.length !== 25) {
-    return { valid: false, reason: 'Invalid Base58 TRON address encoding.' };
-  }
-  if (decoded[0] !== 0x41) {
-    return { valid: false, reason: 'Invalid TRON mainnet address version byte.' };
-  }
+  if (!decoded || decoded.length !== 25) return null;
   const payload = decoded.subarray(0, 21);
-  const providedChecksum = decoded.subarray(21, 25);
-  const expectedChecksum = doubleSha256(payload).subarray(0, 4);
-  if (!providedChecksum.equals(expectedChecksum)) {
-    return { valid: false, reason: 'Invalid TRON address checksum.' };
-  }
+  const checksum = decoded.subarray(21, 25);
+  const hash1 = crypto.createHash('sha256').update(payload).digest();
+  const hash2 = crypto.createHash('sha256').update(hash1).digest();
+  if (!checksum.equals(hash2.subarray(0, 4))) return null;
+  if (payload[0] !== 0x41) return null;
+  return payload.toString('hex').toLowerCase();
+}
 
-  return {
-    valid: true,
-    base58: trimmed,
-    hex41: payload.toString('hex').toLowerCase(),
-  };
+export function isValidTronAddress(address: string): boolean {
+  return tronAddressToHex(address) !== null;
 }
 
 function crc16Ccitt(data: Buffer): number {
@@ -414,162 +376,281 @@ function crc16Ccitt(data: Buffer): number {
   return crc;
 }
 
-export function encodeTonFriendlyAddress(
-  rawAddr: string,
-  bounceable = true
-): string {
-  const parts = rawAddr.split(':');
-  if (parts.length !== 2 || !/^[0-9a-fA-F]{64}$/.test(parts[1])) {
-    return rawAddr;
-  }
-  const wc = Number(parts[0]);
-  if (!Number.isInteger(wc) || wc < -128 || wc > 127) return rawAddr;
-  const tag = bounceable ? 0x11 : 0x51;
-  const body = Buffer.alloc(34);
-  body[0] = tag;
-  body.writeInt8(wc, 1);
-  Buffer.from(parts[1], 'hex').copy(body, 2);
-  const crc = crc16Ccitt(body);
-  const full = Buffer.alloc(36);
-  body.copy(full, 0);
-  full.writeUInt16BE(crc, 34);
-  return full.toString('base64url');
-}
-
-export function validateAndNormalizeTonAddress(
-  rawInput: string
-):
-  | { valid: true; raw: string; bounceable: string; nonBounceable: string }
-  | { valid: false; reason: string } {
-  const trimmed = (rawInput || '').trim();
-  if (!trimmed) {
-    return { valid: false, reason: 'TON address is required.' };
-  }
-
-  // Raw format: workchain:64hex (e.g., 0:abc... or -1:abc...)
+export function tonAddressToRaw(address: string): string | null {
+  const trimmed = (address || '').trim();
   const rawMatch = /^(-?\d+):([0-9a-fA-F]{64})$/.exec(trimmed);
   if (rawMatch) {
-    const wc = Number(rawMatch[1]);
-    if (wc !== 0 && wc !== -1) {
-      return { valid: false, reason: 'Unsupported TON workchain.' };
-    }
-    const rawCanonical = `${wc}:${rawMatch[2].toLowerCase()}`;
-    return {
-      valid: true,
-      raw: rawCanonical,
-      bounceable: encodeTonFriendlyAddress(rawCanonical, true),
-      nonBounceable: encodeTonFriendlyAddress(rawCanonical, false),
-    };
+    return `${Number(rawMatch[1])}:${rawMatch[2].toLowerCase()}`;
   }
+  if (trimmed.length !== 48) return null;
+  const stdB64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]{48}$/.test(stdB64)) return null;
+  const buf = Buffer.from(stdB64, 'base64');
+  if (buf.length !== 36) return null;
 
-  // User-friendly 48-char base64 or base64url
-  const normalizedB64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-  if (!/^[A-Za-z0-9+/=]{48}$/.test(normalizedB64)) {
-    return { valid: false, reason: 'TON address must be valid raw (0:...) or friendly (EQ/UQ...) format.' };
-  }
-
-  const buf = Buffer.from(normalizedB64, 'base64');
-  if (buf.length !== 36) {
-    return { valid: false, reason: 'Invalid TON address byte length.' };
-  }
+  const expectedCrc = crc16Ccitt(buf.subarray(0, 34));
+  const actualCrc = (buf[34] << 8) | buf[35];
+  if (expectedCrc !== actualCrc) return null;
 
   const tag = buf[0];
-  const isTestnet = (tag & 0x80) !== 0;
-  if (isTestnet) {
-    return { valid: false, reason: 'Testnet TON addresses are not permitted on mainnet.' };
-  }
-  const baseTag = tag & 0x7f;
-  if (baseTag !== 0x11 && baseTag !== 0x51) {
-    return { valid: false, reason: 'Unrecognized TON address tag.' };
-  }
+  // Valid TON user-friendly tags (bounceable 0x11, non-bounceable 0x51, testnet flag +0x80)
+  const cleanTag = tag & 0x7f;
+  if (cleanTag !== 0x11 && cleanTag !== 0x51) return null;
 
-  const dataPart = buf.subarray(0, 34);
-  const providedCrc = buf.readUInt16BE(34);
-  const expectedCrc = crc16Ccitt(dataPart);
-  if (providedCrc !== expectedCrc) {
-    return { valid: false, reason: 'Invalid TON address CRC16 checksum.' };
-  }
-
-  const wc = buf.readInt8(1);
-  if (wc !== 0 && wc !== -1) {
-    return { valid: false, reason: 'Unsupported TON workchain.' };
-  }
+  const wc = buf[1] === 0xff ? -1 : buf[1];
   const hashHex = buf.subarray(2, 34).toString('hex').toLowerCase();
-  const rawCanonical = `${wc}:${hashHex}`;
+  return `${wc}:${hashHex}`;
+}
+
+export function isValidTonAddress(address: string): boolean {
+  return tonAddressToRaw(address) !== null;
+}
+
+export function normalizeCryptoTxHash(txHash: string | null | undefined): string {
+  return String(txHash || '').trim().toLowerCase();
+}
+
+export function normalizeCryptoNetwork(
+  network: string | null | undefined,
+  paymentMethod?: CryptoPaymentMethod
+): string {
+  const clean = String(network || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (clean) return clean;
+  return paymentMethod === 'GRAM_TON' ? 'TON' : 'TRON TRC20';
+}
+
+function hasBotPackageOrdersTable(db: Database.Database): boolean {
+  const row = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_package_orders' LIMIT 1`)
+    .get() as { 1: number } | undefined;
+  return Boolean(row);
+}
+
+export function collectClaimedTxHashesForMethod(
+  db: Database.Database,
+  params: {
+    paymentMethod: CryptoPaymentMethod;
+    network: string;
+    excludeOrderUid?: string;
+  }
+): Set<string> {
+  const normNetwork = normalizeCryptoNetwork(params.network, params.paymentMethod);
+  const excludeUid = String(params.excludeOrderUid || '').trim();
+  const usedTxHashes = new Set<string>();
+
+  const verifiedRows = db
+    .prepare('SELECT tx_hash FROM crypto_verified_transactions WHERE UPPER(TRIM(network)) = ?')
+    .all(normNetwork) as { tx_hash: string }[];
+  for (const r of verifiedRows) {
+    const norm = normalizeCryptoTxHash(r.tx_hash);
+    if (norm) usedTxHashes.add(norm);
+  }
+
+  const webOrderRows = db
+    .prepare(
+      `SELECT verified_tx_hash as tx_hash
+       FROM crypto_payment_orders
+       WHERE payment_method = ?
+         AND UPPER(TRIM(network)) = ?
+         AND verified_tx_hash != ''
+         AND order_uid != ?`
+    )
+    .all(params.paymentMethod, normNetwork, excludeUid) as { tx_hash: string }[];
+  for (const r of webOrderRows) {
+    const norm = normalizeCryptoTxHash(r.tx_hash);
+    if (norm) usedTxHashes.add(norm);
+  }
+
+  if (hasBotPackageOrdersTable(db)) {
+    const botOrderRows = db
+      .prepare(
+        `SELECT verified_tx_hash as tx_hash
+         FROM bot_package_orders
+         WHERE payment_method = ?
+           AND verified_tx_hash != ''
+           AND order_uid != ?`
+      )
+      .all(params.paymentMethod, excludeUid) as { tx_hash: string }[];
+    for (const r of botOrderRows) {
+      const norm = normalizeCryptoTxHash(r.tx_hash);
+      if (norm) usedTxHashes.add(norm);
+    }
+  }
+
+  return usedTxHashes;
+}
+
+export function assertTxHashUnclaimedCrossChannelTx(
+  db: Database.Database,
+  params: {
+    txHash: string;
+    paymentMethod: CryptoPaymentMethod;
+    network: string;
+    currentOrderUid: string;
+  }
+): void {
+  const cleanTx = normalizeCryptoTxHash(params.txHash);
+  if (!cleanTx) return;
+
+  const normNetwork = normalizeCryptoNetwork(params.network, params.paymentMethod);
+  const currentUid = String(params.currentOrderUid || '').trim();
+
+  const dupVerified = db
+    .prepare(
+      `SELECT order_uid FROM crypto_verified_transactions
+       WHERE UPPER(TRIM(network)) = ? AND LOWER(TRIM(tx_hash)) = ?
+       LIMIT 1`
+    )
+    .get(normNetwork, cleanTx) as { order_uid: string } | undefined;
+  if (dupVerified && dupVerified.order_uid !== currentUid) {
+    throw new CryptoPaymentError(
+      `Transaction ${cleanTx} was already recorded for order ${dupVerified.order_uid}.`,
+      409,
+      'TX_ALREADY_USED'
+    );
+  }
+
+  const dupWebOrder = db
+    .prepare(
+      `SELECT order_uid FROM crypto_payment_orders
+       WHERE payment_method = ?
+         AND UPPER(TRIM(network)) = ?
+         AND LOWER(TRIM(verified_tx_hash)) = ?
+         AND order_uid != ?
+       LIMIT 1`
+    )
+    .get(params.paymentMethod, normNetwork, cleanTx, currentUid) as { order_uid: string } | undefined;
+  if (dupWebOrder) {
+    throw new CryptoPaymentError(
+      `Transaction ${cleanTx} is already claimed by website order ${dupWebOrder.order_uid}.`,
+      409,
+      'TX_ALREADY_USED'
+    );
+  }
+
+  if (hasBotPackageOrdersTable(db)) {
+    const dupBotOrder = db
+      .prepare(
+        `SELECT order_uid FROM bot_package_orders
+         WHERE payment_method = ?
+           AND LOWER(TRIM(verified_tx_hash)) = ?
+           AND order_uid != ?
+         LIMIT 1`
+      )
+      .get(params.paymentMethod, cleanTx, currentUid) as { order_uid: string } | undefined;
+    if (dupBotOrder) {
+      throw new CryptoPaymentError(
+        `Transaction ${cleanTx} is already claimed by bot order ${dupBotOrder.order_uid}.`,
+        409,
+        'TX_ALREADY_USED'
+      );
+    }
+  }
+}
+
+export function formatRawTokenUnits(rawStr: string, decimals: number): string {
+  const safeDec = Math.max(0, Math.min(18, decimals));
+  let val = 0n;
+  try {
+    val = BigInt(String(rawStr || '0').replace(/[^\d]/g, '') || '0');
+  } catch {
+    val = 0n;
+  }
+  if (safeDec === 0) return val.toString();
+  const divisor = 10n ** BigInt(safeDec);
+  const whole = val / divisor;
+  const frac = (val % divisor).toString().padStart(safeDec, '0').replace(/0+$/, '');
+  return frac ? `${whole.toString()}.${frac}` : whole.toString();
+}
+
+export function usdAmountToRawTokenUnits(
+  usdAmount: number,
+  rateUsd: number,
+  decimals: number
+): { expectedRaw: string; expectedDisplay: string } {
+  if (!Number.isFinite(usdAmount) || usdAmount <= 0) {
+    throw new CryptoPaymentError('USD amount must be positive.', 400, 'INVALID_AMOUNT');
+  }
+  if (!Number.isFinite(rateUsd) || rateUsd <= 0) {
+    throw new CryptoPaymentError('Exchange rate must be positive.', 400, 'INVALID_RATE');
+  }
+  const safeDec = Math.max(0, Math.min(18, decimals));
+  const tokenFloat = usdAmount / rateUsd;
+  const displayPrecision = safeDec <= 6 ? safeDec : Math.min(6, safeDec);
+  const roundedStr = tokenFloat.toFixed(displayPrecision);
+  const [wholePart = '0', fracPart = ''] = roundedStr.split('.');
+  const paddedFrac = fracPart.padEnd(safeDec, '0').slice(0, safeDec);
+  const rawBigInt = BigInt(wholePart) * 10n ** BigInt(safeDec) + BigInt(paddedFrac || '0');
+  if (rawBigInt <= 0n) {
+    throw new CryptoPaymentError('Calculated token amount is too small.', 400, 'AMOUNT_TOO_SMALL');
+  }
+  const cleanDisplay = formatRawTokenUnits(rawBigInt.toString(), safeDec);
   return {
-    valid: true,
-    raw: rawCanonical,
-    bounceable: encodeTonFriendlyAddress(rawCanonical, true),
-    nonBounceable: encodeTonFriendlyAddress(rawCanonical, false),
+    expectedRaw: rawBigInt.toString(),
+    expectedDisplay: cleanDisplay,
   };
 }
 
-// ============================================================
-// BIGINT TOKEN MATH
-// ============================================================
-
-export function decimalStringToBaseUnits(rawValue: string | number, decimals: number): bigint {
-  const str = String(rawValue ?? '').trim();
-  if (!/^\d+(\.\d+)?$/.test(str)) {
-    throw new CryptoPaymentError(`Invalid token decimal amount "${str}".`, 400, 'INVALID_AMOUNT');
+function getTronGridBase(): string {
+  const override = (process.env.TRONGRID_API_BASE || '').trim();
+  if (override && process.env.NODE_ENV !== 'production') {
+    return override.replace(/\/+$/, '');
   }
-  const [wholePart, fracPart = ''] = str.split('.');
-  const paddedFrac = (fracPart + '0'.repeat(decimals)).slice(0, decimals);
-  const combined = `${wholePart}${paddedFrac}`.replace(/^0+/, '') || '0';
-  return BigInt(combined);
+  return 'https://api.trongrid.io';
 }
 
-export function usdToBaseUnits(usdAmount: number, usdPerToken: number, decimals: number): bigint {
-  if (!Number.isFinite(usdAmount) || usdAmount <= 0 || !Number.isFinite(usdPerToken) || usdPerToken <= 0) {
-    throw new CryptoPaymentError('Invalid conversion amount or exchange rate.', 400, 'INVALID_RATE');
+function getTonCenterBase(): string {
+  const override = (process.env.TONCENTER_API_BASE || '').trim();
+  if (override && process.env.NODE_ENV !== 'production') {
+    return override.replace(/\/+$/, '');
   }
-  // Scale USD by 1e6 and rate by 1e12 so fractional micro-rates preserve precision via BigInt
-  const usdMicro = BigInt(Math.round(usdAmount * 1_000_000));
-  const ratePico = BigInt(Math.round(usdPerToken * 1_000_000_000_000));
-  if (ratePico <= 0n) {
-    throw new CryptoPaymentError('Exchange rate must be greater than zero.', 400, 'INVALID_RATE');
-  }
-  const tenPow = 10n ** BigInt(decimals);
-  // numerator = usdAmount * 10^decimals = (usdMicro / 1e6) * 10^decimals
-  // divided by (ratePico / 1e12) => (usdMicro * tenPow * 1e6) / ratePico
-  const numerator = usdMicro * tenPow * 1_000_000n;
-  // Round to nearest base unit
-  return (numerator + ratePico / 2n) / ratePico;
+  return 'https://toncenter.com';
 }
 
-export function formatBaseUnits(rawAmount: bigint | string, decimals: number, minFrac = 2): string {
-  const val = typeof rawAmount === 'bigint' ? rawAmount : BigInt(rawAmount || '0');
-  if (decimals === 0) return val.toString();
-  const s = val.toString().padStart(decimals + 1, '0');
-  const intPart = s.slice(0, s.length - decimals);
-  const fracFull = s.slice(s.length - decimals);
-  let fracTrimmed = fracFull.replace(/0+$/, '');
-  if (fracTrimmed.length < minFrac) {
-    fracTrimmed = fracFull.slice(0, minFrac);
-  }
-  return fracTrimmed ? `${intPart}.${fracTrimmed}` : intPart;
+function getAllowLoopbackOverride(): boolean {
+  return process.env.NODE_ENV !== 'production' && process.env.ALLOW_PRIVATE_APP_CONN === 'true';
 }
 
-function generateCryptoOrderUid(): string {
-  return `CRP-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
-}
+function mapSettingsToPublic(row: CryptoPaymentSettingsRow): CryptoPaymentSettingsPublic {
+  const hasTrongrid = Boolean(decryptSecret(row.trongrid_api_key_enc));
+  const hasToncenter = Boolean(decryptSecret(row.toncenter_api_key_enc));
+  return {
+    usdt_enabled: row.usdt_enabled === 1,
+    has_trongrid_api_key: hasTrongrid,
+    trongrid_api_key_hint: row.trongrid_api_key_hint || '',
+    usdt_wallet_address: row.usdt_wallet_address || '',
+    usdt_network: row.usdt_network || 'TRON TRC20',
+    usdt_contract_address: row.usdt_contract_address || USDT_TRC20_CONTRACT,
+    usdt_required_confirmations: Number(row.usdt_required_confirmations) || 19,
+    usdt_verification_status: row.usdt_verification_status || 'NOT CONFIGURED',
+    usdt_connection_status: row.usdt_connection_status || 'NOT_CONNECTED',
+    usdt_last_verified_at: row.usdt_last_verified_at || null,
+    usdt_last_error: row.usdt_last_error || '',
 
-function generateCryptoMemo(prefix: 'TR' | 'TG'): string {
-  return `ETX-${prefix}-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+    gram_enabled: row.gram_enabled === 1,
+    has_toncenter_api_key: hasToncenter,
+    toncenter_api_key_hint: row.toncenter_api_key_hint || '',
+    gram_wallet_address: row.gram_wallet_address || '',
+    gram_contract_address: row.gram_contract_address || '',
+    gram_contract_verified: row.gram_contract_verified === 1,
+    gram_verified_decimals:
+      row.gram_verified_decimals !== null && row.gram_verified_decimals !== undefined
+        ? Number(row.gram_verified_decimals)
+        : null,
+    gram_verified_symbol: row.gram_verified_symbol || '',
+    gram_verified_name: row.gram_verified_name || '',
+    gram_network: row.gram_network || 'TON',
+    gram_verification_status:
+      row.gram_verification_status || 'NOT CONFIGURED – VERIFICATION REQUIRED',
+    gram_connection_status: row.gram_connection_status || 'NOT_CONNECTED',
+    gram_last_verified_at: row.gram_last_verified_at || null,
+    gram_last_error: row.gram_last_error || '',
+    updated_at: row.updated_at,
+  };
 }
-
-export function sanitizeTxHashInput(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  // Accepts 64-char hex (TRON) or base64/base64url/hex TX hash (TON)
-  if (!/^[A-Za-z0-9+/=_-]{32,128}$/.test(trimmed)) return null;
-  return trimmed;
-}
-
-// ============================================================
-// SETTINGS MANAGEMENT (NO SECRETS EXPOSED IN READS)
-// ============================================================
 
 export function getCryptoPaymentSettingsPublic(
   explicitDb?: Database.Database
@@ -577,64 +658,42 @@ export function getCryptoPaymentSettingsPublic(
   const db = getCryptoDb(explicitDb);
   const row = db
     .prepare('SELECT * FROM crypto_payment_settings WHERE id = 1')
-    .get() as Record<string, unknown>;
+    .get() as CryptoPaymentSettingsRow;
+  return mapSettingsToPublic(row);
+}
 
-  const hasTronKey = Boolean(decryptSecret(String(row.trongrid_api_key_enc || '')));
-  const hasTonKey = Boolean(decryptSecret(String(row.toncenter_api_key_enc || '')));
-
+export function getCryptoPaymentSettingsInternal(explicitDb?: Database.Database) {
+  const db = getCryptoDb(explicitDb);
+  const row = db
+    .prepare('SELECT * FROM crypto_payment_settings WHERE id = 1')
+    .get() as CryptoPaymentSettingsRow;
+  const trongridApiKey = decryptSecret(row.trongrid_api_key_enc) || '';
+  const toncenterApiKey = decryptSecret(row.toncenter_api_key_enc) || '';
   return {
-    usdt_enabled: Number(row.usdt_enabled) === 1,
-    has_trongrid_api_key: hasTronKey,
-    trongrid_api_key_hint: String(row.trongrid_api_key_hint || ''),
-    usdt_wallet_address: String(row.usdt_wallet_address || ''),
-    usdt_wallet_hex: String(row.usdt_wallet_hex || ''),
-    usdt_network: String(row.usdt_network || 'TRON TRC20'),
-    usdt_contract_address: String(row.usdt_contract_address || TRON_USDT_CONTRACT_BASE58),
-    usdt_decimals: TRON_USDT_DECIMALS,
-    usdt_required_confirmations: Number(row.usdt_required_confirmations || TRON_DEFAULT_REQUIRED_CONFIRMATIONS),
-    usdt_verification_status: String(row.usdt_verification_status || 'NOT CONFIGURED'),
-    usdt_connection_status: String(row.usdt_connection_status || 'NOT_CONNECTED'),
-    usdt_last_verified_at: (row.usdt_last_verified_at as string | null) || null,
-    usdt_last_error: String(row.usdt_last_error || ''),
-
-    gram_enabled: Number(row.gram_enabled) === 1,
-    has_toncenter_api_key: hasTonKey,
-    toncenter_api_key_hint: String(row.toncenter_api_key_hint || ''),
-    gram_wallet_address: String(row.gram_wallet_address || ''),
-    gram_wallet_raw: String(row.gram_wallet_raw || ''),
-    gram_contract_address: String(row.gram_contract_address || ''),
-    gram_contract_raw: String(row.gram_contract_raw || ''),
-    gram_contract_verified: Number(row.gram_contract_verified) === 1,
-    gram_verified_decimals:
-      row.gram_verified_decimals !== null && row.gram_verified_decimals !== undefined
-        ? Number(row.gram_verified_decimals)
-        : null,
-    gram_verified_symbol: String(row.gram_verified_symbol || ''),
-    gram_verified_name: String(row.gram_verified_name || ''),
-    gram_network: String(row.gram_network || 'TON'),
-    gram_verification_status: String(
-      row.gram_verification_status || 'NOT CONFIGURED – VERIFICATION REQUIRED'
+    row,
+    trongridApiKey,
+    toncenterApiKey,
+    usdtReady: Boolean(
+      row.usdt_enabled === 1 &&
+        trongridApiKey &&
+        row.usdt_wallet_address &&
+        isValidTronAddress(row.usdt_wallet_address)
     ),
-    gram_connection_status: String(row.gram_connection_status || 'NOT_CONNECTED'),
-    gram_last_verified_at: (row.gram_last_verified_at as string | null) || null,
-    gram_last_error: String(row.gram_last_error || ''),
-    updated_at: String(row.updated_at || ''),
+    gramReady: Boolean(
+      row.gram_enabled === 1 &&
+        toncenterApiKey &&
+        row.gram_wallet_address &&
+        row.gram_contract_address &&
+        row.gram_contract_verified === 1 &&
+        row.gram_verified_decimals !== null &&
+        isValidTonAddress(row.gram_wallet_address)
+    ),
   };
 }
 
-function getDecryptedTronGridApiKey(db: Database.Database): string {
-  const row = db
-    .prepare('SELECT trongrid_api_key_enc FROM crypto_payment_settings WHERE id = 1')
-    .get() as { trongrid_api_key_enc: string } | undefined;
-  return decryptSecret(row?.trongrid_api_key_enc) || '';
-}
-
-function getDecryptedTonCenterApiKey(db: Database.Database): string {
-  const row = db
-    .prepare('SELECT toncenter_api_key_enc FROM crypto_payment_settings WHERE id = 1')
-    .get() as { toncenter_api_key_enc: string } | undefined;
-  return decryptSecret(row?.toncenter_api_key_enc) || '';
-}
+// ============================================================
+// ADMIN SETTINGS MANAGEMENT & API VERIFICATION
+// ============================================================
 
 export function updateUsdtCryptoSettings(
   input: {
@@ -649,86 +708,70 @@ export function updateUsdtCryptoSettings(
   const db = getCryptoDb(explicitDb);
   const current = db
     .prepare('SELECT * FROM crypto_payment_settings WHERE id = 1')
-    .get() as Record<string, unknown>;
+    .get() as CryptoPaymentSettingsRow;
 
-  let nextKeyEnc = String(current.trongrid_api_key_enc || '');
-  let nextKeyHint = String(current.trongrid_api_key_hint || '');
+  let nextKeyEnc = current.trongrid_api_key_enc;
+  let nextKeyHint = current.trongrid_api_key_hint;
   if (input.clear_trongrid_api_key) {
     nextKeyEnc = '';
     nextKeyHint = '';
   } else if (typeof input.trongrid_api_key === 'string' && input.trongrid_api_key.trim()) {
-    const rawKey = input.trongrid_api_key.trim();
-    if (rawKey.length < 12 || rawKey.length > 256 || /[\r\n\x00-\x1f]/.test(rawKey)) {
-      throw new CryptoPaymentError(
-        'TronGrid API Key must be 12–256 printable characters.',
-        400,
-        'INVALID_API_KEY'
-      );
+    const cleanKey = input.trongrid_api_key.trim();
+    if (cleanKey.length < 8 || cleanKey.length > 256) {
+      throw new CryptoPaymentError('TronGrid API Key length is invalid.', 400, 'INVALID_API_KEY');
     }
-    nextKeyEnc = encryptSecret(rawKey);
-    nextKeyHint = maskSecretHint(rawKey);
+    nextKeyEnc = encryptSecret(cleanKey);
+    nextKeyHint = maskSecretHint(cleanKey);
   }
 
-  let nextWallet = String(current.usdt_wallet_address || '');
-  let nextWalletHex = String(current.usdt_wallet_hex || '');
-  let walletChanged = false;
+  let nextWallet = current.usdt_wallet_address;
+  let nextWalletHex = current.usdt_wallet_hex;
   if (input.usdt_wallet_address !== undefined) {
-    const trimmed = String(input.usdt_wallet_address).trim();
-    if (!trimmed) {
+    const cleanWallet = String(input.usdt_wallet_address).trim();
+    if (!cleanWallet) {
       nextWallet = '';
       nextWalletHex = '';
-      walletChanged = true;
     } else {
-      const check = validateAndNormalizeTronAddress(trimmed);
-      if (!check.valid) {
-        throw new CryptoPaymentError(check.reason, 400, 'INVALID_TRON_WALLET');
+      const hex = tronAddressToHex(cleanWallet);
+      if (!hex) {
+        throw new CryptoPaymentError(
+          'Invalid TRON wallet address. Must be a valid base58check T... address.',
+          400,
+          'INVALID_TRON_WALLET'
+        );
       }
-      if (check.base58 !== nextWallet) {
-        walletChanged = true;
-      }
-      nextWallet = check.base58;
-      nextWalletHex = check.hex41;
+      nextWallet = cleanWallet;
+      nextWalletHex = hex;
     }
   }
 
-  let nextConfs = Number(current.usdt_required_confirmations || TRON_DEFAULT_REQUIRED_CONFIRMATIONS);
+  let nextConfirmations = current.usdt_required_confirmations || 19;
   if (input.usdt_required_confirmations !== undefined) {
-    const c = Math.trunc(Number(input.usdt_required_confirmations));
-    if (!Number.isFinite(c) || c < 1 || c > 100) {
+    const conf = Number(input.usdt_required_confirmations);
+    if (!Number.isInteger(conf) || conf < 1 || conf > 100) {
       throw new CryptoPaymentError(
-        'Required TRON confirmations must be between 1 and 100.',
+        'Required TRON confirmations must be an integer between 1 and 100.',
         400,
         'INVALID_CONFIRMATIONS'
       );
     }
-    nextConfs = c;
+    nextConfirmations = conf;
   }
 
   const nextEnabled =
-    input.usdt_enabled !== undefined ? Boolean(input.usdt_enabled) : Number(current.usdt_enabled) === 1;
+    input.usdt_enabled !== undefined ? (input.usdt_enabled ? 1 : 0) : current.usdt_enabled;
   const hasKey = Boolean(decryptSecret(nextKeyEnc));
-
-  if (nextEnabled && (!nextWallet || !hasKey)) {
+  if (nextEnabled === 1 && (!hasKey || !nextWallet)) {
     throw new CryptoPaymentError(
-      'Cannot enable USDT (TRON TRC20) until both a valid Receiving Wallet Address and TronGrid API Key are configured.',
+      'Cannot enable USDT (TRON TRC20) without a valid TronGrid API Key and receiving TRON wallet address.',
       400,
-      'USDT_NOT_CONFIGURED'
+      'USDT_CONFIG_INCOMPLETE'
     );
   }
 
-  const nextConnStatus =
-    !nextWallet || !hasKey
-      ? 'NOT_CONNECTED'
-      : walletChanged || (typeof input.trongrid_api_key === 'string' && input.trongrid_api_key.trim())
-      ? 'PENDING_TEST'
-      : String(current.usdt_connection_status || 'PENDING_TEST');
-
-  const nextVerifStatus =
-    !nextWallet || !hasKey
-      ? 'NOT CONFIGURED'
-      : nextEnabled
-      ? 'READY'
-      : 'CONFIGURED (DISABLED)';
+  const walletChanged = nextWallet !== current.usdt_wallet_address;
+  const nextStatus = !hasKey || !nextWallet ? 'NOT CONFIGURED' : walletChanged ? 'SAVED – TEST CONNECTION' : current.usdt_verification_status;
+  const nextConn = !hasKey || !nextWallet ? 'NOT_CONNECTED' : current.usdt_connection_status;
 
   db.prepare(
     `UPDATE crypto_payment_settings
@@ -737,26 +780,116 @@ export function updateUsdtCryptoSettings(
          trongrid_api_key_hint = ?,
          usdt_wallet_address = ?,
          usdt_wallet_hex = ?,
-         usdt_network = 'TRON TRC20',
-         usdt_contract_address = ?,
          usdt_required_confirmations = ?,
-         usdt_connection_status = ?,
          usdt_verification_status = ?,
+         usdt_connection_status = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = 1`
   ).run(
-    nextEnabled ? 1 : 0,
+    nextEnabled,
     nextKeyEnc,
     nextKeyHint,
     nextWallet,
     nextWalletHex,
-    TRON_USDT_CONTRACT_BASE58,
-    nextConfs,
-    nextConnStatus,
-    nextVerifStatus
+    nextConfirmations,
+    nextStatus,
+    nextConn
   );
 
   return getCryptoPaymentSettingsPublic(db);
+}
+
+export async function testTronGridConnection(explicitDb?: Database.Database): Promise<{
+  connected: boolean;
+  message: string;
+  settings: CryptoPaymentSettingsPublic;
+}> {
+  const db = getCryptoDb(explicitDb);
+  const internal = getCryptoPaymentSettingsInternal(db);
+
+  if (!internal.trongridApiKey || !internal.row.usdt_wallet_address) {
+    db.prepare(
+      `UPDATE crypto_payment_settings
+       SET usdt_connection_status = 'NOT_CONNECTED',
+           usdt_verification_status = 'NOT CONFIGURED',
+           usdt_last_error = 'TronGrid API key and TRON wallet address must be saved first.',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 1`
+    ).run();
+    return {
+      connected: false,
+      message: 'TronGrid API key and TRON wallet address must be saved first.',
+      settings: getCryptoPaymentSettingsPublic(db),
+    };
+  }
+
+  try {
+    const baseUrl = getTronGridBase();
+    const res = await safeServerFetch(`${baseUrl}/wallet/getnowblock`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'TRON-PRO-API-KEY': internal.trongridApiKey,
+      },
+      body: JSON.stringify({}),
+      allowedHosts: ['api.trongrid.io'],
+      allowLoopbackOverride: getAllowLoopbackOverride(),
+      timeoutMs: 8000,
+    });
+
+    if (!res.ok) {
+      const errMsg = `TronGrid returned HTTP ${res.status}. Check your TRON-PRO-API-KEY.`;
+      db.prepare(
+        `UPDATE crypto_payment_settings
+         SET usdt_connection_status = 'ERROR',
+             usdt_verification_status = 'API ERROR',
+             usdt_last_error = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = 1`
+      ).run(errMsg);
+      return { connected: false, message: errMsg, settings: getCryptoPaymentSettingsPublic(db) };
+    }
+
+    const parsed = JSON.parse(res.bodyText || '{}') as {
+      block_header?: { raw_data?: { number?: number } };
+    };
+    const blockNum = parsed?.block_header?.raw_data?.number;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE crypto_payment_settings
+       SET usdt_connection_status = 'CONNECTED',
+           usdt_verification_status = 'VERIFIED READY',
+           usdt_last_verified_at = ?,
+           usdt_last_error = '',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 1`
+    ).run(nowIso);
+
+    return {
+      connected: true,
+      message: blockNum
+        ? `Connected to TronGrid (latest TRON block #${blockNum}).`
+        : 'Connected to TronGrid API.',
+      settings: getCryptoPaymentSettingsPublic(db),
+    };
+  } catch (err) {
+    const msg =
+      err instanceof SsrfBlockedError
+        ? err.message
+        : err instanceof Error
+        ? err.message
+        : 'Failed to reach TronGrid API.';
+    db.prepare(
+      `UPDATE crypto_payment_settings
+       SET usdt_connection_status = 'ERROR',
+           usdt_verification_status = 'CONNECTION ERROR',
+           usdt_last_error = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 1`
+    ).run(msg.slice(0, 350));
+    return { connected: false, message: msg, settings: getCryptoPaymentSettingsPublic(db) };
+  }
 }
 
 export function updateGramCryptoSettings(
@@ -772,116 +905,94 @@ export function updateGramCryptoSettings(
   const db = getCryptoDb(explicitDb);
   const current = db
     .prepare('SELECT * FROM crypto_payment_settings WHERE id = 1')
-    .get() as Record<string, unknown>;
+    .get() as CryptoPaymentSettingsRow;
 
-  let nextKeyEnc = String(current.toncenter_api_key_enc || '');
-  let nextKeyHint = String(current.toncenter_api_key_hint || '');
+  let nextKeyEnc = current.toncenter_api_key_enc;
+  let nextKeyHint = current.toncenter_api_key_hint;
   if (input.clear_toncenter_api_key) {
     nextKeyEnc = '';
     nextKeyHint = '';
   } else if (typeof input.toncenter_api_key === 'string' && input.toncenter_api_key.trim()) {
-    const rawKey = input.toncenter_api_key.trim();
-    if (rawKey.length < 12 || rawKey.length > 256 || /[\r\n\x00-\x1f]/.test(rawKey)) {
-      throw new CryptoPaymentError(
-        'TON Center API Key must be 12–256 printable characters.',
-        400,
-        'INVALID_API_KEY'
-      );
+    const cleanKey = input.toncenter_api_key.trim();
+    if (cleanKey.length < 8 || cleanKey.length > 256) {
+      throw new CryptoPaymentError('TON Center API Key length is invalid.', 400, 'INVALID_API_KEY');
     }
-    nextKeyEnc = encryptSecret(rawKey);
-    nextKeyHint = maskSecretHint(rawKey);
+    nextKeyEnc = encryptSecret(cleanKey);
+    nextKeyHint = maskSecretHint(cleanKey);
   }
 
-  let nextWallet = String(current.gram_wallet_address || '');
-  let nextWalletRaw = String(current.gram_wallet_raw || '');
+  let nextWallet = current.gram_wallet_address;
+  let nextWalletRaw = current.gram_wallet_raw;
   if (input.gram_wallet_address !== undefined) {
-    const trimmed = String(input.gram_wallet_address).trim();
-    if (!trimmed) {
+    const cleanWallet = String(input.gram_wallet_address).trim();
+    if (!cleanWallet) {
       nextWallet = '';
       nextWalletRaw = '';
     } else {
-      const check = validateAndNormalizeTonAddress(trimmed);
-      if (!check.valid) {
-        throw new CryptoPaymentError(check.reason, 400, 'INVALID_TON_WALLET');
+      const raw = tonAddressToRaw(cleanWallet);
+      if (!raw) {
+        throw new CryptoPaymentError(
+          'Invalid TON receiving wallet address. Expected valid EQ.../UQ... or workchain:hex format.',
+          400,
+          'INVALID_TON_WALLET'
+        );
       }
-      nextWallet = check.nonBounceable;
-      nextWalletRaw = check.raw;
+      nextWallet = cleanWallet;
+      nextWalletRaw = raw;
     }
   }
 
-  let nextContract = String(current.gram_contract_address || '');
-  let nextContractRaw = String(current.gram_contract_raw || '');
-  let contractChanged = false;
+  let nextContract = current.gram_contract_address;
+  let nextContractRaw = current.gram_contract_raw;
   if (input.gram_contract_address !== undefined) {
-    const trimmed = String(input.gram_contract_address).trim();
-    if (!trimmed) {
-      if (nextContract !== '') contractChanged = true;
+    const cleanContract = String(input.gram_contract_address).trim();
+    if (!cleanContract) {
       nextContract = '';
       nextContractRaw = '';
     } else {
-      const check = validateAndNormalizeTonAddress(trimmed);
-      if (!check.valid) {
+      const raw = tonAddressToRaw(cleanContract);
+      if (!raw) {
         throw new CryptoPaymentError(
-          `Invalid GRAM Token Contract Address: ${check.reason}`,
+          'Invalid GRAM Jetton Master contract address. Expected valid TON address format.',
           400,
           'INVALID_GRAM_CONTRACT'
         );
       }
-      if (check.raw !== nextContractRaw) {
-        contractChanged = true;
-      }
-      nextContract = check.bounceable;
-      nextContractRaw = check.raw;
+      nextContract = cleanContract;
+      nextContractRaw = raw;
     }
   }
 
-  // NEVER mark GRAM contract verified if the contract changed or was cleared!
-  const contractVerified = contractChanged ? false : Number(current.gram_contract_verified) === 1;
-  const verifiedDecimals = contractChanged
-    ? null
-    : current.gram_verified_decimals !== null && current.gram_verified_decimals !== undefined
-    ? Number(current.gram_verified_decimals)
-    : null;
-  const verifiedSymbol = contractChanged ? '' : String(current.gram_verified_symbol || '');
-  const verifiedName = contractChanged ? '' : String(current.gram_verified_name || '');
+  const contractChanged = nextContractRaw !== current.gram_contract_raw;
+  let contractVerified = contractChanged || !nextContractRaw ? 0 : current.gram_contract_verified;
+  let verifiedDecimals = contractChanged || !nextContractRaw ? null : current.gram_verified_decimals;
+  let verifiedSymbol = contractChanged || !nextContractRaw ? '' : current.gram_verified_symbol;
+  let verifiedName = contractChanged || !nextContractRaw ? '' : current.gram_verified_name;
+  let verificationStatus = contractChanged
+    ? 'NOT CONFIGURED – VERIFICATION REQUIRED'
+    : current.gram_verification_status;
+  let connStatus = contractChanged ? 'NOT_CONNECTED' : current.gram_connection_status;
 
   const hasKey = Boolean(decryptSecret(nextKeyEnc));
-  let nextEnabled =
-    input.gram_enabled !== undefined ? Boolean(input.gram_enabled) : Number(current.gram_enabled) === 1;
+  const nextEnabled =
+    input.gram_enabled !== undefined ? (input.gram_enabled ? 1 : 0) : current.gram_enabled;
 
-  if (contractChanged && input.gram_enabled !== true) {
-    nextEnabled = false;
-  }
-
-  if (nextEnabled) {
-    if (!nextWallet || !hasKey || !nextContractRaw) {
+  if (nextEnabled === 1) {
+    if (!hasKey || !nextWallet || !nextContract) {
       throw new CryptoPaymentError(
-        'Cannot enable GRAM (TON) until Receiving Wallet, TON Center API Key, and GRAM Token Contract Address are configured and verified.',
+        'Cannot enable GRAM (TON) without TON Center API Key, receiving wallet address, and Jetton Master contract address.',
         400,
-        'GRAM_NOT_CONFIGURED'
+        'GRAM_CONFIG_INCOMPLETE'
       );
     }
-    if (!contractVerified || verifiedDecimals === null) {
+    if (contractVerified !== 1) {
       throw new CryptoPaymentError(
-        'NOT CONFIGURED – VERIFICATION REQUIRED: Click "TEST API CONNECTION" first to verify the GRAM Jetton Master contract and decimals via TON Center.',
+        'GRAM Jetton contract must be verified via "TEST API CONNECTION" before enabling GRAM payments.',
         400,
-        'GRAM_VERIFICATION_REQUIRED'
+        'GRAM_CONTRACT_UNVERIFIED'
       );
     }
   }
-
-  const nextVerifStatus =
-    !contractVerified || verifiedDecimals === null || !nextWallet || !hasKey
-      ? 'NOT CONFIGURED – VERIFICATION REQUIRED'
-      : nextEnabled
-      ? 'VERIFIED & ACTIVE'
-      : 'VERIFIED (DISABLED)';
-
-  const nextConnStatus = contractChanged
-    ? 'NOT_CONNECTED'
-    : !nextWallet || !hasKey || !nextContractRaw
-    ? 'NOT_CONNECTED'
-    : String(current.gram_connection_status || 'NOT_CONNECTED');
 
   db.prepare(
     `UPDATE crypto_payment_settings
@@ -896,311 +1007,156 @@ export function updateGramCryptoSettings(
          gram_verified_decimals = ?,
          gram_verified_symbol = ?,
          gram_verified_name = ?,
-         gram_network = 'TON',
          gram_verification_status = ?,
          gram_connection_status = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = 1`
   ).run(
-    nextEnabled ? 1 : 0,
+    nextEnabled,
     nextKeyEnc,
     nextKeyHint,
     nextWallet,
     nextWalletRaw,
     nextContract,
     nextContractRaw,
-    contractVerified ? 1 : 0,
+    contractVerified,
     verifiedDecimals,
     verifiedSymbol,
     verifiedName,
-    nextVerifStatus,
-    nextConnStatus
+    verificationStatus,
+    connStatus
   );
 
   return getCryptoPaymentSettingsPublic(db);
 }
 
-// ============================================================
-// LIVE PROVIDER CONNECTION & CONTRACT VERIFICATION
-// ============================================================
-
-export async function testTronGridConnection(
-  explicitDb?: Database.Database,
-  deps?: CryptoFetchDeps
-): Promise<{ connected: boolean; settings: CryptoPaymentSettingsPublic; message: string }> {
-  const db = getCryptoDb(explicitDb);
-  const fetchFn = deps?.fetchFn || safeServerFetch;
-  const pub = getCryptoPaymentSettingsPublic(db);
-  const apiKey = getDecryptedTronGridApiKey(db);
-
-  if (!pub.usdt_wallet_address || !apiKey) {
-    const err = 'TronGrid API Key and USDT Receiving Wallet Address are both required before testing.';
-    db.prepare(
-      `UPDATE crypto_payment_settings
-       SET usdt_connection_status = 'ERROR', usdt_last_error = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = 1`
-    ).run(err);
-    return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: err };
-  }
-
-  try {
-    const accountUrl = `https://api.trongrid.io/v1/accounts/${encodeURIComponent(pub.usdt_wallet_address)}`;
-    const trc20Url = `https://api.trongrid.io/v1/accounts/${encodeURIComponent(
-      pub.usdt_wallet_address
-    )}/transactions/trc20?limit=1&contract_address=${TRON_USDT_CONTRACT_BASE58}`;
-
-    const [accRes, trc20Res] = await Promise.all([
-      fetchFn(accountUrl, {
-        method: 'GET',
-        headers: { 'TRON-PRO-API-KEY': apiKey, Accept: 'application/json' },
-        allowedHosts: ['api.trongrid.io'],
-        requireHttps: true,
-        timeoutMs: 10_000,
-      }),
-      fetchFn(trc20Url, {
-        method: 'GET',
-        headers: { 'TRON-PRO-API-KEY': apiKey, Accept: 'application/json' },
-        allowedHosts: ['api.trongrid.io'],
-        requireHttps: true,
-        timeoutMs: 10_000,
-      }),
-    ]);
-
-    if (!accRes.ok || !trc20Res.ok) {
-      const code = !accRes.ok ? accRes.status : trc20Res.status;
-      const errMsg = `TronGrid returned HTTP ${code}. Please verify your TronGrid API Key.`;
-      db.prepare(
-        `UPDATE crypto_payment_settings
-         SET usdt_connection_status = 'ERROR', usdt_last_error = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = 1`
-      ).run(errMsg);
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
-    }
-
-    const parsed = JSON.parse(trc20Res.bodyText || '{}') as { success?: boolean; error?: string };
-    if (parsed.success === false) {
-      const errMsg = String(parsed.error || 'TronGrid rejected the API request.');
-      db.prepare(
-        `UPDATE crypto_payment_settings
-         SET usdt_connection_status = 'ERROR', usdt_last_error = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = 1`
-      ).run(errMsg.slice(0, 300));
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
-    }
-
-    const nowIso = new Date(deps?.nowMs || Date.now()).toISOString();
-    const verifStatus = pub.usdt_enabled ? 'READY' : 'VERIFIED (DISABLED)';
-    db.prepare(
-      `UPDATE crypto_payment_settings
-       SET usdt_connection_status = 'CONNECTED',
-           usdt_verification_status = ?,
-           usdt_last_verified_at = ?,
-           usdt_last_error = '',
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = 1`
-    ).run(verifStatus, nowIso);
-
-    return {
-      connected: true,
-      settings: getCryptoPaymentSettingsPublic(db),
-      message: 'TronGrid API and USDT TRC20 receiving wallet verified successfully.',
-    };
-  } catch (err) {
-    const msg =
-      err instanceof SsrfBlockedError
-        ? err.message
-        : err instanceof Error
-        ? err.message
-        : 'Unable to reach TronGrid API.';
-    db.prepare(
-      `UPDATE crypto_payment_settings
-       SET usdt_connection_status = 'ERROR', usdt_last_error = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = 1`
-    ).run(msg.slice(0, 300));
-    return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: msg };
-  }
-}
-
 export async function testTonCenterAndVerifyGramContract(
-  explicitDb?: Database.Database,
-  deps?: CryptoFetchDeps
-): Promise<{ connected: boolean; settings: CryptoPaymentSettingsPublic; message: string }> {
+  explicitDb?: Database.Database
+): Promise<{
+  connected: boolean;
+  contractVerified: boolean;
+  message: string;
+  settings: CryptoPaymentSettingsPublic;
+}> {
   const db = getCryptoDb(explicitDb);
-  const fetchFn = deps?.fetchFn || safeServerFetch;
-  const pub = getCryptoPaymentSettingsPublic(db);
-  const apiKey = getDecryptedTonCenterApiKey(db);
+  const internal = getCryptoPaymentSettingsInternal(db);
 
-  if (!pub.gram_wallet_raw || !pub.gram_contract_raw || !apiKey) {
-    const err =
-      'NOT CONFIGURED – VERIFICATION REQUIRED: TON Center API Key, GRAM Receiving Wallet, and GRAM Token Contract Address are all required.';
+  if (!internal.toncenterApiKey || !internal.row.gram_wallet_address || !internal.row.gram_contract_address) {
+    const errMsg =
+      'Save your TON Center API Key, GRAM receiving wallet address, and GRAM Jetton Master contract address first.';
     db.prepare(
       `UPDATE crypto_payment_settings
-       SET gram_connection_status = 'ERROR',
+       SET gram_connection_status = 'NOT_CONNECTED',
            gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
            gram_contract_verified = 0,
            gram_last_error = ?,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = 1`
-    ).run(err.slice(0, 300));
-    return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: err };
+    ).run(errMsg);
+    return {
+      connected: false,
+      contractVerified: false,
+      message: errMsg,
+      settings: getCryptoPaymentSettingsPublic(db),
+    };
   }
 
   try {
-    const masterUrl = `https://toncenter.com/api/v3/jetton/masters?address=${encodeURIComponent(
-      pub.gram_contract_raw
-    )}&limit=1`;
-    const walletUrl = `https://toncenter.com/api/v3/accountStates?address=${encodeURIComponent(
-      pub.gram_wallet_raw
-    )}`;
+    const baseUrl = getTonCenterBase();
+    const contractAddr = internal.row.gram_contract_address;
+    // Try TON Center v2 getTokenData first (returns jetton_content with decimals, symbol, name)
+    const v2Url = `${baseUrl}/api/v2/getTokenData?address=${encodeURIComponent(contractAddr)}`;
+    const res = await safeServerFetch(v2Url, {
+      method: 'GET',
+      headers: { 'X-API-Key': internal.toncenterApiKey },
+      allowedHosts: ['toncenter.com'],
+      allowLoopbackOverride: getAllowLoopbackOverride(),
+      timeoutMs: 8000,
+    });
 
-    const [masterRes, walletRes] = await Promise.all([
-      fetchFn(masterUrl, {
-        method: 'GET',
-        headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
-        allowedHosts: ['toncenter.com'],
-        requireHttps: true,
-        timeoutMs: 12_000,
-      }),
-      fetchFn(walletUrl, {
-        method: 'GET',
-        headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
-        allowedHosts: ['toncenter.com'],
-        requireHttps: true,
-        timeoutMs: 12_000,
-      }),
-    ]);
-
-    if (!masterRes.ok || !walletRes.ok) {
-      const code = !masterRes.ok ? masterRes.status : walletRes.status;
-      const errMsg = `TON Center API returned HTTP ${code}. Please verify your TON Center API Key.`;
+    if (!res.ok) {
+      const errMsg = `TON Center API returned HTTP ${res.status}. Verify X-API-Key and contract address.`;
       db.prepare(
         `UPDATE crypto_payment_settings
          SET gram_connection_status = 'ERROR',
+             gram_verification_status = 'VERIFICATION FAILED',
              gram_contract_verified = 0,
-             gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
-             gram_enabled = 0,
              gram_last_error = ?,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = 1`
       ).run(errMsg);
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
+      return {
+        connected: false,
+        contractVerified: false,
+        message: errMsg,
+        settings: getCryptoPaymentSettingsPublic(db),
+      };
     }
 
-    const masterJson = JSON.parse(masterRes.bodyText || '{}') as {
-      jetton_masters?: Array<{
-        address?: string;
-        total_supply?: string;
+    const body = JSON.parse(res.bodyText || '{}') as {
+      ok?: boolean;
+      result?: {
+        contract_type?: string;
         jetton_content?: {
-          decimals?: string | number;
-          symbol?: string;
-          name?: string;
-        };
-      }>;
-      metadata?: Record<
-        string,
-        {
-          token_info?: Array<{
-            type?: string;
+          data?: {
             name?: string;
             symbol?: string;
-            extra?: { decimals?: string | number };
-          }>;
-        }
-      >;
+            decimals?: string | number;
+          };
+        };
+        total_supply?: string | number;
+      };
     };
 
-    const master = masterJson.jetton_masters?.[0];
-    if (!master || !master.address) {
-      const errMsg =
-        'GRAM Token Contract Address could not be verified as an active TON Jetton Master on TON Center.';
+    if (!body?.ok || !body?.result) {
+      const errMsg = 'TON Center did not recognize the address as a valid Jetton Master contract.';
       db.prepare(
         `UPDATE crypto_payment_settings
          SET gram_connection_status = 'ERROR',
+             gram_verification_status = 'CONTRACT INVALID',
              gram_contract_verified = 0,
-             gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
-             gram_enabled = 0,
              gram_last_error = ?,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = 1`
       ).run(errMsg);
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
+      return {
+        connected: false,
+        contractVerified: false,
+        message: errMsg,
+        settings: getCryptoPaymentSettingsPublic(db),
+      };
     }
 
-    const masterNorm = validateAndNormalizeTonAddress(master.address);
-    if (!masterNorm.valid || masterNorm.raw !== pub.gram_contract_raw.toLowerCase()) {
-      const errMsg = 'TON Center Jetton Master address did not match the configured GRAM contract.';
-      db.prepare(
-        `UPDATE crypto_payment_settings
-         SET gram_connection_status = 'ERROR',
-             gram_contract_verified = 0,
-             gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
-             gram_enabled = 0,
-             gram_last_error = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = 1`
-      ).run(errMsg);
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
-    }
-
-    // Extract decimals & symbol from TON Center v3 jetton_content OR metadata[addr].token_info
-    const upperRaw = masterNorm.raw.toUpperCase();
-    const metaEntry =
-      masterJson.metadata?.[master.address] ||
-      masterJson.metadata?.[masterNorm.raw] ||
-      masterJson.metadata?.[upperRaw];
-    const tokenInfo = metaEntry?.token_info?.find((t) => t.type === 'jetton_masters') || metaEntry?.token_info?.[0];
-
-    const rawDecimals =
-      master.jetton_content?.decimals !== undefined
-        ? master.jetton_content.decimals
-        : tokenInfo?.extra?.decimals;
-    const parsedDecimals = Number(rawDecimals);
-    if (!Number.isInteger(parsedDecimals) || parsedDecimals < 0 || parsedDecimals > 18) {
-      const errMsg =
-        'Unable to determine verified Jetton decimals from TON Center metadata. Keeping GRAM disabled for safety.';
-      db.prepare(
-        `UPDATE crypto_payment_settings
-         SET gram_connection_status = 'ERROR',
-             gram_contract_verified = 0,
-             gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
-             gram_enabled = 0,
-             gram_last_error = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = 1`
-      ).run(errMsg);
-      return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: errMsg };
-    }
-
-    const symbol = String(
-      master.jetton_content?.symbol || tokenInfo?.symbol || ''
-    )
-      .trim()
-      .slice(0, 32);
-    const name = String(master.jetton_content?.name || tokenInfo?.name || '')
-      .trim()
-      .slice(0, 80);
-
-    const nowIso = new Date(deps?.nowMs || Date.now()).toISOString();
-    const nextVerifStatus = pub.gram_enabled ? 'VERIFIED & ACTIVE' : 'VERIFIED (DISABLED)';
+    const meta = body.result.jetton_content?.data || {};
+    const parsedDecimals =
+      meta.decimals !== undefined && meta.decimals !== null ? Number(meta.decimals) : 9;
+    const safeDecimals =
+      Number.isInteger(parsedDecimals) && parsedDecimals >= 0 && parsedDecimals <= 18
+        ? parsedDecimals
+        : 9;
+    const symbol = (meta.symbol || 'GRAM').trim().slice(0, 24);
+    const name = (meta.name || 'GRAM Jetton').trim().slice(0, 64);
+    const nowIso = new Date().toISOString();
 
     db.prepare(
       `UPDATE crypto_payment_settings
-       SET gram_contract_verified = 1,
+       SET gram_connection_status = 'CONNECTED',
+           gram_verification_status = 'VERIFIED READY',
+           gram_contract_verified = 1,
            gram_verified_decimals = ?,
            gram_verified_symbol = ?,
            gram_verified_name = ?,
-           gram_connection_status = 'CONNECTED',
-           gram_verification_status = ?,
            gram_last_verified_at = ?,
            gram_last_error = '',
            updated_at = CURRENT_TIMESTAMP
        WHERE id = 1`
-    ).run(parsedDecimals, symbol || 'GRAM', name || 'GRAM Jetton', nextVerifStatus, nowIso);
+    ).run(safeDecimals, symbol, name, nowIso);
 
     return {
       connected: true,
+      contractVerified: true,
+      message: `Verified Jetton "${name}" (${symbol}, ${safeDecimals} decimals) via TON Center.`,
       settings: getCryptoPaymentSettingsPublic(db),
-      message: `TON Center connected & Jetton contract verified (${symbol || 'GRAM'}, ${parsedDecimals} decimals).`,
     };
   } catch (err) {
     const msg =
@@ -1208,309 +1164,207 @@ export async function testTonCenterAndVerifyGramContract(
         ? err.message
         : err instanceof Error
         ? err.message
-        : 'Unable to reach TON Center API.';
+        : 'Failed to reach TON Center API.';
     db.prepare(
       `UPDATE crypto_payment_settings
        SET gram_connection_status = 'ERROR',
+           gram_verification_status = 'CONNECTION ERROR',
            gram_contract_verified = 0,
-           gram_verification_status = 'NOT CONFIGURED – VERIFICATION REQUIRED',
-           gram_enabled = 0,
            gram_last_error = ?,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = 1`
-    ).run(msg.slice(0, 300));
-    return { connected: false, settings: getCryptoPaymentSettingsPublic(db), message: msg };
+    ).run(msg.slice(0, 350));
+    return {
+      connected: false,
+      contractVerified: false,
+      message: msg,
+      settings: getCryptoPaymentSettingsPublic(db),
+    };
   }
 }
 
 // ============================================================
-// LIVE EXCHANGE RATE LOOKUP (SERVER-SIDE ONLY, CONTRACT-KEYED)
+// LIVE EXCHANGE RATE QUOTING (USD <-> USDT / GRAM)
 // ============================================================
 
-export async function fetchLiveGramUsdRate(
-  contractBounceableOrRaw: string,
-  deps?: CryptoFetchDeps
-): Promise<{ priceUsd: number; source: string; fetchedAt: string }> {
-  const norm = validateAndNormalizeTonAddress(contractBounceableOrRaw);
-  if (!norm.valid) {
-    throw new CryptoPaymentError('Verified GRAM token contract is required for exchange rate lookup.', 400);
+export async function fetchCryptoUsdRate(
+  currency: 'USDT' | 'GRAM',
+  contractAddress?: string
+): Promise<{ rateUsd: number; source: string; fetchedAtIso: string }> {
+  const fetchedAtIso = new Date().toISOString();
+  if (currency === 'USDT') {
+    return {
+      rateUsd: 1.0,
+      source: 'USDT_USD_PARITY',
+      fetchedAtIso,
+    };
   }
-  const fetchFn = deps?.fetchFn || safeServerFetch;
-  const nowIso = new Date(deps?.nowMs || Date.now()).toISOString();
 
-  const validateRate = (val: unknown): number | null => {
-    const n = Number(val);
-    if (!Number.isFinite(n) || n <= 0 || n > 100_000) return null;
-    return n;
-  };
+  const testOverride = (process.env.CRYPTO_TEST_GRAM_USD_PRICE || '').trim();
+  if (testOverride && process.env.NODE_ENV !== 'production') {
+    const parsed = Number(testOverride);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return {
+        rateUsd: parsed,
+        source: 'TEST_PRICE_FEED',
+        fetchedAtIso,
+      };
+    }
+  }
 
-  // Provider 1: STON.fi DEX API keyed by exact Jetton Master contract address
-  try {
-    const res = await fetchFn(
-      `https://api.ston.fi/v1/assets/${encodeURIComponent(norm.bounceable)}`,
-      {
+  const cleanContract = (contractAddress || '').trim();
+  if (cleanContract) {
+    try {
+      const geckoTermUrl = `https://api.geckoterminal.com/api/v2/networks/ton/tokens/${encodeURIComponent(
+        cleanContract
+      )}`;
+      const res = await safeServerFetch(geckoTermUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        allowedHosts: ['api.ston.fi'],
-        requireHttps: true,
+        allowedHosts: ['api.geckoterminal.com'],
+        allowLoopbackOverride: getAllowLoopbackOverride(),
         timeoutMs: 6000,
-      }
-    );
-    if (res.ok) {
-      const json = JSON.parse(res.bodyText || '{}') as {
-        asset?: { dex_price_usd?: string | number; dex_usd_price?: string | number; contract_address?: string };
-      };
-      const returnedAddr = json.asset?.contract_address
-        ? validateAndNormalizeTonAddress(json.asset.contract_address)
-        : null;
-      if (!returnedAddr || (returnedAddr.valid && returnedAddr.raw === norm.raw)) {
-        const price = validateRate(json.asset?.dex_price_usd ?? json.asset?.dex_usd_price);
-        if (price !== null) {
-          return { priceUsd: price, source: 'STON.fi', fetchedAt: nowIso };
+      });
+      if (res.ok) {
+        const json = JSON.parse(res.bodyText || '{}') as {
+          data?: { attributes?: { price_usd?: string } };
+        };
+        const price = Number(json?.data?.attributes?.price_usd);
+        if (Number.isFinite(price) && price > 0) {
+          return {
+            rateUsd: price,
+            source: 'GeckoTerminal_TON',
+            fetchedAtIso,
+          };
         }
+      }
+    } catch {
+      // Fall through to CoinGecko
+    }
+  }
+
+  try {
+    const cgUrl = cleanContract
+      ? `https://api.coingecko.com/api/v3/simple/token_price/ton?contract_addresses=${encodeURIComponent(
+          cleanContract
+        )}&vs_currencies=usd`
+      : `https://api.coingecko.com/api/v3/simple/price?ids=gram&vs_currencies=usd`;
+    const res = await safeServerFetch(cgUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      allowedHosts: ['api.coingecko.com'],
+      allowLoopbackOverride: getAllowLoopbackOverride(),
+      timeoutMs: 6000,
+    });
+    if (res.ok) {
+      const json = JSON.parse(res.bodyText || '{}') as Record<string, { usd?: number }>;
+      const firstKey = Object.keys(json)[0];
+      const price = firstKey ? Number(json[firstKey]?.usd) : NaN;
+      if (Number.isFinite(price) && price > 0) {
+        return {
+          rateUsd: price,
+          source: 'CoinGecko',
+          fetchedAtIso,
+        };
       }
     }
   } catch {
-    // Fallback to next verified provider
-  }
-
-  // Provider 2: GeckoTerminal TON token API keyed by exact Jetton contract
-  for (const addrCandidate of [norm.bounceable, norm.raw]) {
-    try {
-      const res = await fetchFn(
-        `https://api.geckoterminal.com/api/v2/networks/ton/tokens/${encodeURIComponent(addrCandidate)}`,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          allowedHosts: ['api.geckoterminal.com'],
-          requireHttps: true,
-          timeoutMs: 6000,
-        }
-      );
-      if (res.ok) {
-        const json = JSON.parse(res.bodyText || '{}') as {
-          data?: { attributes?: { price_usd?: string | number; address?: string } };
-        };
-        const price = validateRate(json.data?.attributes?.price_usd);
-        if (price !== null) {
-          return { priceUsd: price, source: 'GeckoTerminal', fetchedAt: nowIso };
-        }
-      }
-    } catch {
-      // Fallback
-    }
-  }
-
-  // Provider 3: CoinGecko contract-keyed TON token price API
-  for (const addrCandidate of [norm.bounceable, norm.raw]) {
-    try {
-      const res = await fetchFn(
-        `https://api.coingecko.com/api/v3/simple/token_price/ton?contract_addresses=${encodeURIComponent(
-          addrCandidate
-        )}&vs_currencies=usd`,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          allowedHosts: ['api.coingecko.com'],
-          requireHttps: true,
-          timeoutMs: 6000,
-        }
-      );
-      if (res.ok) {
-        const json = JSON.parse(res.bodyText || '{}') as Record<string, { usd?: number }>;
-        const entry =
-          json[addrCandidate] ||
-          json[addrCandidate.toLowerCase()] ||
-          json[norm.bounceable] ||
-          json[norm.raw];
-        const price = validateRate(entry?.usd);
-        if (price !== null) {
-          return { priceUsd: price, source: 'CoinGecko', fetchedAt: nowIso };
-        }
-      }
-    } catch {
-      // Fallback
-    }
+    // Handled below
   }
 
   throw new CryptoPaymentError(
-    'Unable to retrieve a reliable live GRAM/USD market rate right now. Please try again shortly or use another payment method.',
+    'Unable to fetch a live GRAM/USD market price quote at this moment. Please try again shortly or pay with USDT TRC20.',
     503,
-    'GRAM_RATE_UNAVAILABLE'
+    'EXCHANGE_RATE_UNAVAILABLE'
   );
 }
 
 // ============================================================
-// INVENTORY RESERVATION & EXPIRATION MAINTENANCE
+// CUSTOMER AVAILABILITY & WEBSITE ORDER CREATION
 // ============================================================
 
-export function releaseExpiredCryptoOrders(
-  explicitDb?: Database.Database,
-  nowMs?: number
-): number {
+export function getCustomerCryptoAvailability(explicitDb?: Database.Database) {
   const db = getCryptoDb(explicitDb);
-  const nowIso = new Date(nowMs || Date.now()).toISOString();
-
-  const tx = db.transaction(() => {
-    const expiredOrders = db
-      .prepare(
-        `SELECT id, order_uid, package_ref_key, delivered_code_id
-         FROM crypto_payment_orders
-         WHERE status IN ('PENDING PAYMENT', 'VERIFYING PAYMENT')
-           AND expires_at <= ?`
-      )
-      .all(nowIso) as Array<{
-      id: number;
-      order_uid: string;
-      package_ref_key: string;
-      delivered_code_id: number | null;
-    }>;
-
-    let releasedCount = 0;
-    for (const ord of expiredOrders) {
-      const res = db
-        .prepare(
-          `UPDATE crypto_payment_orders
-           SET status = 'EXPIRED',
-               delivery_status = CASE WHEN delivery_status = 'RESERVED' THEN 'RELEASED' ELSE delivery_status END,
-               verification_note = CASE
-                 WHEN verification_note = '' THEN 'Order expired without verified payment.'
-                 ELSE verification_note
-               END,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = ? AND status IN ('PENDING PAYMENT', 'VERIFYING PAYMENT')`
-        )
-        .run(ord.id);
-
-      if (res.changes === 1) {
-        releasedCount += 1;
-        // Release any reserved package_codes back to AVAILABLE
-        const codeUpd = db
-          .prepare(
-            `UPDATE package_codes
-             SET status = 'AVAILABLE',
-                 payment_method = '',
-                 payment_reference = '',
-                 assigned_customer_id = NULL,
-                 assigned_customer_code = '',
-                 reserved_at = NULL,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE section = 'USDT'
-               AND payment_reference = ?
-               AND status = 'RESERVED'`
-          )
-          .run(ord.order_uid);
-
-        if (codeUpd.changes > 0) {
-          db.prepare(
-            `INSERT INTO package_code_delivery_history
-             (code_id, section, package_ref_key, action, payment_reference, details)
-             VALUES (?, 'USDT', ?, 'RESERVATION_RELEASED', ?, ?)`
-          ).run(
-            ord.delivered_code_id,
-            ord.package_ref_key,
-            ord.order_uid,
-            `Released reserved code back to AVAILABLE after crypto order ${ord.order_uid} expired.`
-          );
-        }
-      }
-    }
-
-    return releasedCount;
-  });
-
-  return tx.immediate();
-}
-
-export interface CustomerCryptoOptionsResponse {
-  methods: Array<{
-    key: CryptoPaymentMethod;
-    label: string;
-    currency: CryptoCurrency;
-    network: string;
-    decimals: number;
-    enabled: boolean;
-  }>;
-  packages: Array<
-    UsdtPackageRow & {
-      computed_website_stars: number;
-      available_codes_count: number;
-      in_stock: boolean;
-    }
-  >;
-}
-
-export function getCustomerCryptoAvailability(
-  explicitDb?: Database.Database,
-  nowMs?: number
-): CustomerCryptoOptionsResponse {
-  const db = getCryptoDb(explicitDb);
-  releaseExpiredCryptoOrders(db, nowMs);
-
-  const pub = getCryptoPaymentSettingsPublic(db);
+  const internal = getCryptoPaymentSettingsInternal(db);
   const pkgSettings = getPackageCodeSettings(db);
 
-  const methods: CustomerCryptoOptionsResponse['methods'] = [];
-  if (pub.usdt_enabled && pub.usdt_wallet_address && pub.has_trongrid_api_key) {
-    methods.push({
-      key: 'USDT_TRC20',
-      label: 'USDT – TRON TRC20',
-      currency: 'USDT',
-      network: 'TRON TRC20',
-      decimals: TRON_USDT_DECIMALS,
-      enabled: true,
-    });
-  }
-  if (
-    pub.gram_enabled &&
-    pub.gram_contract_verified &&
-    pub.gram_verified_decimals !== null &&
-    pub.gram_wallet_raw &&
-    pub.has_toncenter_api_key
-  ) {
-    methods.push({
-      key: 'GRAM_TON',
-      label: 'GRAM – TON',
-      currency: 'GRAM',
-      network: 'TON',
-      decimals: pub.gram_verified_decimals,
-      enabled: true,
-    });
-  }
-
-  const pkgs = db
+  const usdtPkgs = db
     .prepare(
-      `SELECT u.*,
-        (SELECT COUNT(*)
-         FROM package_codes c
-         WHERE c.section = 'USDT'
-           AND c.package_ref_key = CAST(u.id AS TEXT)
-           AND c.status = 'AVAILABLE') AS available_codes_count
-       FROM usdt_packages u
-       WHERE u.is_active = 1
-       ORDER BY u.sort_order ASC, u.usdt_amount ASC, u.id ASC`
+      `SELECT id, package_code, name, usdt_amount, is_active, sort_order
+       FROM usdt_packages
+       WHERE is_active = 1
+       ORDER BY sort_order ASC, usdt_amount ASC, id ASC`
     )
-    .all() as Array<UsdtPackageRow & { available_codes_count: number }>;
+    .all() as UsdtPackageRow[];
 
-  return {
-    methods,
-    packages: pkgs.map((p) => ({
-      ...p,
-      available_codes_count: Number(p.available_codes_count || 0),
-      in_stock: Number(p.available_codes_count || 0) > 0,
+  const stockRows = db
+    .prepare(
+      `SELECT package_ref_key, COUNT(*) as available_cnt
+       FROM package_codes
+       WHERE section = 'USDT' AND status = 'AVAILABLE'
+       GROUP BY package_ref_key`
+    )
+    .all() as { package_ref_key: string; available_cnt: number }[];
+
+  const stockMap = new Map<string, number>();
+  for (const r of stockRows) {
+    stockMap.set(r.package_ref_key, Number(r.available_cnt) || 0);
+  }
+
+  const packages = usdtPkgs.map((p) => {
+    const avail = stockMap.get(String(p.id)) || 0;
+    return {
+      id: p.id,
+      package_code: p.package_code,
+      name: p.name,
+      usdt_amount: p.usdt_amount,
       computed_website_stars: computeWebsiteStarsFromUsdt(
         p.usdt_amount,
         pkgSettings.stars_unit_amount,
         pkgSettings.usd_per_stars_unit,
         pkgSettings.usdt_rounding_mode
       ),
-    })),
-  };
+      available_codes_count: avail,
+      in_stock: avail > 0,
+    };
+  });
+
+  const methods = [
+    {
+      key: 'USDT_TRC20' as const,
+      label: 'USDT (TRON TRC20)',
+      currency: 'USDT' as const,
+      network: internal.row.usdt_network || 'TRON TRC20',
+      decimals: USDT_TRC20_DECIMALS,
+      enabled: internal.usdtReady,
+    },
+    {
+      key: 'GRAM_TON' as const,
+      label: 'GRAM (TON)',
+      currency: 'GRAM' as const,
+      network: internal.row.gram_network || 'TON',
+      decimals: internal.row.gram_verified_decimals ?? 9,
+      enabled: internal.gramReady,
+    },
+  ];
+
+  return { methods, packages };
 }
 
-// ============================================================
-// ORDER CREATION (SERVER-SIDE RATE, STOCK CHECK, RESERVATION)
-// ============================================================
+function expireStaleCryptoOrders(db: Database.Database): void {
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE crypto_payment_orders
+     SET status = 'EXPIRED',
+         verification_note = CASE
+           WHEN verification_note = '' THEN 'Payment window expired before verified confirmation.'
+           ELSE verification_note
+         END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE status IN ('PENDING PAYMENT', 'VERIFYING PAYMENT')
+       AND expires_at <= ?`
+  ).run(nowIso);
+}
 
 export async function createCryptoPaymentOrder(
   input: {
@@ -1521,1799 +1375,1280 @@ export async function createCryptoPaymentOrder(
     paymentMethod: CryptoPaymentMethod;
     expectedSenderAddress?: string;
   },
-  explicitDb?: Database.Database,
-  deps?: CryptoFetchDeps
+  explicitDb?: Database.Database
 ): Promise<CryptoPaymentOrderRow> {
   const db = getCryptoDb(explicitDb);
-  const nowMs = deps?.nowMs || Date.now();
-  releaseExpiredCryptoOrders(db, nowMs);
+  expireStaleCryptoOrders(db);
+  const internal = getCryptoPaymentSettingsInternal(db);
 
-  const pub = getCryptoPaymentSettingsPublic(db);
-  const pkgSettings = getPackageCodeSettings(db);
-
-  if (input.paymentMethod !== 'USDT_TRC20' && input.paymentMethod !== 'GRAM_TON') {
-    throw new CryptoPaymentError('Unsupported cryptocurrency payment method.', 400, 'INVALID_METHOD');
+  if (input.paymentMethod === 'USDT_TRC20' && !internal.usdtReady) {
+    throw new CryptoPaymentError(
+      'USDT (TRON TRC20) payments are currently disabled or not fully configured.',
+      400,
+      'USDT_NOT_AVAILABLE'
+    );
+  }
+  if (input.paymentMethod === 'GRAM_TON' && !internal.gramReady) {
+    throw new CryptoPaymentError(
+      'GRAM (TON) payments are currently disabled or not fully verified.',
+      400,
+      'GRAM_NOT_AVAILABLE'
+    );
   }
 
-  let validatedSender = '';
-  if (input.expectedSenderAddress && input.expectedSenderAddress.trim()) {
-    if (input.paymentMethod === 'USDT_TRC20') {
-      const check = validateAndNormalizeTronAddress(input.expectedSenderAddress.trim());
-      if (!check.valid) {
-        throw new CryptoPaymentError(
-          `Invalid sender wallet address: ${check.reason}`,
-          400,
-          'INVALID_SENDER_ADDRESS'
-        );
-      }
-      validatedSender = check.hex41;
-    } else {
-      const check = validateAndNormalizeTonAddress(input.expectedSenderAddress.trim());
-      if (!check.valid) {
-        throw new CryptoPaymentError(
-          `Invalid sender wallet address: ${check.reason}`,
-          400,
-          'INVALID_SENDER_ADDRESS'
-        );
-      }
-      validatedSender = check.raw;
-    }
-  }
-
-  // Validate method enabled & configured
-  if (input.paymentMethod === 'USDT_TRC20') {
-    if (!pub.usdt_enabled || !pub.usdt_wallet_address || !pub.has_trongrid_api_key) {
-      throw new CryptoPaymentError(
-        'USDT (TRON TRC20) payments are not currently enabled or configured.',
-        503,
-        'PAYMENT_METHOD_UNAVAILABLE'
-      );
-    }
-  } else {
-    if (
-      !pub.gram_enabled ||
-      !pub.gram_contract_verified ||
-      pub.gram_verified_decimals === null ||
-      !pub.gram_wallet_raw ||
-      !pub.has_toncenter_api_key
-    ) {
-      throw new CryptoPaymentError(
-        'GRAM (TON) payments are currently NOT CONFIGURED – VERIFICATION REQUIRED.',
-        503,
-        'GRAM_VERIFICATION_REQUIRED'
-      );
-    }
-  }
-
-  // Look up active USD package before external rate call
-  const pkgPrecheck = db
+  const pkg = db
     .prepare('SELECT * FROM usdt_packages WHERE id = ? AND is_active = 1')
     .get(input.packageId) as UsdtPackageRow | undefined;
-  if (!pkgPrecheck) {
-    throw new CryptoPaymentError('Selected cryptocurrency package was not found or is inactive.', 404, 'PACKAGE_NOT_FOUND');
+  if (!pkg) {
+    throw new CryptoPaymentError('Selected cryptocurrency package not found.', 404, 'PACKAGE_NOT_FOUND');
   }
 
-  // Pre-check available codes before hitting rate API (atomic check also repeats inside tx!)
-  const preStock = db
-    .prepare(
-      `SELECT COUNT(*) as cnt FROM package_codes
-       WHERE section = 'USDT' AND package_ref_key = ? AND status = 'AVAILABLE'`
-    )
-    .get(String(pkgPrecheck.id)) as { cnt: number };
-  if (preStock.cnt <= 0) {
+  const availCnt = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM package_codes
+         WHERE section = 'USDT' AND package_ref_key = ? AND status = 'AVAILABLE'`
+      )
+      .get(String(pkg.id)) as { cnt: number }
+  ).cnt;
+  if (availCnt <= 0) {
     throw new CryptoPaymentError(
-      'OUT OF STOCK: There are currently no available codes for this package. Please try again later.',
+      'There are currently no available codes in stock for this package.',
       409,
-      'OUT_OF_STOCK'
+      'NO_CODES_AVAILABLE'
     );
   }
 
-  // Compute exact expected amount using BigInt + verified decimals
-  let currency: CryptoCurrency;
-  let network: string;
-  let tokenContractAddress: string;
-  let tokenContractRaw: string;
-  let receivingWalletAddress: string;
-  let receivingWalletCanonical: string;
-  let tokenDecimals: number;
-  let expectedAmountRawBig: bigint;
-  let expectedAmountDisplay: string;
-  let exchangeRateUsd: number;
-  let exchangeRateSource: string;
-  let exchangeRateFetchedAt: string | null;
-  let quoteExpiresAt: string | null;
-  let expiresAt: string;
-
-  if (input.paymentMethod === 'USDT_TRC20') {
-    currency = 'USDT';
-    network = 'TRON TRC20';
-    tokenContractAddress = TRON_USDT_CONTRACT_BASE58;
-    tokenContractRaw = TRON_USDT_CONTRACT_HEX41;
-    receivingWalletAddress = pub.usdt_wallet_address;
-    receivingWalletCanonical = pub.usdt_wallet_hex;
-    tokenDecimals = TRON_USDT_DECIMALS;
-    expectedAmountRawBig = decimalStringToBaseUnits(pkgPrecheck.usdt_amount.toFixed(2), TRON_USDT_DECIMALS);
-    expectedAmountDisplay = formatBaseUnits(expectedAmountRawBig, TRON_USDT_DECIMALS, 2);
-    exchangeRateUsd = 1.0;
-    exchangeRateSource = 'USD_PEGGED';
-    exchangeRateFetchedAt = new Date(nowMs).toISOString();
-    expiresAt = new Date(nowMs + 25 * 60_000).toISOString();
-    quoteExpiresAt = expiresAt;
-  } else {
-    const rate = await fetchLiveGramUsdRate(pub.gram_contract_address || pub.gram_contract_raw, deps);
-    currency = 'GRAM';
-    network = 'TON';
-    tokenContractAddress = pub.gram_contract_address;
-    tokenContractRaw = pub.gram_contract_raw;
-    receivingWalletAddress = pub.gram_wallet_address;
-    receivingWalletCanonical = pub.gram_wallet_raw;
-    tokenDecimals = pub.gram_verified_decimals!;
-    expectedAmountRawBig = usdToBaseUnits(pkgPrecheck.usdt_amount, rate.priceUsd, tokenDecimals);
-    if (expectedAmountRawBig <= 0n) {
-      throw new CryptoPaymentError('Calculated GRAM payment amount was zero.', 503, 'GRAM_RATE_UNAVAILABLE');
+  let cleanSender = (input.expectedSenderAddress || '').trim();
+  if (cleanSender) {
+    if (input.paymentMethod === 'USDT_TRC20' && !isValidTronAddress(cleanSender)) {
+      throw new CryptoPaymentError('Invalid TRON sender wallet address.', 400, 'INVALID_SENDER_ADDRESS');
     }
-    expectedAmountDisplay = formatBaseUnits(expectedAmountRawBig, tokenDecimals, Math.min(4, tokenDecimals));
-    exchangeRateUsd = rate.priceUsd;
-    exchangeRateSource = rate.source;
-    exchangeRateFetchedAt = rate.fetchedAt;
-    // Short quote window (15 min) protects against volatility
-    quoteExpiresAt = new Date(nowMs + 15 * 60_000).toISOString();
-    expiresAt = quoteExpiresAt;
+    if (input.paymentMethod === 'GRAM_TON' && !isValidTonAddress(cleanSender)) {
+      throw new CryptoPaymentError('Invalid TON sender wallet address.', 400, 'INVALID_SENDER_ADDRESS');
+    }
   }
 
-  const createdOrder = db.transaction(() => {
-    releaseExpiredCryptoOrders(db, nowMs);
+  const pkgSettings = getPackageCodeSettings(db);
+  const creditedStars = computeWebsiteStarsFromUsdt(
+    pkg.usdt_amount,
+    pkgSettings.stars_unit_amount,
+    pkgSettings.usd_per_stars_unit,
+    pkgSettings.usdt_rounding_mode
+  );
 
-    const openOrdersCount = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as cnt FROM crypto_payment_orders
-           WHERE user_id = ? AND status IN ('PENDING PAYMENT', 'VERIFYING PAYMENT')`
-        )
-        .get(input.userId) as { cnt: number }
-    ).cnt;
-    if (openOrdersCount >= 5) {
-      throw new CryptoPaymentError(
-        'You already have 5 active pending crypto orders. Please complete or wait for existing orders to expire before creating another.',
-        429,
-        'TOO_MANY_PENDING_ORDERS'
-      );
-    }
+  const currency: 'USDT' | 'GRAM' = input.paymentMethod === 'USDT_TRC20' ? 'USDT' : 'GRAM';
+  const decimals =
+    input.paymentMethod === 'USDT_TRC20'
+      ? USDT_TRC20_DECIMALS
+      : internal.row.gram_verified_decimals ?? 9;
 
-    const pkg = db
-      .prepare('SELECT * FROM usdt_packages WHERE id = ? AND is_active = 1')
-      .get(input.packageId) as UsdtPackageRow | undefined;
-    if (!pkg) {
-      throw new CryptoPaymentError('Selected package is no longer active.', 404, 'PACKAGE_NOT_FOUND');
-    }
+  const rate = await fetchCryptoUsdRate(
+    currency,
+    input.paymentMethod === 'GRAM_TON' ? internal.row.gram_contract_address : undefined
+  );
+  const { expectedRaw, expectedDisplay } = usdAmountToRawTokenUnits(
+    pkg.usdt_amount,
+    rate.rateUsd,
+    decimals
+  );
 
-    const refKey = String(pkg.id);
-    const codeCandidate = db
-      .prepare(
-        `SELECT * FROM package_codes
-         WHERE section = 'USDT' AND package_ref_key = ? AND status = 'AVAILABLE'
-         ORDER BY id ASC LIMIT 1`
-      )
-      .get(refKey) as PackageCodeRow | undefined;
+  const orderUid = `CRP-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+  const paymentMemo = `ETX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const expiresAtIso = new Date(Date.now() + CRYPTO_ORDER_EXPIRATION_MS).toISOString();
 
-    if (!codeCandidate) {
-      throw new CryptoPaymentError(
-        'OUT OF STOCK: There are currently no available codes for this package. Please try again later.',
-        409,
-        'OUT_OF_STOCK'
-      );
-    }
+  const network =
+    input.paymentMethod === 'USDT_TRC20'
+      ? internal.row.usdt_network || 'TRON TRC20'
+      : internal.row.gram_network || 'TON';
+  const tokenContractAddress =
+    input.paymentMethod === 'USDT_TRC20'
+      ? internal.row.usdt_contract_address || USDT_TRC20_CONTRACT
+      : internal.row.gram_contract_address;
+  const tokenContractRaw =
+    input.paymentMethod === 'USDT_TRC20'
+      ? tronAddressToHex(tokenContractAddress) || tokenContractAddress
+      : internal.row.gram_contract_raw || tonAddressToRaw(tokenContractAddress) || tokenContractAddress;
+  const receivingWallet =
+    input.paymentMethod === 'USDT_TRC20'
+      ? internal.row.usdt_wallet_address
+      : internal.row.gram_wallet_address;
+  const receivingCanonical =
+    input.paymentMethod === 'USDT_TRC20'
+      ? internal.row.usdt_wallet_hex || tronAddressToHex(receivingWallet) || receivingWallet
+      : internal.row.gram_wallet_raw || tonAddressToRaw(receivingWallet) || receivingWallet;
 
-    const orderUid = generateCryptoOrderUid();
-    const memo = generateCryptoMemo(currency === 'USDT' ? 'TR' : 'TG');
-    const nowIso = new Date(nowMs).toISOString();
-    const creditedStars = computeWebsiteStarsFromUsdt(
-      pkg.usdt_amount,
-      pkgSettings.stars_unit_amount,
-      pkgSettings.usd_per_stars_unit,
-      pkgSettings.usdt_rounding_mode
-    );
-
-    const reserveUpd = db
-      .prepare(
-        `UPDATE package_codes
-         SET status = 'RESERVED',
-             payment_method = ?,
-             payment_reference = ?,
-             assigned_customer_id = ?,
-             assigned_customer_code = ?,
-             reserved_at = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND status = 'AVAILABLE'`
-      )
-      .run(
-        input.paymentMethod,
-        orderUid,
-        input.userId,
-        input.userCode,
-        nowIso,
-        codeCandidate.id
-      );
-
-    if (reserveUpd.changes !== 1) {
-      throw new CryptoPaymentError(
-        'OUT OF STOCK: Another customer just reserved the last available code. Please try again later.',
-        409,
-        'OUT_OF_STOCK'
-      );
-    }
-
-    const ins = db
-      .prepare(
-        `INSERT INTO crypto_payment_orders (
-          order_uid, user_id, user_code_snapshot, username_snapshot,
-          usdt_package_id, package_ref_key, package_name_snapshot,
-          usd_price_snapshot, credited_stars_snapshot,
-          payment_method, currency, network,
-          token_contract_address, token_contract_raw,
-          receiving_wallet_address, receiving_wallet_canonical,
-          expected_sender_address, payment_memo,
-          expected_amount_display, expected_amount_raw, token_decimals,
-          exchange_rate_usd, exchange_rate_source, exchange_rate_fetched_at,
-          quote_expires_at, status, delivery_status, delivered_code_id,
-          created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING PAYMENT', 'RESERVED', ?, ?, ?)`
-      )
-      .run(
-        orderUid,
-        input.userId,
-        input.userCode,
-        input.username,
-        pkg.id,
-        refKey,
-        pkg.name,
-        pkg.usdt_amount,
-        creditedStars,
-        input.paymentMethod,
-        currency,
-        network,
-        tokenContractAddress,
-        tokenContractRaw,
-        receivingWalletAddress,
-        receivingWalletCanonical,
-        validatedSender,
-        memo,
-        expectedAmountDisplay,
-        expectedAmountRawBig.toString(),
-        tokenDecimals,
-        exchangeRateUsd,
-        exchangeRateSource,
-        exchangeRateFetchedAt,
-        quoteExpiresAt,
-        codeCandidate.id,
-        nowIso,
-        expiresAt
-      );
-
-    const newOrderId = Number(ins.lastInsertRowid);
-
-    db.prepare(
-      `INSERT INTO package_code_delivery_history
-       (code_id, section, package_ref_key, action, customer_id, customer_code, payment_method, payment_reference, details)
-       VALUES (?, 'USDT', ?, 'RESERVED', ?, ?, ?, ?, ?)`
-    ).run(
-      codeCandidate.id,
-      refKey,
+  const info = db
+    .prepare(
+      `INSERT INTO crypto_payment_orders (
+         order_uid, user_id, user_code_snapshot, username_snapshot,
+         usdt_package_id, package_ref_key, package_name_snapshot,
+         usd_price_snapshot, credited_stars_snapshot,
+         payment_method, currency, network,
+         token_contract_address, token_contract_raw,
+         receiving_wallet_address, receiving_wallet_canonical,
+         expected_sender_address, payment_memo,
+         expected_amount_display, expected_amount_raw, token_decimals,
+         exchange_rate_usd, exchange_rate_source, exchange_rate_fetched_at, quote_expires_at,
+         status, delivery_status, expires_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING PAYMENT', 'NONE', ?)`
+    )
+    .run(
+      orderUid,
       input.userId,
       input.userCode,
+      input.username,
+      pkg.id,
+      String(pkg.id),
+      pkg.name,
+      pkg.usdt_amount,
+      creditedStars,
       input.paymentMethod,
-      orderUid,
-      `Reserved code for ${input.paymentMethod} order ${orderUid} (${expectedAmountDisplay} ${currency}).`
+      currency,
+      network,
+      tokenContractAddress,
+      tokenContractRaw,
+      receivingWallet,
+      receivingCanonical,
+      cleanSender,
+      paymentMemo,
+      expectedDisplay,
+      expectedRaw,
+      decimals,
+      rate.rateUsd,
+      rate.source,
+      rate.fetchedAtIso,
+      expiresAtIso,
+      expiresAtIso
     );
 
-    return db
-      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-      .get(newOrderId) as CryptoPaymentOrderRow;
-  }).immediate();
-
-  return createdOrder;
-}
-
-export function sanitizeCryptoOrderForCustomer(order: CryptoPaymentOrderRow): CryptoPaymentOrderRow {
-  // Never expose reserved code BEFORE status === 'CODE DELIVERED'
-  return {
-    ...order,
-    delivered_code_snapshot: order.status === 'CODE DELIVERED' ? order.delivered_code_snapshot : '',
-  };
+  return db
+    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as CryptoPaymentOrderRow;
 }
 
 export function listCustomerCryptoOrders(
   userId: number,
-  explicitDb?: Database.Database,
-  nowMs?: number
+  explicitDb?: Database.Database
 ): CryptoPaymentOrderRow[] {
   const db = getCryptoDb(explicitDb);
-  releaseExpiredCryptoOrders(db, nowMs);
-  const rows = db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+  expireStaleCryptoOrders(db);
+  return db
+    .prepare(
+      `SELECT * FROM crypto_payment_orders
+       WHERE user_id = ?
+       ORDER BY id DESC
+       LIMIT 50`
+    )
     .all(userId) as CryptoPaymentOrderRow[];
-  return rows.map(sanitizeCryptoOrderForCustomer);
 }
 
 export function getCustomerCryptoOrder(
   userId: number,
   orderUid: string,
-  explicitDb?: Database.Database,
-  nowMs?: number
+  explicitDb?: Database.Database
 ): CryptoPaymentOrderRow {
   const db = getCryptoDb(explicitDb);
-  releaseExpiredCryptoOrders(db, nowMs);
+  expireStaleCryptoOrders(db);
   const row = db
     .prepare('SELECT * FROM crypto_payment_orders WHERE order_uid = ? AND user_id = ?')
     .get(orderUid, userId) as CryptoPaymentOrderRow | undefined;
   if (!row) {
-    throw new CryptoPaymentError('Crypto payment order not found.', 404, 'ORDER_NOT_FOUND');
+    throw new CryptoPaymentError('Cryptocurrency payment order not found.', 404, 'ORDER_NOT_FOUND');
   }
-  return sanitizeCryptoOrderForCustomer(row);
+  return row;
 }
 
-// ============================================================
-// SHARED ATOMIC DELIVERY ENGINE (CALLED ONLY ON VERIFIED PAYMENT)
-// ============================================================
+export function listCryptoOrdersForAdmin(
+  filters: {
+    status?: string;
+    method?: string;
+    q?: string;
+    limit?: number;
+  } = {},
+  explicitDb?: Database.Database
+): CryptoPaymentOrderRow[] {
+  const db = getCryptoDb(explicitDb);
+  expireStaleCryptoOrders(db);
 
-function finalizeVerifiedPaymentAndDeliverCodeTx(
-  db: Database.Database,
-  params: {
-    orderId: number;
-    txHash: string;
-    network: string;
-    tokenContractRaw: string;
-    fromAddress: string;
-    toAddress: string;
-    receivedAmountRaw: string;
-    receivedAmountDisplay: string;
-    confirmations: number;
-    rawSummaryJson: string;
-    note: string;
-    nowIso: string;
-    adminUsername?: string;
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (filters.status && filters.status !== 'ALL') {
+    clauses.push('status = ?');
+    binds.push(filters.status.trim().toUpperCase());
   }
-): CryptoPaymentOrderRow {
-  const order = db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-    .get(params.orderId) as CryptoPaymentOrderRow | undefined;
-
-  if (!order) {
-    throw new CryptoPaymentError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  if (filters.method && filters.method !== 'ALL') {
+    clauses.push('payment_method = ?');
+    binds.push(filters.method.trim().toUpperCase());
   }
-
-  // Idempotent return if already delivered for the same tx
-  if (order.status === 'CODE DELIVERED' && order.verified_tx_hash === params.txHash) {
-    return order;
-  }
-
-  const retryingInventoryDelivery =
-    order.status === 'PAYMENT CONFIRMED' &&
-    order.delivery_status === 'NEEDS_ADMIN_CODE_RESOLUTION' &&
-    order.verified_tx_hash === params.txHash;
-
-  if (
-    order.status === 'CODE DELIVERED' ||
-    (order.status === 'PAYMENT CONFIRMED' && !retryingInventoryDelivery)
-  ) {
-    throw new CryptoPaymentError(
-      'Payment for this order has already been confirmed.',
-      409,
-      'ALREADY_CONFIRMED'
+  if (filters.q && filters.q.trim()) {
+    const like = `%${filters.q.trim().toLowerCase()}%`;
+    clauses.push(
+      `(LOWER(order_uid) LIKE ? OR LOWER(user_code_snapshot) LIKE ? OR LOWER(username_snapshot) LIKE ? OR LOWER(payment_memo) LIKE ? OR LOWER(verified_tx_hash) LIKE ? OR LOWER(delivered_code_snapshot) LIKE ?)`
     );
+    binds.push(like, like, like, like, like, like);
   }
 
-  // Strictly enforce one-time unique blockchain TX use across all orders
-  const existingTx = db
-    .prepare('SELECT order_id, order_uid, status FROM crypto_verified_transactions WHERE network = ? AND tx_hash = ?')
-    .get(params.network, params.txHash) as
-    | { order_id: number | null; order_uid: string; status: string }
-    | undefined;
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const limit = Math.max(1, Math.min(300, Number(filters.limit) || 150));
 
-  if (existingTx && existingTx.order_id !== order.id) {
-    throw new CryptoPaymentError(
-      `This blockchain transaction hash has already been claimed by order ${existingTx.order_uid || 'another order'}.`,
-      409,
-      'TX_ALREADY_USED'
-    );
-  }
-
-  if (!existingTx) {
-    db.prepare(
-      `INSERT INTO crypto_verified_transactions
-       (network, tx_hash, order_id, order_uid, token_contract_raw, from_address, to_address, amount_raw, status, raw_summary_json, verified_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, ?)`
-    ).run(
-      params.network,
-      params.txHash,
-      order.id,
-      order.order_uid,
-      params.tokenContractRaw,
-      params.fromAddress,
-      params.toAddress,
-      params.receivedAmountRaw,
-      params.rawSummaryJson,
-      params.nowIso
-    );
-  } else {
-    db.prepare(
-      `UPDATE crypto_verified_transactions
-       SET status = 'CONFIRMED', raw_summary_json = ?, verified_at = ?
-       WHERE network = ? AND tx_hash = ?`
-    ).run(params.rawSummaryJson, params.nowIso, params.network, params.txHash);
-  }
-
-  // Transition order to PAYMENT CONFIRMED first
-  db.prepare(
-    `UPDATE crypto_payment_orders
-     SET status = 'PAYMENT CONFIRMED',
-         verified_tx_hash = ?,
-         received_amount_raw = ?,
-         received_amount_display = ?,
-         confirmations = ?,
-         verification_note = ?,
-         verified_at = COALESCE(verified_at, ?),
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`
-  ).run(
-    params.txHash,
-    params.receivedAmountRaw,
-    params.receivedAmountDisplay,
-    params.confirmations,
-    params.note,
-    params.nowIso,
-    order.id
-  );
-
-  // Locate reserved code for this order OR fallback to next AVAILABLE code for same package
-  let codeRow: PackageCodeRow | undefined;
-  if (order.delivered_code_id) {
-    codeRow = db
-      .prepare(
-        `SELECT * FROM package_codes
-         WHERE id = ? AND status IN ('RESERVED', 'AVAILABLE')`
-      )
-      .get(order.delivered_code_id) as PackageCodeRow | undefined;
-  }
-  if (!codeRow) {
-    codeRow = db
-      .prepare(
-        `SELECT * FROM package_codes
-         WHERE section = 'USDT'
-           AND package_ref_key = ?
-           AND status = 'AVAILABLE'
-         ORDER BY id ASC LIMIT 1`
-      )
-      .get(order.package_ref_key) as PackageCodeRow | undefined;
-  }
-
-  if (!codeRow) {
-    // Preserve confirmed payment safely so funds are NEVER lost if inventory ran dry after expiry
-    db.prepare(
-      `UPDATE crypto_payment_orders
-       SET delivery_status = 'NEEDS_ADMIN_CODE_RESOLUTION',
-           verification_note = ?,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`
-    ).run(
-      `${params.note} Payment verified, but no AVAILABLE code is currently in stock for automatic delivery. Admin stock replenishment required.`,
-      order.id
-    );
-
-    db.prepare(
-      `INSERT INTO notifications (type, message) VALUES ('security_alert', ?)`
-    ).run(
-      `Crypto payment confirmed for order ${order.order_uid} (${order.expected_amount_display} ${order.currency}, TX ${params.txHash.slice(
-        0,
-        14
-      )}...), but package inventory needs a code assignment.`
-    );
-
-    return db
-      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-      .get(order.id) as CryptoPaymentOrderRow;
-  }
-
-  const codeUpd = db
+  return db
     .prepare(
-      `UPDATE package_codes
-       SET status = 'DELIVERED',
-           payment_method = ?,
-           payment_reference = ?,
-           assigned_customer_id = ?,
-           assigned_customer_code = ?,
-           delivered_at = ?,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND status IN ('RESERVED', 'AVAILABLE')`
+      `SELECT * FROM crypto_payment_orders
+       ${whereSql}
+       ORDER BY id DESC
+       LIMIT ?`
     )
-    .run(
-      order.payment_method,
-      order.order_uid,
-      order.user_id,
-      order.user_code_snapshot,
-      params.nowIso,
-      codeRow.id
-    );
-
-  if (codeUpd.changes !== 1) {
-    throw new CryptoPaymentError('Concurrent code delivery conflict.', 409, 'DELIVERY_CONFLICT');
-  }
-
-  db.prepare(
-    `UPDATE crypto_payment_orders
-     SET status = 'CODE DELIVERED',
-         delivery_status = 'DELIVERED',
-         delivered_code_id = ?,
-         delivered_code_snapshot = ?,
-         delivered_at = ?,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`
-  ).run(codeRow.id, codeRow.code, params.nowIso, order.id);
-
-  db.prepare(
-    `INSERT INTO package_code_delivery_history
-     (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
-      payment_method, payment_reference, admin_username, details)
-     VALUES (?, 'USDT', ?, ?, 'DELIVERED', ?, ?, ?, ?, ?, ?)`
-  ).run(
-    codeRow.id,
-    order.package_ref_key,
-    codeRow.batch_id,
-    order.user_id,
-    order.user_code_snapshot,
-    order.payment_method,
-    order.order_uid,
-    params.adminUsername || 'CRYPTO_VERIFIER',
-    `Verified ${order.payment_method} payment TX ${params.txHash} and delivered package code for ${order.package_name_snapshot}.`
-  );
-
-  return db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-    .get(order.id) as CryptoPaymentOrderRow;
-}
-
-function recordNonDeliveredOrderOutcomeTx(
-  db: Database.Database,
-  params: {
-    orderId: number;
-    nextStatus: 'UNDERPAID' | 'OVERPAID' | 'MANUAL REVIEW REQUIRED' | 'PAYMENT FAILED';
-    txHash?: string;
-    network: string;
-    tokenContractRaw: string;
-    fromAddress: string;
-    toAddress: string;
-    receivedAmountRaw: string;
-    receivedAmountDisplay: string;
-    confirmations: number;
-    rawSummaryJson: string;
-    note: string;
-    nowIso: string;
-    claimTxUniquely?: boolean;
-  }
-): CryptoPaymentOrderRow {
-  const order = db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-    .get(params.orderId) as CryptoPaymentOrderRow | undefined;
-  if (!order) {
-    throw new CryptoPaymentError('Order not found.', 404, 'ORDER_NOT_FOUND');
-  }
-
-  if (params.claimTxUniquely && params.txHash) {
-    const existing = db
-      .prepare('SELECT order_id, order_uid FROM crypto_verified_transactions WHERE network = ? AND tx_hash = ?')
-      .get(params.network, params.txHash) as { order_id: number | null; order_uid: string } | undefined;
-
-    if (existing && existing.order_id !== order.id) {
-      throw new CryptoPaymentError(
-        `Transaction ${params.txHash} is already associated with order ${existing.order_uid}.`,
-        409,
-        'TX_ALREADY_USED'
-      );
-    }
-
-    if (!existing) {
-      db.prepare(
-        `INSERT INTO crypto_verified_transactions
-         (network, tx_hash, order_id, order_uid, token_contract_raw, from_address, to_address, amount_raw, status, raw_summary_json, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        params.network,
-        params.txHash,
-        order.id,
-        order.order_uid,
-        params.tokenContractRaw,
-        params.fromAddress,
-        params.toAddress,
-        params.receivedAmountRaw,
-        params.nextStatus,
-        params.rawSummaryJson,
-        params.nowIso
-      );
-    }
-  }
-
-  db.prepare(
-    `UPDATE crypto_payment_orders
-     SET status = ?,
-         verified_tx_hash = COALESCE(NULLIF(?, ''), verified_tx_hash),
-         received_amount_raw = ?,
-         received_amount_display = ?,
-         confirmations = ?,
-         verification_note = ?,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`
-  ).run(
-    params.nextStatus,
-    params.txHash || '',
-    params.receivedAmountRaw,
-    params.receivedAmountDisplay,
-    params.confirmations,
-    params.note,
-    order.id
-  );
-
-  if (params.nextStatus === 'UNDERPAID' || params.nextStatus === 'OVERPAID' || params.nextStatus === 'MANUAL REVIEW REQUIRED') {
-    db.prepare(`INSERT INTO notifications (type, message) VALUES ('security_alert', ?)`).run(
-      `Crypto order ${order.order_uid} (${order.payment_method}) flagged as ${params.nextStatus}: ${params.note.slice(0, 180)}`
-    );
-  }
-
-  return db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-    .get(order.id) as CryptoPaymentOrderRow;
+    .all(...binds, limit) as CryptoPaymentOrderRow[];
 }
 
 // ============================================================
-// INDEPENDENT ON-CHAIN BLOCKCHAIN VERIFIERS
+// SHARED BLOCKCHAIN VERIFICATION ENGINES (REUSED BY BOT MODULE)
 // ============================================================
 
-function decodeTronMemoHex(rawDataHex: unknown): string {
-  if (typeof rawDataHex !== 'string' || !rawDataHex.trim()) return '';
-  const cleaned = rawDataHex.replace(/^0x/i, '').trim();
-  if (!/^[0-9a-fA-F]+$/.test(cleaned) || cleaned.length % 2 !== 0) return '';
-  try {
-    return Buffer.from(cleaned, 'hex').toString('utf8').replace(/\x00/g, '').trim();
-  } catch {
-    return '';
-  }
-}
-
-function extractTonCommentText(transfer: {
-  decoded_payload?: unknown;
-  forward_payload?: string | null;
-}): string {
-  // Check structured decoded_payload returned by TON Center v3 first
-  if (transfer.decoded_payload && typeof transfer.decoded_payload === 'object') {
-    const dp = transfer.decoded_payload as Record<string, unknown>;
-    if (typeof dp.text === 'string' && dp.text.trim()) return dp.text.trim();
-    if (typeof dp.comment === 'string' && dp.comment.trim()) return dp.comment.trim();
-    if (dp.value && typeof dp.value === 'object') {
-      const inner = dp.value as Record<string, unknown>;
-      if (typeof inner.text === 'string' && inner.text.trim()) return inner.text.trim();
-    }
-  }
-  if (typeof transfer.decoded_payload === 'string' && transfer.decoded_payload.trim()) {
-    return transfer.decoded_payload.trim();
-  }
-
-  // Fallback: inspect raw forward_payload base64/hex for BOC or plain comment payload
-  if (typeof transfer.forward_payload === 'string' && transfer.forward_payload.trim()) {
-    const raw = transfer.forward_payload.trim();
-    const isHex = /^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0;
-    const buf = isHex ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
-    // Look for 4-byte 0x00000000 text-comment op prefix followed by printable ASCII/UTF-8
-    const idx = buf.indexOf(Buffer.from([0, 0, 0, 0]));
-    if (idx >= 0 && idx + 4 < buf.length) {
-      const candidate = buf
-        .subarray(idx + 4)
-        .toString('utf8')
-        .replace(/[^\x20-\x7e]/g, ' ')
-        .trim();
-      if (candidate) return candidate;
-    }
-    const asText = buf.toString('utf8').replace(/[^\x20-\x7e]/g, ' ').trim();
-    if (asText) return asText;
-  }
-
-  return '';
-}
-
-function textContainsExactMemo(text: string, expectedMemo: string): boolean {
-  if (!text || !expectedMemo) return false;
-  const hay = text.toUpperCase();
-  const needle = expectedMemo.toUpperCase();
-  const pos = hay.indexOf(needle);
-  if (pos === -1) return false;
-  const before = pos > 0 ? hay[pos - 1] : ' ';
-  const after = pos + needle.length < hay.length ? hay[pos + needle.length] : ' ';
-  return !/[A-Z0-9-]/.test(before) && !/[A-Z0-9-]/.test(after);
-}
-
-interface TronCandidateTransfer {
+export interface ChainVerificationResult {
+  matched: boolean;
+  classification:
+    | 'PENDING'
+    | 'CONFIRMED'
+    | 'UNDERPAID'
+    | 'OVERPAID'
+    | 'AMBIGUOUS'
+    | 'FAILED';
   txHash: string;
-  contractHex: string;
-  fromHex: string;
-  toHex: string;
-  amountRaw: bigint;
-  timestampMs: number;
-  confirmed: boolean;
+  fromAddress: string;
+  toAddress: string;
+  receivedRaw: string;
+  receivedDisplay: string;
   confirmations: number;
-  memoText: string;
-  txSucceeded: boolean;
+  note: string;
+  rawSummary: Record<string, unknown>;
 }
 
-async function verifyUsdtTrc20OrderOnChain(
-  db: Database.Database,
-  order: CryptoPaymentOrderRow,
-  txHashHint: string | null,
-  fetchFn: CryptoFetchFn,
-  nowMs: number,
-  adminUsername?: string
-): Promise<{ verified: boolean; order: CryptoPaymentOrderRow; message: string }> {
-  const apiKey = getDecryptedTronGridApiKey(db);
-  if (!apiKey) {
-    throw new CryptoPaymentError('TronGrid API Key is not configured.', 503, 'TRONGRID_NOT_CONFIGURED');
-  }
-  const settings = getCryptoPaymentSettingsPublic(db);
-  const requiredConfirmations = Math.max(1, settings.usdt_required_confirmations || TRON_DEFAULT_REQUIRED_CONFIRMATIONS);
+export async function verifyUsdtTrc20TransferOnChain(params: {
+  trongridApiKey: string;
+  receivingWalletAddress: string;
+  contractAddress?: string;
+  expectedAmountRaw: string;
+  minConfirmations: number;
+  createdAtMs: number;
+  expectedSenderAddress?: string;
+  txHashHint?: string;
+  usedTxHashes?: Set<string>;
+}): Promise<ChainVerificationResult> {
+  const baseUrl = getTronGridBase();
+  const contractAddr = params.contractAddress || USDT_TRC20_CONTRACT;
+  const targetWalletHex = tronAddressToHex(params.receivingWalletAddress);
+  const expectedSenderHex = params.expectedSenderAddress
+    ? tronAddressToHex(params.expectedSenderAddress)
+    : null;
+  const expectedBig = BigInt(params.expectedAmountRaw || '0');
 
-  // Fetch current head block number for independent confirmation count
-  let headBlockNum = 0;
+  if (!params.trongridApiKey || !targetWalletHex) {
+    throw new CryptoPaymentError(
+      'TronGrid API key or receiving wallet is invalid.',
+      500,
+      'USDT_CONFIG_ERROR'
+    );
+  }
+
+  const minTimestamp = Math.max(0, params.createdAtMs - 120_000);
+  const url = `${baseUrl}/v1/accounts/${encodeURIComponent(
+    params.receivingWalletAddress
+  )}/transactions/trc20?only_to=true&limit=50&contract_address=${encodeURIComponent(
+    contractAddr
+  )}&min_timestamp=${minTimestamp}`;
+
+  const trcRes = await safeServerFetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'TRON-PRO-API-KEY': params.trongridApiKey,
+    },
+    allowedHosts: ['api.trongrid.io'],
+    allowLoopbackOverride: getAllowLoopbackOverride(),
+    timeoutMs: 10_000,
+  });
+
+  if (!trcRes.ok) {
+    throw new CryptoPaymentError(
+      `TronGrid transfer lookup failed with HTTP ${trcRes.status}.`,
+      502,
+      'TRONGRID_API_ERROR'
+    );
+  }
+
+  const body = JSON.parse(trcRes.bodyText || '{}') as {
+    data?: Array<{
+      transaction_id?: string;
+      block_timestamp?: number;
+      from?: string;
+      to?: string;
+      value?: string;
+      type?: string;
+      token_info?: { address?: string; decimals?: number; symbol?: string };
+    }>;
+  };
+
+  let currentBlockNum = 0;
   try {
-    const nowBlockRes = await fetchFn('https://api.trongrid.io/wallet/getnowblock', {
+    const blkRes = await safeServerFetch(`${baseUrl}/wallet/getnowblock`, {
       method: 'POST',
-      headers: { 'TRON-PRO-API-KEY': apiKey, 'Content-Type': 'application/json' },
-      body: '{}',
+      headers: {
+        'Content-Type': 'application/json',
+        'TRON-PRO-API-KEY': params.trongridApiKey,
+      },
+      body: JSON.stringify({}),
       allowedHosts: ['api.trongrid.io'],
-      requireHttps: true,
-      timeoutMs: 8000,
+      allowLoopbackOverride: getAllowLoopbackOverride(),
+      timeoutMs: 6000,
     });
-    if (nowBlockRes.ok) {
-      const nb = JSON.parse(nowBlockRes.bodyText || '{}') as {
+    if (blkRes.ok) {
+      const blkJson = JSON.parse(blkRes.bodyText || '{}') as {
         block_header?: { raw_data?: { number?: number } };
       };
-      headBlockNum = Number(nb.block_header?.raw_data?.number || 0);
+      currentBlockNum = Number(blkJson?.block_header?.raw_data?.number) || 0;
     }
   } catch {
-    headBlockNum = 0;
+    currentBlockNum = 0;
   }
 
-  const candidates: TronCandidateTransfer[] = [];
-
-  if (txHashHint) {
-    // Verify specific TX hash directly on TronGrid (raw TX + decoded TRC20 events + tx info)
-    const [txRes, eventsRes, infoRes] = await Promise.all([
-      fetchFn('https://api.trongrid.io/wallet/gettransactionbyid', {
-        method: 'POST',
-        headers: { 'TRON-PRO-API-KEY': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: txHashHint }),
-        allowedHosts: ['api.trongrid.io'],
-        requireHttps: true,
-        timeoutMs: 10_000,
-      }),
-      fetchFn(`https://api.trongrid.io/v1/transactions/${encodeURIComponent(txHashHint)}/events`, {
-        method: 'GET',
-        headers: { 'TRON-PRO-API-KEY': apiKey, Accept: 'application/json' },
-        allowedHosts: ['api.trongrid.io'],
-        requireHttps: true,
-        timeoutMs: 10_000,
-      }),
-      fetchFn('https://api.trongrid.io/wallet/gettransactioninfobyid', {
-        method: 'POST',
-        headers: { 'TRON-PRO-API-KEY': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: txHashHint }),
-        allowedHosts: ['api.trongrid.io'],
-        requireHttps: true,
-        timeoutMs: 10_000,
-      }),
-    ]);
-
-    if (!txRes.ok || !eventsRes.ok) {
-      throw new CryptoPaymentError('Failed to query TronGrid for transaction verification.', 502, 'TRONGRID_ERROR');
+  const cleanHint = (params.txHashHint || '').trim().toLowerCase();
+  const candidates = (body.data || []).filter((tx) => {
+    const txHash = (tx.transaction_id || '').trim().toLowerCase();
+    if (!txHash) return false;
+    if (params.usedTxHashes?.has(txHash)) return false;
+    if (cleanHint && txHash !== cleanHint) return false;
+    const txToHex = tx.to ? tronAddressToHex(tx.to) : null;
+    if (txToHex !== targetWalletHex) return false;
+    const txToken = (tx.token_info?.address || '').trim();
+    if (txToken && txToken !== contractAddr) return false;
+    if (expectedSenderHex) {
+      const txFromHex = tx.from ? tronAddressToHex(tx.from) : null;
+      if (txFromHex !== expectedSenderHex) return false;
     }
+    return true;
+  });
 
-    const txJson = JSON.parse(txRes.bodyText || '{}') as {
-      txID?: string;
-      ret?: Array<{ contractRet?: string }>;
-      raw_data?: { timestamp?: number; data?: string };
-    };
-    const infoJson = infoRes.ok
-      ? (JSON.parse(infoRes.bodyText || '{}') as {
-          blockNumber?: number;
-          blockTimeStamp?: number;
-          receipt?: { result?: string };
-        })
-      : {};
-    const eventsJson = JSON.parse(eventsRes.bodyText || '{}') as {
-      data?: Array<{
-        event_name?: string;
-        contract_address?: string;
-        transaction_id?: string;
-        block_number?: number;
-        block_timestamp?: number;
-        _unconfirmed?: boolean;
-        result?: { from?: string; to?: string; value?: string };
-      }>;
-    };
-
-    if (!txJson.txID) {
-      return {
-        verified: false,
-        order,
-        message: 'Transaction hash was not found on TRON mainnet yet. Please wait a moment and try again.',
-      };
-    }
-
-    const txContractRet = txJson.ret?.[0]?.contractRet || '';
-    const receiptResult = infoJson.receipt?.result || '';
-    const txSucceeded =
-      txContractRet === 'SUCCESS' && (!receiptResult || receiptResult === 'SUCCESS');
-    const memoText = decodeTronMemoHex(txJson.raw_data?.data);
-
-    for (const ev of eventsJson.data || []) {
-      if ((ev.event_name || '').toLowerCase() !== 'transfer') continue;
-      const contractCheck = validateAndNormalizeTronAddress(ev.contract_address || '');
-      const toCheck = validateAndNormalizeTronAddress(ev.result?.to || '');
-      const fromCheck = validateAndNormalizeTronAddress(ev.result?.from || '');
-      if (!contractCheck.valid || !toCheck.valid || !fromCheck.valid) continue;
-
-      const blockNum = Number(ev.block_number || infoJson.blockNumber || 0);
-      const confs =
-        headBlockNum > 0 && blockNum > 0 && headBlockNum >= blockNum
-          ? headBlockNum - blockNum + 1
-          : ev._unconfirmed
-          ? 0
-          : requiredConfirmations;
-
-      candidates.push({
-        txHash: String(ev.transaction_id || txJson.txID),
-        contractHex: contractCheck.hex41,
-        fromHex: fromCheck.hex41,
-        toHex: toCheck.hex41,
-        amountRaw: BigInt(String(ev.result?.value || '0')),
-        timestampMs: Number(ev.block_timestamp || infoJson.blockTimeStamp || txJson.raw_data?.timestamp || 0),
-        confirmed: !ev._unconfirmed && confs >= requiredConfirmations,
-        confirmations: confs,
-        memoText,
-        txSucceeded,
-      });
-    }
-
-    if (candidates.length === 0) {
-      return {
-        verified: false,
-        order,
-        message: 'Transaction does not contain a TRC20 token Transfer event.',
-      };
-    }
-  } else {
-    // Poll incoming confirmed TRC20 USDT transfers to merchant wallet since order creation
-    const minTs = Math.max(0, Date.parse(order.created_at) - 10_000);
-    const listUrl =
-      `https://api.trongrid.io/v1/accounts/${encodeURIComponent(order.receiving_wallet_address)}` +
-      `/transactions/trc20?only_to=true&only_confirmed=true&limit=50` +
-      `&contract_address=${encodeURIComponent(order.token_contract_address)}` +
-      `&min_timestamp=${minTs}`;
-
-    const res = await fetchFn(listUrl, {
-      method: 'GET',
-      headers: { 'TRON-PRO-API-KEY': apiKey, Accept: 'application/json' },
-      allowedHosts: ['api.trongrid.io'],
-      requireHttps: true,
-      timeoutMs: 10_000,
-    });
-    if (!res.ok) {
-      throw new CryptoPaymentError('Failed to poll TronGrid TRC20 transfers.', 502, 'TRONGRID_ERROR');
-    }
-
-    const json = JSON.parse(res.bodyText || '{}') as {
-      data?: Array<{
-        transaction_id?: string;
-        token_info?: { address?: string; decimals?: number; symbol?: string };
-        from?: string;
-        to?: string;
-        value?: string;
-        block_timestamp?: number;
-        block_number?: number;
-        type?: string;
-      }>;
-    };
-
-    for (const item of json.data || []) {
-      if ((item.type || 'Transfer').toLowerCase() !== 'transfer') continue;
-      if (!item.transaction_id) continue;
-      const alreadyClaimed = db
-        .prepare('SELECT id FROM crypto_verified_transactions WHERE network = ? AND tx_hash = ?')
-        .get('TRON TRC20', item.transaction_id);
-      if (alreadyClaimed) continue;
-
-      const contractCheck = validateAndNormalizeTronAddress(item.token_info?.address || '');
-      const toCheck = validateAndNormalizeTronAddress(item.to || '');
-      const fromCheck = validateAndNormalizeTronAddress(item.from || '');
-      if (!contractCheck.valid || !toCheck.valid || !fromCheck.valid) continue;
-
-      const blockNum = Number(item.block_number || 0);
-      const confs =
-        headBlockNum > 0 && blockNum > 0 && headBlockNum >= blockNum
-          ? headBlockNum - blockNum + 1
-          : requiredConfirmations;
-
-      // Optionally look up raw tx memo only if amount matches or sender matches
-      let memoText = '';
-      try {
-        const txCheck = await fetchFn('https://api.trongrid.io/wallet/gettransactionbyid', {
-          method: 'POST',
-          headers: { 'TRON-PRO-API-KEY': apiKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: item.transaction_id }),
-          allowedHosts: ['api.trongrid.io'],
-          requireHttps: true,
-          timeoutMs: 6000,
-        });
-        if (txCheck.ok) {
-          const parsedTx = JSON.parse(txCheck.bodyText || '{}') as {
-            ret?: Array<{ contractRet?: string }>;
-            raw_data?: { data?: string };
-          };
-          if (parsedTx.ret?.[0]?.contractRet && parsedTx.ret[0].contractRet !== 'SUCCESS') {
-            continue;
-          }
-          memoText = decodeTronMemoHex(parsedTx.raw_data?.data);
-        }
-      } catch {
-        // Proceed with empty memoText (safe attribution check handles this cleanly)
-      }
-
-      candidates.push({
-        txHash: item.transaction_id,
-        contractHex: contractCheck.hex41,
-        fromHex: fromCheck.hex41,
-        toHex: toCheck.hex41,
-        amountRaw: BigInt(String(item.value || '0')),
-        timestampMs: Number(item.block_timestamp || 0),
-        confirmed: confs >= requiredConfirmations,
-        confirmations: confs,
-        memoText,
-        txSucceeded: true,
-      });
-    }
-  }
-
-  const nowIso = new Date(nowMs).toISOString();
-  const createdMs = Date.parse(order.created_at);
-  const expiresMs = Date.parse(order.expires_at);
-  const expectedRaw = BigInt(order.expected_amount_raw);
-
-  // Filter candidates matching THIS order's recipient & contract first when polling;
-  // when a specific txHashHint was explicitly supplied, surface exact rejection/mismatch errors.
-  for (const cand of candidates) {
-    const existingClaim = db
-      .prepare('SELECT order_id, order_uid FROM crypto_verified_transactions WHERE network = ? AND tx_hash = ?')
-      .get('TRON TRC20', cand.txHash) as { order_id: number | null; order_uid: string } | undefined;
-    if (existingClaim && existingClaim.order_id !== order.id) {
-      if (txHashHint) {
-        throw new CryptoPaymentError(
-          `This transaction hash was already used for order ${existingClaim.order_uid}.`,
-          409,
-          'TX_ALREADY_USED'
-        );
-      }
-      continue;
-    }
-
-    if (cand.contractHex !== order.token_contract_raw.toLowerCase()) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'Wrong token contract: transfer was not official USDT TRC20.',
-        };
-      }
-      continue;
-    }
-
-    if (cand.toHex !== order.receiving_wallet_canonical.toLowerCase()) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'Recipient wallet address does not match merchant USDT receiving address.',
-        };
-      }
-      continue;
-    }
-
-    if (!cand.txSucceeded) {
-      if (txHashHint) {
-        const failed = db
-          .transaction(() =>
-            recordNonDeliveredOrderOutcomeTx(db, {
-              orderId: order.id,
-              nextStatus: 'PAYMENT FAILED',
-              txHash: cand.txHash,
-              network: 'TRON TRC20',
-              tokenContractRaw: cand.contractHex,
-              fromAddress: cand.fromHex,
-              toAddress: cand.toHex,
-              receivedAmountRaw: cand.amountRaw.toString(),
-              receivedAmountDisplay: formatBaseUnits(cand.amountRaw, order.token_decimals, 2),
-              confirmations: cand.confirmations,
-              rawSummaryJson: JSON.stringify({ error: 'TRON contractRet != SUCCESS' }),
-              note: 'On-chain TRON transaction execution failed.',
-              nowIso,
-            })
-          )
-          .immediate();
-        return { verified: false, order: failed, message: 'On-chain transaction failed.' };
-      }
-      continue;
-    }
-
-    if (!cand.confirmed || cand.confirmations < requiredConfirmations) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: `Transaction detected (${cand.confirmations}/${requiredConfirmations} confirmations). Waiting for finality.`,
-        };
-      }
-      continue;
-    }
-
-    if (cand.timestampMs < createdMs - 10_000) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'Transaction occurred before this order was created and cannot be used.',
-        };
-      }
-      continue;
-    }
-
-    if (cand.timestampMs > expiresMs + 60_000 || order.status === 'EXPIRED') {
-      if (txHashHint) {
-        const rev = db
-          .transaction(() =>
-            recordNonDeliveredOrderOutcomeTx(db, {
-              orderId: order.id,
-              nextStatus: 'MANUAL REVIEW REQUIRED',
-              txHash: cand.txHash,
-              network: 'TRON TRC20',
-              tokenContractRaw: cand.contractHex,
-              fromAddress: cand.fromHex,
-              toAddress: cand.toHex,
-              receivedAmountRaw: cand.amountRaw.toString(),
-              receivedAmountDisplay: formatBaseUnits(cand.amountRaw, order.token_decimals, 2),
-              confirmations: cand.confirmations,
-              rawSummaryJson: JSON.stringify({ timestampMs: cand.timestampMs, expiresMs }),
-              note: 'Late transfer received after order expiration window.',
-              nowIso,
-              claimTxUniquely: true,
-            })
-          )
-          .immediate();
-        return {
-          verified: false,
-          order: rev,
-          message: 'Payment arrived after order expiration and has been queued for administrator review.',
-        };
-      }
-      continue;
-    }
-
-    // Attribution check (Section 9):
-    // 1. Exact payment_memo in TRON raw_data.data hex OR
-    // 2. Customer pre-bound expected_sender_address AND zero competing open USDT orders of same amount
-    const memoMatches = textContainsExactMemo(cand.memoText, order.payment_memo);
-    const senderMatches =
-      Boolean(order.expected_sender_address) &&
-      cand.fromHex.toLowerCase() === order.expected_sender_address.toLowerCase();
-
-    const competingSameAmountCount = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as cnt FROM crypto_payment_orders
-           WHERE payment_method = 'USDT_TRC20'
-             AND expected_amount_raw = ?
-             AND id != ?
-             AND status IN ('PENDING PAYMENT', 'VERIFYING PAYMENT')`
-        )
-        .get(order.expected_amount_raw, order.id) as { cnt: number }
-    ).cnt;
-
-    const strongAttribution = memoMatches || (senderMatches && competingSameAmountCount === 0);
-
-    // When polling without txHashHint, NEVER touch/claim an unattributed transfer from another customer!
-    if (!txHashHint && !strongAttribution) {
-      continue;
-    }
-
-    const receivedDisplay = formatBaseUnits(cand.amountRaw, order.token_decimals, 2);
-
-    if (cand.amountRaw < expectedRaw) {
-      // Only attribute underpayment to this order if customer supplied txHash or strongAttribution matches
-      const updated = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'UNDERPAID',
-            txHash: cand.txHash,
-            network: 'TRON TRC20',
-            tokenContractRaw: cand.contractHex,
-            fromAddress: cand.fromHex,
-            toAddress: cand.toHex,
-            receivedAmountRaw: cand.amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: cand.confirmations,
-            rawSummaryJson: JSON.stringify({
-              fromHex: cand.fromHex,
-              toHex: cand.toHex,
-              amountRaw: cand.amountRaw.toString(),
-              confirmations: cand.confirmations,
-            }),
-            note: `Received ${receivedDisplay} USDT, expected ${order.expected_amount_display} USDT (underpaid).`,
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: updated,
-        message: `UNDERPAID: Received ${receivedDisplay} USDT instead of ${order.expected_amount_display} USDT.`,
-      };
-    }
-
-    if (cand.amountRaw > expectedRaw) {
-      const updated = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'OVERPAID',
-            txHash: cand.txHash,
-            network: 'TRON TRC20',
-            tokenContractRaw: cand.contractHex,
-            fromAddress: cand.fromHex,
-            toAddress: cand.toHex,
-            receivedAmountRaw: cand.amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: cand.confirmations,
-            rawSummaryJson: JSON.stringify({
-              fromHex: cand.fromHex,
-              toHex: cand.toHex,
-              amountRaw: cand.amountRaw.toString(),
-              confirmations: cand.confirmations,
-            }),
-            note: `Received ${receivedDisplay} USDT, expected ${order.expected_amount_display} USDT (overpaid — requires admin review).`,
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: updated,
-        message: `OVERPAID: Received ${receivedDisplay} USDT (expected ${order.expected_amount_display} USDT). Queued for manual review.`,
-      };
-    }
-
-    // Exact amount match! Require strong attribution for automatic code delivery.
-    if (!strongAttribution) {
-      const updated = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'MANUAL REVIEW REQUIRED',
-            txHash: cand.txHash,
-            network: 'TRON TRC20',
-            tokenContractRaw: cand.contractHex,
-            fromAddress: cand.fromHex,
-            toAddress: cand.toHex,
-            receivedAmountRaw: cand.amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: cand.confirmations,
-            rawSummaryJson: JSON.stringify({
-              fromHex: cand.fromHex,
-              toHex: cand.toHex,
-              amountRaw: cand.amountRaw.toString(),
-              competingSameAmountCount,
-            }),
-            note: 'Exact TRC20 USDT transfer verified on-chain, but lacks an on-chain order memo or pre-bound unique sender wallet. Queued for admin review to prevent shared-wallet mismatch.',
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: updated,
-        message: 'Transfer verified on-chain and queued for MANUAL REVIEW REQUIRED (shared merchant wallet attribution check).',
-      };
-    }
-
-    // All checks passed! Confirm & deliver atomically
-    const delivered = db
-      .transaction(() =>
-        finalizeVerifiedPaymentAndDeliverCodeTx(db, {
-          orderId: order.id,
-          txHash: cand.txHash,
-          network: 'TRON TRC20',
-          tokenContractRaw: cand.contractHex,
-          fromAddress: cand.fromHex,
-          toAddress: cand.toHex,
-          receivedAmountRaw: cand.amountRaw.toString(),
-          receivedAmountDisplay: receivedDisplay,
-          confirmations: cand.confirmations,
-          rawSummaryJson: JSON.stringify({
-            fromHex: cand.fromHex,
-            toHex: cand.toHex,
-            amountRaw: cand.amountRaw.toString(),
-            confirmations: cand.confirmations,
-            attribution: memoMatches ? 'MEMO' : 'BOUND_SENDER',
-          }),
-          note: `Verified USDT TRC20 transfer (${cand.confirmations} confirmations).`,
-          nowIso,
-          adminUsername,
-        })
-      )
-      .immediate();
-
+  if (candidates.length === 0) {
     return {
-      verified: delivered.status === 'CODE DELIVERED' || delivered.status === 'PAYMENT CONFIRMED',
-      order: delivered,
-      message:
-        delivered.status === 'CODE DELIVERED'
-          ? 'PAYMENT SUCCESSFUL! Package code delivered.'
-          : 'PAYMENT CONFIRMED — awaiting admin inventory code assignment.',
+      matched: false,
+      classification: 'PENDING',
+      txHash: '',
+      fromAddress: '',
+      toAddress: params.receivingWalletAddress,
+      receivedRaw: '0',
+      receivedDisplay: '0',
+      confirmations: 0,
+      note: 'No matching TRC20 USDT transfer detected yet. Waiting for blockchain confirmation.',
+      rawSummary: {},
+    };
+  }
+
+  // Exact amount match first if multiple transfers exist without a TX hash hint
+  let chosen = candidates.find((c) => {
+    try {
+      return BigInt(c.value || '0') === expectedBig;
+    } catch {
+      return false;
+    }
+  });
+
+  if (!chosen) {
+    if (candidates.length > 1 && !cleanHint) {
+      return {
+        matched: false,
+        classification: 'AMBIGUOUS',
+        txHash: '',
+        fromAddress: '',
+        toAddress: params.receivingWalletAddress,
+        receivedRaw: '0',
+        receivedDisplay: '0',
+        confirmations: 0,
+        note: 'Multiple incoming USDT transfers detected without a unique amount or TX hash hint. Please submit your TX Hash.',
+        rawSummary: { candidateCount: candidates.length },
+      };
+    }
+    chosen = candidates[0];
+  }
+
+  const txHash = (chosen.transaction_id || '').trim().toLowerCase();
+  let confirmations = 0;
+  let txSucceeded = true;
+
+  // Fetch per-transaction info for exact confirmation count and smart-contract execution status
+  try {
+    const infoRes = await safeServerFetch(`${baseUrl}/wallet/gettransactioninfobyid`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'TRON-PRO-API-KEY': params.trongridApiKey,
+      },
+      body: JSON.stringify({ value: txHash }),
+      allowedHosts: ['api.trongrid.io'],
+      allowLoopbackOverride: getAllowLoopbackOverride(),
+      timeoutMs: 6000,
+    });
+    if (infoRes.ok) {
+      const infoJson = JSON.parse(infoRes.bodyText || '{}') as {
+        blockNumber?: number;
+        receipt?: { result?: string };
+      };
+      if (infoJson.receipt?.result && infoJson.receipt.result !== 'SUCCESS') {
+        txSucceeded = false;
+      }
+      if (infoJson.blockNumber && currentBlockNum >= infoJson.blockNumber) {
+        confirmations = currentBlockNum - infoJson.blockNumber + 1;
+      }
+    }
+  } catch {
+    confirmations = 0;
+  }
+
+  // Fallback estimation if blockNumber wasn't returned in mocked/minimal responses
+  if (confirmations === 0 && chosen.block_timestamp) {
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - chosen.block_timestamp) / 1000));
+    confirmations = Math.floor(elapsedSec / 3);
+  }
+
+  const recvRawStr = String(chosen.value || '0').replace(/[^\d]/g, '') || '0';
+  const recvBig = BigInt(recvRawStr);
+  const recvDisplay = formatRawTokenUnits(recvRawStr, USDT_TRC20_DECIMALS);
+
+  if (!txSucceeded) {
+    return {
+      matched: true,
+      classification: 'FAILED',
+      txHash,
+      fromAddress: chosen.from || '',
+      toAddress: chosen.to || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations,
+      note: 'Transaction failed on-chain (TRON receipt != SUCCESS).',
+      rawSummary: chosen as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (confirmations < params.minConfirmations) {
+    return {
+      matched: true,
+      classification: 'PENDING',
+      txHash,
+      fromAddress: chosen.from || '',
+      toAddress: chosen.to || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations,
+      note: `Transfer detected (${confirmations}/${params.minConfirmations} confirmations). Waiting for required confirmations.`,
+      rawSummary: chosen as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (recvBig < expectedBig) {
+    return {
+      matched: true,
+      classification: 'UNDERPAID',
+      txHash,
+      fromAddress: chosen.from || '',
+      toAddress: chosen.to || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations,
+      note: `Received ${recvDisplay} USDT, which is less than expected ${formatRawTokenUnits(
+        params.expectedAmountRaw,
+        USDT_TRC20_DECIMALS
+      )} USDT.`,
+      rawSummary: chosen as unknown as Record<string, unknown>,
+    };
+  }
+
+  // Overpaid threshold > 101%
+  const overpaidCutoff = (expectedBig * 101n) / 100n;
+  if (recvBig > overpaidCutoff) {
+    return {
+      matched: true,
+      classification: 'OVERPAID',
+      txHash,
+      fromAddress: chosen.from || '',
+      toAddress: chosen.to || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations,
+      note: `Received ${recvDisplay} USDT (exceeds expected amount). Requires review.`,
+      rawSummary: chosen as unknown as Record<string, unknown>,
     };
   }
 
   return {
-    verified: false,
-    order,
-    message: 'No confirmed matching USDT TRC20 payment found yet.',
+    matched: true,
+    classification: 'CONFIRMED',
+    txHash,
+    fromAddress: chosen.from || '',
+    toAddress: chosen.to || params.receivingWalletAddress,
+    receivedRaw: recvRawStr,
+    receivedDisplay: recvDisplay,
+    confirmations,
+    note: `Verified TRC20 USDT transfer (${recvDisplay} USDT, ${confirmations} confirmations).`,
+    rawSummary: chosen as unknown as Record<string, unknown>,
   };
 }
 
-async function verifyGramTonOrderOnChain(
-  db: Database.Database,
-  order: CryptoPaymentOrderRow,
-  txHashHint: string | null,
-  fetchFn: CryptoFetchFn,
-  nowMs: number,
-  adminUsername?: string
-): Promise<{ verified: boolean; order: CryptoPaymentOrderRow; message: string }> {
-  const apiKey = getDecryptedTonCenterApiKey(db);
-  if (!apiKey) {
-    throw new CryptoPaymentError('TON Center API Key is not configured.', 503, 'TONCENTER_NOT_CONFIGURED');
+export async function verifyGramTonTransferOnChain(params: {
+  toncenterApiKey: string;
+  receivingWalletAddress: string;
+  receivingWalletRaw: string;
+  gramContractAddress: string;
+  gramContractRaw: string;
+  tokenDecimals: number;
+  expectedAmountRaw: string;
+  createdAtMs: number;
+  paymentMemo: string;
+  expectedSenderAddress?: string;
+  txHashHint?: string;
+  usedTxHashes?: Set<string>;
+}): Promise<ChainVerificationResult> {
+  const baseUrl = getTonCenterBase();
+  const destRaw = params.receivingWalletRaw || tonAddressToRaw(params.receivingWalletAddress);
+  const jettonRaw = params.gramContractRaw || tonAddressToRaw(params.gramContractAddress);
+  const expectedSenderRaw = params.expectedSenderAddress
+    ? tonAddressToRaw(params.expectedSenderAddress)
+    : null;
+  const expectedBig = BigInt(params.expectedAmountRaw || '0');
+
+  if (!params.toncenterApiKey || !destRaw || !jettonRaw) {
+    throw new CryptoPaymentError(
+      'TON Center API key, wallet, or verified GRAM contract is missing.',
+      500,
+      'GRAM_CONFIG_ERROR'
+    );
   }
 
-  const baseUrl = txHashHint
-    ? `https://toncenter.com/api/v3/jetton/transfers?transaction_hash=${encodeURIComponent(txHashHint)}&limit=20`
-    : `https://toncenter.com/api/v3/jetton/transfers?owner_address=${encodeURIComponent(
-        order.receiving_wallet_canonical
-      )}&jetton_master=${encodeURIComponent(order.token_contract_raw)}&direction=in&limit=50`;
+  const startUtime = Math.max(0, Math.floor((params.createdAtMs - 120_000) / 1000));
+  const v3Url = `${baseUrl}/api/v3/jetton/transfers?direction=in&address=${encodeURIComponent(
+    destRaw
+  )}&jetton_master=${encodeURIComponent(jettonRaw)}&start_utime=${startUtime}&limit=50`;
 
-  const res = await fetchFn(baseUrl, {
+  const res = await safeServerFetch(v3Url, {
     method: 'GET',
-    headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'X-API-Key': params.toncenterApiKey,
+    },
     allowedHosts: ['toncenter.com'],
-    requireHttps: true,
-    timeoutMs: 12_000,
+    allowLoopbackOverride: getAllowLoopbackOverride(),
+    timeoutMs: 10_000,
   });
 
   if (!res.ok) {
-    throw new CryptoPaymentError(`TON Center API returned HTTP ${res.status}.`, 502, 'TONCENTER_ERROR');
+    throw new CryptoPaymentError(
+      `TON Center Jetton lookup failed with HTTP ${res.status}.`,
+      502,
+      'TONCENTER_API_ERROR'
+    );
   }
 
   const json = JSON.parse(res.bodyText || '{}') as {
     jetton_transfers?: Array<{
       transaction_hash?: string;
-      transaction_lt?: string;
-      transaction_now?: number;
-      transaction_aborted?: boolean;
+      query_id?: string;
       source?: string;
       destination?: string;
       amount?: string;
       jetton_master?: string;
-      forward_payload?: string | null;
-      decoded_payload?: unknown;
+      transaction_aborted?: boolean;
+      decoded_forward_payload?: { comment?: string; text?: string };
+      forward_payload?: string;
+      comment?: string;
+      utime?: number;
     }>;
   };
 
-  const transfers = json.jetton_transfers || [];
-  if (transfers.length === 0) {
+  const cleanHint = (params.txHashHint || '').trim().toLowerCase();
+  const expectedMemo = (params.paymentMemo || '').trim();
+
+  const extractMemo = (t: NonNullable<typeof json.jetton_transfers>[number]): string => {
+    const direct =
+      t.comment || t.decoded_forward_payload?.comment || t.decoded_forward_payload?.text || '';
+    if (direct) return String(direct).trim();
+    if (t.forward_payload && typeof t.forward_payload === 'string') {
+      try {
+        const decoded = Buffer.from(t.forward_payload, 'base64').toString('utf8');
+        if (decoded.includes(expectedMemo)) return expectedMemo;
+      } catch {
+        // ignore non-base64 payload
+      }
+    }
+    return '';
+  };
+
+  const candidates = (json.jetton_transfers || []).filter((t) => {
+    const txHash = (t.transaction_hash || '').trim().toLowerCase();
+    if (!txHash) return false;
+    if (params.usedTxHashes?.has(txHash)) return false;
+    if (cleanHint && txHash !== cleanHint) return false;
+
+    const toNorm = t.destination ? tonAddressToRaw(t.destination) : null;
+    if (toNorm !== destRaw) return false;
+
+    if (t.jetton_master) {
+      const masterNorm = tonAddressToRaw(t.jetton_master);
+      if (masterNorm !== jettonRaw) return false;
+    }
+    if (expectedSenderRaw) {
+      const fromNorm = t.source ? tonAddressToRaw(t.source) : null;
+      if (fromNorm !== expectedSenderRaw) return false;
+    }
+    if (expectedMemo) {
+      const txMemo = extractMemo(t);
+      if (txMemo !== expectedMemo) return false;
+    }
+    return true;
+  });
+
+  if (candidates.length === 0) {
     return {
-      verified: false,
-      order,
-      message: 'No matching GRAM Jetton transfer found on TON yet.',
+      matched: false,
+      classification: 'PENDING',
+      txHash: '',
+      fromAddress: '',
+      toAddress: params.receivingWalletAddress,
+      receivedRaw: '0',
+      receivedDisplay: '0',
+      confirmations: 0,
+      note: 'No matching GRAM (TON) Jetton transfer with your Payment Memo detected yet.',
+      rawSummary: {},
     };
   }
 
-  const nowIso = new Date(nowMs).toISOString();
-  const createdMs = Date.parse(order.created_at);
-  const expiresMs = Date.parse(order.expires_at);
-  const expectedRaw = BigInt(order.expected_amount_raw);
+  const chosen = candidates[0];
+  const txHash = (chosen.transaction_hash || '').trim().toLowerCase();
+  const recvRawStr = String(chosen.amount || '0').replace(/[^\d]/g, '') || '0';
+  const recvBig = BigInt(recvRawStr);
+  const recvDisplay = formatRawTokenUnits(recvRawStr, params.tokenDecimals);
 
-  for (const tr of transfers) {
-    const txHash = (tr.transaction_hash || '').trim();
-    if (!txHash) continue;
-
-    const existingClaim = db
-      .prepare('SELECT order_id, order_uid FROM crypto_verified_transactions WHERE network = ? AND tx_hash = ?')
-      .get('TON', txHash) as { order_id: number | null; order_uid: string } | undefined;
-
-    if (existingClaim && existingClaim.order_id !== order.id) {
-      if (txHashHint) {
-        throw new CryptoPaymentError(
-          `This TON transaction was already used for order ${existingClaim.order_uid}.`,
-          409,
-          'TX_ALREADY_USED'
-        );
-      }
-      continue;
-    }
-
-    const masterCheck = validateAndNormalizeTonAddress(tr.jetton_master || '');
-    const destCheck = validateAndNormalizeTonAddress(tr.destination || '');
-    const srcCheck = validateAndNormalizeTonAddress(tr.source || '');
-
-    if (!masterCheck.valid || masterCheck.raw !== order.token_contract_raw.toLowerCase()) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'Wrong Jetton contract address: transfer is NOT the verified GRAM Jetton contract.',
-        };
-      }
-      continue;
-    }
-
-    if (!destCheck.valid || destCheck.raw !== order.receiving_wallet_canonical.toLowerCase()) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'Destination wallet does not match the configured GRAM receiving wallet.',
-        };
-      }
-      continue;
-    }
-
-    if (tr.transaction_aborted === true) {
-      if (txHashHint) {
-        const failed = db
-          .transaction(() =>
-            recordNonDeliveredOrderOutcomeTx(db, {
-              orderId: order.id,
-              nextStatus: 'PAYMENT FAILED',
-              txHash,
-              network: 'TON',
-              tokenContractRaw: masterCheck.raw,
-              fromAddress: srcCheck.valid ? srcCheck.raw : String(tr.source || ''),
-              toAddress: destCheck.raw,
-              receivedAmountRaw: String(tr.amount || '0'),
-              receivedAmountDisplay: formatBaseUnits(BigInt(String(tr.amount || '0')), order.token_decimals, 2),
-              confirmations: 0,
-              rawSummaryJson: JSON.stringify({ transaction_aborted: true }),
-              note: 'TON transaction aborted on-chain.',
-              nowIso,
-            })
-          )
-          .immediate();
-        return { verified: false, order: failed, message: 'TON transaction aborted on-chain.' };
-      }
-      continue;
-    }
-
-    const txTsMs = Number(tr.transaction_now || 0) * 1000;
-    if (txTsMs < createdMs - 10_000) {
-      if (txHashHint) {
-        return {
-          verified: false,
-          order,
-          message: 'TON transfer occurred before this order was created and cannot be reused.',
-        };
-      }
-      continue;
-    }
-
-    const commentText = extractTonCommentText(tr);
-    const memoMatches = textContainsExactMemo(commentText, order.payment_memo);
-    const fromRaw = srcCheck.valid ? srcCheck.raw : String(tr.source || '');
-    const amountRaw = BigInt(String(tr.amount || '0'));
-    const receivedDisplay = formatBaseUnits(amountRaw, order.token_decimals, Math.min(4, order.token_decimals));
-
-    // When polling without a specific TX hash, require exact memo match so other customers' transfers aren't touched
-    if (!txHashHint && !memoMatches) {
-      continue;
-    }
-
-    if (txTsMs > expiresMs + 60_000 || order.status === 'EXPIRED') {
-      const rev = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'MANUAL REVIEW REQUIRED',
-            txHash,
-            network: 'TON',
-            tokenContractRaw: masterCheck.raw,
-            fromAddress: fromRaw,
-            toAddress: destCheck.raw,
-            receivedAmountRaw: amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: 1,
-            rawSummaryJson: JSON.stringify({ txTsMs, expiresMs, commentText }),
-            note: 'GRAM transfer arrived after order/quote expiration window.',
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: rev,
-        message: 'GRAM payment arrived after the quote expired and has been queued for manual review.',
-      };
-    }
-
-    if (!memoMatches) {
-      // txHashHint provided, verified recipient + verified contract, but missing/wrong memo -> never auto-credit!
-      const rev = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'MANUAL REVIEW REQUIRED',
-            txHash,
-            network: 'TON',
-            tokenContractRaw: masterCheck.raw,
-            fromAddress: fromRaw,
-            toAddress: destCheck.raw,
-            receivedAmountRaw: amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: 1,
-            rawSummaryJson: JSON.stringify({ fromRaw, commentText, expectedMemo: order.payment_memo }),
-            note: `TON Jetton transfer missing required payment memo (${order.payment_memo}). Found comment: "${commentText.slice(0, 60)}". Queued for admin review.`,
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: rev,
-        message: `MANUAL REVIEW REQUIRED: Missing or mismatched payment memo (${order.payment_memo}).`,
-      };
-    }
-
-    if (amountRaw < expectedRaw) {
-      const updated = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'UNDERPAID',
-            txHash,
-            network: 'TON',
-            tokenContractRaw: masterCheck.raw,
-            fromAddress: fromRaw,
-            toAddress: destCheck.raw,
-            receivedAmountRaw: amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: 1,
-            rawSummaryJson: JSON.stringify({ fromRaw, amountRaw: amountRaw.toString(), commentText }),
-            note: `Received ${receivedDisplay} GRAM, expected ${order.expected_amount_display} GRAM (underpaid).`,
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: updated,
-        message: `UNDERPAID: Received ${receivedDisplay} GRAM instead of ${order.expected_amount_display} GRAM.`,
-      };
-    }
-
-    if (amountRaw > expectedRaw) {
-      const updated = db
-        .transaction(() =>
-          recordNonDeliveredOrderOutcomeTx(db, {
-            orderId: order.id,
-            nextStatus: 'OVERPAID',
-            txHash,
-            network: 'TON',
-            tokenContractRaw: masterCheck.raw,
-            fromAddress: fromRaw,
-            toAddress: destCheck.raw,
-            receivedAmountRaw: amountRaw.toString(),
-            receivedAmountDisplay: receivedDisplay,
-            confirmations: 1,
-            rawSummaryJson: JSON.stringify({ fromRaw, amountRaw: amountRaw.toString(), commentText }),
-            note: `Received ${receivedDisplay} GRAM, expected ${order.expected_amount_display} GRAM (overpaid — requires admin review).`,
-            nowIso,
-            claimTxUniquely: true,
-          })
-        )
-        .immediate();
-      return {
-        verified: false,
-        order: updated,
-        message: `OVERPAID: Received ${receivedDisplay} GRAM (expected ${order.expected_amount_display} GRAM). Queued for manual review.`,
-      };
-    }
-
-    const delivered = db
-      .transaction(() =>
-        finalizeVerifiedPaymentAndDeliverCodeTx(db, {
-          orderId: order.id,
-          txHash,
-          network: 'TON',
-          tokenContractRaw: masterCheck.raw,
-          fromAddress: fromRaw,
-          toAddress: destCheck.raw,
-          receivedAmountRaw: amountRaw.toString(),
-          receivedAmountDisplay: receivedDisplay,
-          confirmations: 1,
-          rawSummaryJson: JSON.stringify({ fromRaw, amountRaw: amountRaw.toString(), commentText }),
-          note: `Verified GRAM TON transfer with exact memo ${order.payment_memo}.`,
-          nowIso,
-          adminUsername,
-        })
-      )
-      .immediate();
-
+  if (chosen.transaction_aborted) {
     return {
-      verified: delivered.status === 'CODE DELIVERED' || delivered.status === 'PAYMENT CONFIRMED',
-      order: delivered,
-      message:
-        delivered.status === 'CODE DELIVERED'
-          ? 'PAYMENT SUCCESSFUL! Package code delivered.'
-          : 'PAYMENT CONFIRMED — awaiting admin inventory code assignment.',
+      matched: true,
+      classification: 'FAILED',
+      txHash,
+      fromAddress: chosen.source || '',
+      toAddress: chosen.destination || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations: 0,
+      note: 'TON Jetton transfer was aborted on-chain.',
+      rawSummary: chosen as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (recvBig < expectedBig) {
+    return {
+      matched: true,
+      classification: 'UNDERPAID',
+      txHash,
+      fromAddress: chosen.source || '',
+      toAddress: chosen.destination || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations: 1,
+      note: `Received ${recvDisplay} GRAM, which is less than expected ${formatRawTokenUnits(
+        params.expectedAmountRaw,
+        params.tokenDecimals
+      )} GRAM.`,
+      rawSummary: chosen as unknown as Record<string, unknown>,
+    };
+  }
+
+  const overpaidCutoff = (expectedBig * 102n) / 100n;
+  if (recvBig > overpaidCutoff) {
+    return {
+      matched: true,
+      classification: 'OVERPAID',
+      txHash,
+      fromAddress: chosen.source || '',
+      toAddress: chosen.destination || params.receivingWalletAddress,
+      receivedRaw: recvRawStr,
+      receivedDisplay: recvDisplay,
+      confirmations: 1,
+      note: `Received ${recvDisplay} GRAM (exceeds expected quote). Requires admin review.`,
+      rawSummary: chosen as unknown as Record<string, unknown>,
     };
   }
 
   return {
-    verified: false,
-    order,
-    message: 'No confirmed matching GRAM transfer found yet.',
+    matched: true,
+    classification: 'CONFIRMED',
+    txHash,
+    fromAddress: chosen.source || '',
+    toAddress: chosen.destination || params.receivingWalletAddress,
+    receivedRaw: recvRawStr,
+    receivedDisplay: recvDisplay,
+    confirmations: 1,
+    note: `Verified TON GRAM Jetton transfer (${recvDisplay} GRAM) with matching Payment Memo.`,
+    rawSummary: chosen as unknown as Record<string, unknown>,
   };
 }
 
+// ============================================================
+// WEBSITE CRYPTO PAYMENT VERIFICATION & CODE DELIVERY
+// ============================================================
+
 export async function verifyCryptoOrderPayment(
-  params: {
+  input: {
     orderUid?: string;
     orderId?: number;
     userId?: number;
     txHash?: string;
-    isAdmin?: boolean;
+    isAdmin: boolean;
     adminUsername?: string;
   },
-  explicitDb?: Database.Database,
-  deps?: CryptoFetchDeps
-): Promise<{ verified: boolean; order: CryptoPaymentOrderRow; message: string }> {
+  explicitDb?: Database.Database
+): Promise<{
+  verified: boolean;
+  message: string;
+  order: CryptoPaymentOrderRow;
+}> {
   const db = getCryptoDb(explicitDb);
-  const nowMs = deps?.nowMs || Date.now();
-  releaseExpiredCryptoOrders(db, nowMs);
+  expireStaleCryptoOrders(db);
 
-  const row = params.orderId
-    ? (db.prepare('SELECT * FROM crypto_payment_orders WHERE id = ?').get(params.orderId) as
-        | CryptoPaymentOrderRow
-        | undefined)
-    : (db.prepare('SELECT * FROM crypto_payment_orders WHERE order_uid = ?').get(params.orderUid) as
-        | CryptoPaymentOrderRow
-        | undefined);
+  const order = input.orderId
+    ? (db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(input.orderId) as CryptoPaymentOrderRow | undefined)
+    : (db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE order_uid = ?')
+        .get(input.orderUid || '') as CryptoPaymentOrderRow | undefined);
 
-  if (!row) {
-    throw new CryptoPaymentError('Crypto payment order not found.', 404, 'ORDER_NOT_FOUND');
+  if (!order) {
+    throw new CryptoPaymentError('Cryptocurrency payment order not found.', 404, 'ORDER_NOT_FOUND');
   }
-
-  if (!params.isAdmin && params.userId !== row.user_id) {
+  if (!input.isAdmin && input.userId !== order.user_id) {
     throw new CryptoPaymentError('Access denied for this payment order.', 403, 'FORBIDDEN');
   }
-
-  if (row.status === 'CODE DELIVERED') {
+  if (order.status === 'CODE DELIVERED') {
     return {
       verified: true,
-      order: params.isAdmin ? row : sanitizeCryptoOrderForCustomer(row),
-      message: 'PAYMENT SUCCESSFUL! Package code delivered.',
+      message: `Code already delivered: ${order.delivered_code_snapshot}`,
+      order,
     };
   }
-
-  if (row.status === 'PAYMENT CONFIRMED' && row.delivery_status === 'NEEDS_ADMIN_CODE_RESOLUTION') {
-    const retried = db
-      .transaction(() =>
-        finalizeVerifiedPaymentAndDeliverCodeTx(db, {
-          orderId: row.id,
-          txHash: row.verified_tx_hash,
-          network: row.network,
-          tokenContractRaw: row.token_contract_raw,
-          fromAddress: row.expected_sender_address || '',
-          toAddress: row.receiving_wallet_canonical,
-          receivedAmountRaw: row.received_amount_raw || row.expected_amount_raw,
-          receivedAmountDisplay: row.received_amount_display || row.expected_amount_display,
-          confirmations: row.confirmations,
-          rawSummaryJson: JSON.stringify({ retryCodeDelivery: true }),
-          note: row.verification_note || 'Payment verified; checking replenished code inventory.',
-          nowIso: new Date(nowMs).toISOString(),
-          adminUsername: params.adminUsername,
-        })
-      )
-      .immediate();
-    return {
-      verified: true,
-      order: params.isAdmin ? retried : sanitizeCryptoOrderForCustomer(retried),
-      message:
-        retried.status === 'CODE DELIVERED'
-          ? 'PAYMENT SUCCESSFUL! Package code delivered.'
-          : 'PAYMENT CONFIRMED — awaiting admin inventory code assignment.',
-    };
-  }
-
-  const txHashHint = sanitizeTxHashInput(params.txHash);
-  if (params.txHash && String(params.txHash).trim() && !txHashHint) {
-    throw new CryptoPaymentError('Invalid transaction hash format.', 400, 'INVALID_TX_HASH');
-  }
-
-  if (row.status === 'EXPIRED' && !txHashHint) {
+  if (order.status === 'PAYMENT FAILED') {
     return {
       verified: false,
-      order: params.isAdmin ? row : sanitizeCryptoOrderForCustomer(row),
-      message: 'This payment order has expired. Please create a new order.',
+      message: order.verification_note || 'Order marked as PAYMENT FAILED.',
+      order,
     };
   }
 
-  // Move PENDING PAYMENT -> VERIFYING PAYMENT momentarily if actively checking
-  if (row.status === 'PENDING PAYMENT') {
-    db.prepare(
-      `UPDATE crypto_payment_orders SET status = 'VERIFYING PAYMENT', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING PAYMENT'`
-    ).run(row.id);
+  const internal = getCryptoPaymentSettingsInternal(db);
+  const normNetwork = normalizeCryptoNetwork(order.network, order.payment_method);
+  const usedTxHashes = collectClaimedTxHashesForMethod(db, {
+    paymentMethod: order.payment_method,
+    network: normNetwork,
+    excludeOrderUid: order.order_uid,
+  });
+
+  const cleanTxHashHint = normalizeCryptoTxHash(input.txHash || order.verified_tx_hash);
+  if (cleanTxHashHint && usedTxHashes.has(cleanTxHashHint)) {
+    throw new CryptoPaymentError(
+      'This transaction hash has already been claimed by another order.',
+      409,
+      'TX_ALREADY_USED'
+    );
   }
 
-  const currentOrder = db
-    .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-    .get(row.id) as CryptoPaymentOrderRow;
+  const createdAtMs = Date.parse(order.created_at) || Date.now() - 3600_000;
+  let chainRes: ChainVerificationResult;
 
-  const fetchFn = deps?.fetchFn || safeServerFetch;
+  if (order.payment_method === 'USDT_TRC20') {
+    if (!internal.trongridApiKey) {
+      throw new CryptoPaymentError('TronGrid API Key is not configured.', 503, 'API_NOT_CONFIGURED');
+    }
+    chainRes = await verifyUsdtTrc20TransferOnChain({
+      trongridApiKey: internal.trongridApiKey,
+      receivingWalletAddress: order.receiving_wallet_address,
+      contractAddress: order.token_contract_address || USDT_TRC20_CONTRACT,
+      expectedAmountRaw: order.expected_amount_raw,
+      minConfirmations: internal.row.usdt_required_confirmations || 19,
+      createdAtMs,
+      expectedSenderAddress: order.expected_sender_address || undefined,
+      txHashHint: cleanTxHashHint || undefined,
+      usedTxHashes,
+    });
+  } else {
+    if (!internal.toncenterApiKey) {
+      throw new CryptoPaymentError('TON Center API Key is not configured.', 503, 'API_NOT_CONFIGURED');
+    }
+    chainRes = await verifyGramTonTransferOnChain({
+      toncenterApiKey: internal.toncenterApiKey,
+      receivingWalletAddress: order.receiving_wallet_address,
+      receivingWalletRaw: order.receiving_wallet_canonical,
+      gramContractAddress: order.token_contract_address,
+      gramContractRaw: order.token_contract_raw,
+      tokenDecimals: order.token_decimals,
+      expectedAmountRaw: order.expected_amount_raw,
+      createdAtMs,
+      paymentMemo: order.payment_memo,
+      expectedSenderAddress: order.expected_sender_address || undefined,
+      txHashHint: cleanTxHashHint || undefined,
+      usedTxHashes,
+    });
+  }
 
-  let outcome: { verified: boolean; order: CryptoPaymentOrderRow; message: string };
-  try {
-    if (currentOrder.payment_method === 'USDT_TRC20') {
-      outcome = await verifyUsdtTrc20OrderOnChain(
-        db,
-        currentOrder,
-        txHashHint,
-        fetchFn,
-        nowMs,
-        params.adminUsername
+  const isExpired = Date.parse(order.expires_at) <= Date.now() || order.status === 'EXPIRED';
+
+  const result = db.transaction(() => {
+    const freshOrder = db
+      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+      .get(order.id) as CryptoPaymentOrderRow;
+
+    if (freshOrder.status === 'CODE DELIVERED') {
+      return {
+        verified: true,
+        message: `Code already delivered: ${freshOrder.delivered_code_snapshot}`,
+        order: freshOrder,
+      };
+    }
+
+    if (!chainRes.matched) {
+      if (chainRes.classification === 'AMBIGUOUS') {
+        db.prepare(
+          `UPDATE crypto_payment_orders
+           SET status = 'MANUAL REVIEW REQUIRED',
+               verification_note = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`
+        ).run(chainRes.note, freshOrder.id);
+      }
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: chainRes.note, order: updated };
+    }
+
+    const normalizedTxHash = normalizeCryptoTxHash(chainRes.txHash);
+    assertTxHashUnclaimedCrossChannelTx(db, {
+      txHash: normalizedTxHash,
+      paymentMethod: freshOrder.payment_method,
+      network: freshOrder.network,
+      currentOrderUid: freshOrder.order_uid,
+    });
+
+    if (chainRes.classification === 'PENDING') {
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'VERIFYING PAYMENT',
+             verified_tx_hash = CASE WHEN verified_tx_hash = '' THEN ? ELSE verified_tx_hash END,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        chainRes.note,
+        freshOrder.id
       );
-    } else {
-      outcome = await verifyGramTonOrderOnChain(
-        db,
-        currentOrder,
-        txHashHint,
-        fetchFn,
-        nowMs,
-        params.adminUsername
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: chainRes.note, order: updated };
+    }
+
+    if (chainRes.classification === 'FAILED') {
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'PAYMENT FAILED',
+             verified_tx_hash = ?,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        chainRes.note,
+        freshOrder.id
+      );
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: chainRes.note, order: updated };
+    }
+
+    // Check global TX hash uniqueness before claiming
+    const dupTx = db
+      .prepare(
+        `SELECT id, order_uid FROM crypto_verified_transactions
+         WHERE UPPER(TRIM(network)) = ? AND LOWER(TRIM(tx_hash)) = ?`
+      )
+      .get(normNetwork, normalizedTxHash) as { id: number; order_uid: string } | undefined;
+    if (dupTx && dupTx.order_uid !== freshOrder.order_uid) {
+      throw new CryptoPaymentError(
+        `Transaction ${normalizedTxHash} was already recorded for order ${dupTx.order_uid}.`,
+        409,
+        'TX_ALREADY_USED'
       );
     }
-  } catch (err) {
-    // Restore PENDING PAYMENT if we hit a transient network/provider error while verifying
+
+    // Record verified blockchain transaction to guarantee zero replay across orders
     db.prepare(
-      `UPDATE crypto_payment_orders
-       SET status = 'PENDING PAYMENT', updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND status = 'VERIFYING PAYMENT'`
-    ).run(currentOrder.id);
-    throw err;
-  }
-
-  // Return status back to PENDING PAYMENT if still unfound & not transitioned
-  if (outcome.order.status === 'VERIFYING PAYMENT') {
-    db.prepare(
-      `UPDATE crypto_payment_orders
-       SET status = 'PENDING PAYMENT', updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND status = 'VERIFYING PAYMENT'`
-    ).run(outcome.order.id);
-    outcome.order = db
-      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-      .get(outcome.order.id) as CryptoPaymentOrderRow;
-  }
-
-  return {
-    ...outcome,
-    order: params.isAdmin ? outcome.order : sanitizeCryptoOrderForCustomer(outcome.order),
-  };
-}
-
-// ============================================================
-// ADMIN HISTORY & AUDITED MANUAL RESOLUTION
-// ============================================================
-
-export function listCryptoOrdersForAdmin(
-  filters?: {
-    status?: string;
-    method?: string;
-    q?: string;
-    limit?: number;
-  },
-  explicitDb?: Database.Database,
-  nowMs?: number
-): CryptoPaymentOrderRow[] {
-  const db = getCryptoDb(explicitDb);
-  releaseExpiredCryptoOrders(db, nowMs);
-
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-
-  if (filters?.status && filters.status !== 'ALL') {
-    clauses.push('status = ?');
-    params.push(filters.status);
-  }
-  if (filters?.method && filters.method !== 'ALL') {
-    clauses.push('payment_method = ?');
-    params.push(filters.method);
-  }
-  if (filters?.q && filters.q.trim()) {
-    const like = `%${filters.q.trim()}%`;
-    clauses.push(
-      '(order_uid LIKE ? OR user_code_snapshot LIKE ? OR username_snapshot LIKE ? OR verified_tx_hash LIKE ? OR payment_memo LIKE ?)'
+      `INSERT OR IGNORE INTO crypto_verified_transactions (
+         network, tx_hash, order_id, order_uid, token_contract_raw,
+         from_address, to_address, amount_raw, status, raw_summary_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      normNetwork,
+      normalizedTxHash,
+      freshOrder.id,
+      freshOrder.order_uid,
+      freshOrder.token_contract_raw,
+      chainRes.fromAddress,
+      chainRes.toAddress,
+      chainRes.receivedRaw,
+      chainRes.classification,
+      JSON.stringify(chainRes.rawSummary).slice(0, 2000)
     );
-    params.push(like, like, like, like, like);
-  }
 
-  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const limit = Math.max(1, Math.min(500, Number(filters?.limit) || 150));
+    const nowIso = new Date().toISOString();
 
-  return db
-    .prepare(`SELECT * FROM crypto_payment_orders ${whereSql} ORDER BY id DESC LIMIT ?`)
-    .all(...params, limit) as CryptoPaymentOrderRow[];
+    if (chainRes.classification === 'UNDERPAID') {
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'UNDERPAID',
+             verified_tx_hash = ?,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             verified_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        chainRes.note,
+        nowIso,
+        freshOrder.id
+      );
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: chainRes.note, order: updated };
+    }
+
+    if (chainRes.classification === 'OVERPAID') {
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'OVERPAID',
+             delivery_status = 'NEEDS_ADMIN_CODE_RESOLUTION',
+             verified_tx_hash = ?,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             verified_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        chainRes.note,
+        nowIso,
+        freshOrder.id
+      );
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: chainRes.note, order: updated };
+    }
+
+    if (isExpired) {
+      const expNote = `${chainRes.note} Received after quote expiration window — flagged for admin review.`;
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'MANUAL REVIEW REQUIRED',
+             delivery_status = 'NEEDS_ADMIN_CODE_RESOLUTION',
+             verified_tx_hash = ?,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             verified_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        expNote,
+        nowIso,
+        freshOrder.id
+      );
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: false, message: expNote, order: updated };
+    }
+
+    // Confirmed within payment window -> atomically assign 1 AVAILABLE USDT package code
+    const candidate = db
+      .prepare(
+        `SELECT * FROM package_codes
+         WHERE section = 'USDT' AND package_ref_key = ? AND status = 'AVAILABLE'
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get(freshOrder.package_ref_key) as PackageCodeRow | undefined;
+
+    if (!candidate) {
+      const noStockNote = `${chainRes.note} No available codes currently in stock — flagged for admin resolution.`;
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'PAYMENT CONFIRMED',
+             delivery_status = 'NEEDS_ADMIN_CODE_RESOLUTION',
+             verified_tx_hash = ?,
+             received_amount_display = ?,
+             received_amount_raw = ?,
+             confirmations = ?,
+             verification_note = ?,
+             verified_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        normalizedTxHash,
+        chainRes.receivedDisplay,
+        chainRes.receivedRaw,
+        chainRes.confirmations,
+        noStockNote,
+        nowIso,
+        freshOrder.id
+      );
+      const updated = db
+        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+        .get(freshOrder.id) as CryptoPaymentOrderRow;
+      return { verified: true, message: noStockNote, order: updated };
+    }
+
+    const updCode = db
+      .prepare(
+        `UPDATE package_codes
+         SET status = 'DELIVERED',
+             payment_method = ?,
+             payment_reference = ?,
+             assigned_customer_id = ?,
+             assigned_customer_code = ?,
+             delivered_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status = 'AVAILABLE'`
+      )
+      .run(
+        freshOrder.payment_method,
+        freshOrder.order_uid,
+        freshOrder.user_id,
+        freshOrder.user_code_snapshot,
+        nowIso,
+        candidate.id
+      );
+
+    if (updCode.changes !== 1) {
+      throw new CryptoPaymentError('Concurrent code assignment conflict.', 409, 'ASSIGN_CONFLICT');
+    }
+
+    db.prepare(
+      `INSERT INTO package_code_delivery_history
+       (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+        payment_method, payment_reference, admin_username, details)
+       VALUES (?, 'USDT', ?, ?, 'DELIVERED', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      candidate.id,
+      freshOrder.package_ref_key,
+      candidate.batch_id,
+      freshOrder.user_id,
+      freshOrder.user_code_snapshot,
+      freshOrder.payment_method,
+      freshOrder.order_uid,
+      input.adminUsername || 'CRYPTO_AUTO_VERIFY',
+      `Delivered USDT package code via ${freshOrder.payment_method} TX ${normalizedTxHash} (${freshOrder.order_uid}).`
+    );
+
+    db.prepare(
+      `UPDATE crypto_payment_orders
+       SET status = 'CODE DELIVERED',
+           delivery_status = 'DELIVERED',
+           delivered_code_id = ?,
+           delivered_code_snapshot = ?,
+           verified_tx_hash = ?,
+           received_amount_display = ?,
+           received_amount_raw = ?,
+           confirmations = ?,
+           verification_note = ?,
+           verified_at = ?,
+           delivered_at = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(
+      candidate.id,
+      candidate.code,
+      normalizedTxHash,
+      chainRes.receivedDisplay,
+      chainRes.receivedRaw,
+      chainRes.confirmations,
+      chainRes.note,
+      nowIso,
+      nowIso,
+      freshOrder.id
+    );
+
+    const updated = db
+      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+      .get(freshOrder.id) as CryptoPaymentOrderRow;
+    return {
+      verified: true,
+      message: `Payment verified! Your package code is ready: ${candidate.code}`,
+      order: updated,
+    };
+  }).immediate();
+
+  return result;
 }
 
 export function adminResolveCryptoOrder(
   input: {
     orderId: number;
     action: 'DELIVER_VERIFIED_CODE' | 'MARK_FAILED_RELEASE_STOCK';
-    txHash?: string;
     note: string;
     adminId?: number;
     adminUsername: string;
   },
-  explicitDb?: Database.Database,
-  nowMs?: number
+  explicitDb?: Database.Database
 ): CryptoPaymentOrderRow {
   const db = getCryptoDb(explicitDb);
-  const note = (input.note || '').trim();
-  if (note.length < 5 || note.length > 300) {
+  const cleanNote = (input.note || '').trim();
+  if (!cleanNote || cleanNote.length < 3) {
     throw new CryptoPaymentError(
-      'An audit resolution note (5–300 characters) is required.',
+      'An administrative resolution note (min 3 chars) is required.',
       400,
-      'NOTE_REQUIRED'
+      'RESOLUTION_NOTE_REQUIRED'
     );
   }
 
-  const tx = db.transaction(() => {
+  return db.transaction(() => {
     const order = db
       .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
       .get(input.orderId) as CryptoPaymentOrderRow | undefined;
-
     if (!order) {
-      throw new CryptoPaymentError('Crypto payment order not found.', 404, 'ORDER_NOT_FOUND');
+      throw new CryptoPaymentError('Crypto order not found.', 404, 'ORDER_NOT_FOUND');
     }
-
     if (order.status === 'CODE DELIVERED') {
-      throw new CryptoPaymentError('This order has already delivered its package code.', 409, 'ALREADY_DELIVERED');
+      throw new CryptoPaymentError(
+        'This order has already been delivered a code and cannot be modified.',
+        409,
+        'ALREADY_DELIVERED'
+      );
     }
 
-    const nowIso = new Date(nowMs || Date.now()).toISOString();
+    const nowIso = new Date().toISOString();
 
-    if (input.action === 'MARK_FAILED_RELEASE_STOCK') {
-      if (order.status === 'PAYMENT CONFIRMED') {
+    if (input.action === 'DELIVER_VERIFIED_CODE') {
+      if (!order.verified_tx_hash) {
         throw new CryptoPaymentError(
-          'Cannot reject an order whose payment has already been confirmed on-chain.',
-          409,
-          'CANNOT_FAIL_CONFIRMED'
+          'Cannot deliver code without a verified blockchain transaction hash.',
+          400,
+          'MISSING_VERIFIED_TX'
         );
       }
 
+      const candidate = db
+        .prepare(
+          `SELECT * FROM package_codes
+           WHERE section = 'USDT' AND package_ref_key = ? AND status = 'AVAILABLE'
+           ORDER BY id ASC LIMIT 1`
+        )
+        .get(order.package_ref_key) as PackageCodeRow | undefined;
+
+      if (!candidate) {
+        throw new CryptoPaymentError(
+          'No available USDT codes remaining in inventory for this package.',
+          409,
+          'NO_CODES_AVAILABLE'
+        );
+      }
+
+      const upd = db
+        .prepare(
+          `UPDATE package_codes
+           SET status = 'DELIVERED',
+               payment_method = ?,
+               payment_reference = ?,
+               assigned_customer_id = ?,
+               assigned_customer_code = ?,
+               delivered_at = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND status = 'AVAILABLE'`
+        )
+        .run(
+          order.payment_method,
+          order.order_uid,
+          order.user_id,
+          order.user_code_snapshot,
+          nowIso,
+          candidate.id
+        );
+
+      if (upd.changes !== 1) {
+        throw new CryptoPaymentError('Concurrent code delivery conflict.', 409, 'ASSIGN_CONFLICT');
+      }
+
+      db.prepare(
+        `INSERT INTO package_code_delivery_history
+         (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+          payment_method, payment_reference, admin_username, details)
+         VALUES (?, 'USDT', ?, ?, 'ADMIN_RESOLVED_DELIVERY', ?, ?, ?, ?, ?, ?)`
+      ).run(
+        candidate.id,
+        order.package_ref_key,
+        candidate.batch_id,
+        order.user_id,
+        order.user_code_snapshot,
+        order.payment_method,
+        order.order_uid,
+        input.adminUsername,
+        `Admin resolved crypto order ${order.order_uid}: ${cleanNote.slice(0, 140)}`
+      );
+
+      db.prepare(
+        `UPDATE crypto_payment_orders
+         SET status = 'CODE DELIVERED',
+             delivery_status = 'DELIVERED',
+             delivered_code_id = ?,
+             delivered_code_snapshot = ?,
+             verification_note = ?,
+             delivered_at = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        candidate.id,
+        candidate.code,
+        `Resolved by ${input.adminUsername}: ${cleanNote}`,
+        nowIso,
+        order.id
+      );
+    } else {
       db.prepare(
         `UPDATE crypto_payment_orders
          SET status = 'PAYMENT FAILED',
@@ -3321,71 +2656,8 @@ export function adminResolveCryptoOrder(
              verification_note = ?,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`
-      ).run(`Admin ${input.adminUsername}: ${note}`, order.id);
-
-      if (order.delivered_code_id) {
-        db.prepare(
-          `UPDATE package_codes
-           SET status = 'AVAILABLE',
-               payment_method = '',
-               payment_reference = '',
-               assigned_customer_id = NULL,
-               assigned_customer_code = '',
-               reserved_at = NULL,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = ? AND status = 'RESERVED'`
-        ).run(order.delivered_code_id);
-      }
-
-      db.prepare(
-        `INSERT INTO crypto_manual_resolutions
-         (order_id, order_uid, admin_id, admin_username, action, tx_hash, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        order.id,
-        order.order_uid,
-        input.adminId || null,
-        input.adminUsername,
-        input.action,
-        order.verified_tx_hash || '',
-        note
-      );
-
-      return db
-        .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
-        .get(order.id) as CryptoPaymentOrderRow;
+      ).run(`Marked failed by ${input.adminUsername}: ${cleanNote}`, order.id);
     }
-
-    // DELIVER_VERIFIED_CODE: allowed ONLY when payment was verified on-chain
-    // (PAYMENT CONFIRMED, OVERPAID, or MANUAL REVIEW REQUIRED with verified_tx_hash).
-    const allowedStates = new Set([
-      'PAYMENT CONFIRMED',
-      'OVERPAID',
-      'MANUAL REVIEW REQUIRED',
-    ]);
-    if (!allowedStates.has(order.status) || !order.verified_tx_hash) {
-      throw new CryptoPaymentError(
-        'Audited manual delivery is only permitted for orders with an on-chain verified transaction hash (PAYMENT CONFIRMED / OVERPAID / MANUAL REVIEW REQUIRED). Run blockchain verification first.',
-        409,
-        'ONCHAIN_TX_REQUIRED'
-      );
-    }
-
-    const delivered = finalizeVerifiedPaymentAndDeliverCodeTx(db, {
-      orderId: order.id,
-      txHash: order.verified_tx_hash,
-      network: order.network,
-      tokenContractRaw: order.token_contract_raw,
-      fromAddress: order.expected_sender_address || '',
-      toAddress: order.receiving_wallet_canonical,
-      receivedAmountRaw: order.received_amount_raw || order.expected_amount_raw,
-      receivedAmountDisplay: order.received_amount_display || order.expected_amount_display,
-      confirmations: order.confirmations,
-      rawSummaryJson: JSON.stringify({ resolvedByAdmin: input.adminUsername, note }),
-      note: `Resolved by ${input.adminUsername}: ${note}`,
-      nowIso,
-      adminUsername: input.adminUsername,
-    });
 
     db.prepare(
       `INSERT INTO crypto_manual_resolutions
@@ -3394,15 +2666,15 @@ export function adminResolveCryptoOrder(
     ).run(
       order.id,
       order.order_uid,
-      input.adminId || null,
+      input.adminId ?? null,
       input.adminUsername,
       input.action,
-      order.verified_tx_hash,
-      note
+      order.verified_tx_hash || '',
+      cleanNote
     );
 
-    return delivered;
-  });
-
-  return tx.immediate();
+    return db
+      .prepare('SELECT * FROM crypto_payment_orders WHERE id = ?')
+      .get(order.id) as CryptoPaymentOrderRow;
+  }).immediate();
 }

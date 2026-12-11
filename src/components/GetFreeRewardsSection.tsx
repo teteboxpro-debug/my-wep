@@ -89,7 +89,7 @@ export interface PointsStorePurchase {
   product_id: number;
   product_name_snapshot: string;
   points_spent: number;
-  resolved_download_url: string;
+  product_download_code?: string;
   status: string;
   created_at: string;
 }
@@ -199,6 +199,10 @@ const COPY_MAP = {
     cancel: 'Cancel',
     purchaseSuccessTitle: 'PURCHASE UNLOCKED',
     downloadNow: 'DOWNLOAD NOW',
+    downloadCodeLabel: 'DOWNLOAD CODE',
+    copyCode: 'COPY CODE',
+    enterDownloadCode: 'Enter Download Code',
+    verifyingCode: 'VERIFYING...',
     myPurchasesTitle: 'My Points Purchases',
     noPurchases: 'You have not purchased any products with points yet.',
     dateCol: 'Date',
@@ -285,6 +289,10 @@ const COPY_MAP = {
     cancel: 'إلغاء',
     purchaseSuccessTitle: 'تم فتح المنتج بنجاح',
     downloadNow: 'تنزيل الآن',
+    downloadCodeLabel: 'رمز التنزيل',
+    copyCode: 'نسخ الرمز',
+    enterDownloadCode: 'أدخل رمز التنزيل',
+    verifyingCode: 'جارٍ التحقق...',
     myPurchasesTitle: 'مشترياتي بالنقاط',
     noPurchases: 'لم تشترِ أي منتجات بالنقاط بعد.',
     dateCol: 'التاريخ',
@@ -372,6 +380,10 @@ const COPY_MAP = {
     cancel: 'Отмена',
     purchaseSuccessTitle: 'ПОКУПКА РАЗБЛОКИРОВАНА',
     downloadNow: 'СКАЧАТЬ СЕЙЧАС',
+    downloadCodeLabel: 'КОД ЗАГРУЗКИ',
+    copyCode: 'КОПИРОВАТЬ КОД',
+    enterDownloadCode: 'Введите код загрузки',
+    verifyingCode: 'ПРОВЕРКА...',
     myPurchasesTitle: 'Мои покупки за баллы',
     noPurchases: 'Вы ещё не покупали товары за баллы.',
     dateCol: 'Дата',
@@ -465,6 +477,11 @@ export function GetFreeRewardsSection({
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
   const [copiedSupportMsg, setCopiedSupportMsg] = useState(false);
+  const [downloadCodeInputs, setDownloadCodeInputs] = useState<Record<string, string>>({});
+  const [copiedDownloadCodeUid, setCopiedDownloadCodeUid] = useState<string | null>(null);
+  const [verifyingOrderUid, setVerifyingOrderUid] = useState<string | null>(null);
+  const [downloadVerifyErrors, setDownloadVerifyErrors] = useState<Record<string, string>>({});
+  const [verifiedDownloadUrls, setVerifiedDownloadUrls] = useState<Record<string, string>>({});
 
   // Video Ads session state
   const [adStarting, setAdStarting] = useState(false);
@@ -654,6 +671,45 @@ export function GetFreeRewardsSection({
       void loadRewardsOverview(true);
     } finally {
       setAdStarting(false);
+    }
+  }
+
+  async function handleVerifyPurchaseDownload(orderUid: string) {
+    const code = (downloadCodeInputs[orderUid] || '').trim();
+    if (!code || verifyingOrderUid === orderUid) return;
+    setVerifyingOrderUid(orderUid);
+    setDownloadVerifyErrors((prev) => ({ ...prev, [orderUid]: '' }));
+    try {
+      const res = await apiRequest<{ ok: boolean; resolved_download_url: string }>(
+        `/api/get-free/points-store/purchases/${encodeURIComponent(orderUid)}/verify-download`,
+        {
+          method: 'POST',
+          body: { downloadCode: code },
+        }
+      );
+      const safeUrl = getSafeHttpUrl(res.resolved_download_url);
+      if (!safeUrl) {
+        setDownloadVerifyErrors((prev) => ({
+          ...prev,
+          [orderUid]: 'Download link is unavailable.',
+        }));
+        return;
+      }
+      setVerifiedDownloadUrls((prev) => ({ ...prev, [orderUid]: safeUrl }));
+      const link = document.createElement('a');
+      link.href = safeUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      setDownloadVerifyErrors((prev) => ({
+        ...prev,
+        [orderUid]: err instanceof Error ? err.message : 'Incorrect Download Code.',
+      }));
+    } finally {
+      setVerifyingOrderUid(null);
     }
   }
 
@@ -1392,11 +1448,16 @@ export function GetFreeRewardsSection({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {overview.purchases.map((p) => {
-                const safeDownload = getSafeHttpUrl(p.resolved_download_url);
+                const enteredCode = downloadCodeInputs[p.order_uid] || '';
+                const verifyErr = downloadVerifyErrors[p.order_uid] || '';
+                const verifiedUrl = verifiedDownloadUrls[p.order_uid] || '';
+                const isVerifyingThis = verifyingOrderUid === p.order_uid;
+                const isCopiedThis = copiedDownloadCodeUid === p.order_uid;
+
                 return (
                   <div
                     key={p.id}
-                    className="rounded-xl bg-white border border-[#D4AF37]/70 p-4 space-y-2.5"
+                    className="rounded-xl bg-white border border-[#D4AF37]/70 p-4 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -1412,18 +1473,99 @@ export function GetFreeRewardsSection({
                       </span>
                     </div>
 
-                    {safeDownload && (
-                      <a
-                        href={safeDownload}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37]"
+                    {p.product_download_code && (
+                      <div className="p-2.5 rounded-xl bg-[#FFF8FB] border border-[#D4AF37]/50 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-bold uppercase text-[#9A7B2C]">
+                            {t.downloadCodeLabel}
+                          </div>
+                          <div className="text-xs font-mono-tabular font-bold text-[#5F4509]">
+                            {p.product_download_code}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(p.product_download_code || '')
+                              .then(() => {
+                                setCopiedDownloadCodeUid(p.order_uid);
+                                window.setTimeout(() => setCopiedDownloadCodeUid(null), 2000);
+                              });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D4AF37] bg-white hover:bg-[#FFF0F6] text-[#5F4509] text-[11px] font-bold cursor-pointer"
+                        >
+                          {isCopiedThis ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3 text-[#C69316]" />
+                          )}
+                          <span>{isCopiedThis ? t.copied : t.copyCode}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleVerifyPurchaseDownload(p.order_uid);
+                      }}
+                      className="space-y-2"
+                    >
+                      <label className="block text-[11px] font-bold text-[#7A5B11]">
+                        {t.enterDownloadCode}
+                      </label>
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={enteredCode}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDownloadCodeInputs((prev) => ({ ...prev, [p.order_uid]: val }));
+                          if (verifyErr) {
+                            setDownloadVerifyErrors((prev) => ({ ...prev, [p.order_uid]: '' }));
+                          }
+                        }}
+                        placeholder={t.enterDownloadCode}
+                        className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#D4AF37]/80 rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                      />
+
+                      {verifyErr && (
+                        <div className="p-2 rounded-lg border border-red-200 bg-red-50 text-red-700 text-[11px] font-medium">
+                          {verifyErr}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={!enteredCode.trim() || isVerifyingThis}
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] disabled:opacity-45 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>{t.downloadNow}</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
+                        <span>{isVerifyingThis ? t.verifyingCode : t.downloadNow}</span>
+                      </button>
+
+                      {verifiedUrl && (
+                        <a
+                          href={verifiedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl border border-emerald-400 bg-emerald-50 text-emerald-800 text-[11px] font-bold"
+                        >
+                          <span>
+                            {lang === 'ar'
+                              ? 'فتح رابط التنزيل المباشر'
+                              : lang === 'ru'
+                              ? 'Открыть проверенную ссылку'
+                              : 'Open Verified Download Link'}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </form>
                   </div>
                 );
               })}

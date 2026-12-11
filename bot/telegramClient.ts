@@ -28,6 +28,25 @@ export interface TelegramFileBase {
   file_size?: number;
 }
 
+export interface InlineKeyboardButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+  copy_text?: { text: string };
+}
+
+export interface InlineKeyboardMarkup {
+  inline_keyboard: InlineKeyboardButton[][];
+}
+
+export interface TelegramSuccessfulPayment {
+  currency: string;
+  total_amount: number;
+  invoice_payload: string;
+  telegram_payment_charge_id: string;
+  provider_payment_charge_id?: string;
+}
+
 export interface TelegramMessage {
   message_id: number;
   from?: TelegramUser;
@@ -42,11 +61,29 @@ export interface TelegramMessage {
   voice?: TelegramFileBase;
   video_note?: TelegramFileBase;
   photo?: TelegramFileBase[];
+  successful_payment?: TelegramSuccessfulPayment;
+}
+
+export interface TelegramCallbackQuery {
+  id: string;
+  from: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
+}
+
+export interface TelegramPreCheckoutQuery {
+  id: string;
+  from: TelegramUser;
+  currency: string;
+  total_amount: number;
+  invoice_payload: string;
 }
 
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+  pre_checkout_query?: TelegramPreCheckoutQuery;
 }
 
 export interface TelegramApiResult<T> {
@@ -164,14 +201,126 @@ export class TelegramApiClient {
   async sendMessage(
     chatId: string | number,
     text: string,
-    extra?: { parse_mode?: 'HTML' | 'Markdown'; disable_web_page_preview?: boolean }
+    extra?: {
+      parse_mode?: 'HTML' | 'Markdown';
+      disable_web_page_preview?: boolean;
+      reply_markup?: InlineKeyboardMarkup;
+    }
   ): Promise<TelegramApiResult<TelegramMessage>> {
     return this.request<TelegramMessage>('sendMessage', {
       chat_id: chatId,
       text,
       disable_web_page_preview: extra?.disable_web_page_preview ?? true,
       ...(extra?.parse_mode ? { parse_mode: extra.parse_mode } : {}),
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
     });
+  }
+
+  async editMessageText(
+    chatId: string | number,
+    messageId: number,
+    text: string,
+    extra?: {
+      parse_mode?: 'HTML' | 'Markdown';
+      disable_web_page_preview?: boolean;
+      reply_markup?: InlineKeyboardMarkup;
+    }
+  ): Promise<TelegramApiResult<TelegramMessage | boolean>> {
+    return this.request<TelegramMessage | boolean>('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      disable_web_page_preview: extra?.disable_web_page_preview ?? true,
+      ...(extra?.parse_mode ? { parse_mode: extra.parse_mode } : {}),
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    });
+  }
+
+  async answerCallbackQuery(
+    callbackQueryId: string,
+    extra?: { text?: string; show_alert?: boolean }
+  ): Promise<TelegramApiResult<boolean>> {
+    return this.request<boolean>(
+      'answerCallbackQuery',
+      {
+        callback_query_id: callbackQueryId,
+        ...(extra?.text ? { text: extra.text } : {}),
+        ...(extra?.show_alert ? { show_alert: true } : {}),
+      },
+      10_000
+    );
+  }
+
+  async sendInvoice(params: {
+    chatId: string | number;
+    title: string;
+    description: string;
+    payload: string;
+    currency: 'XTR' | string;
+    prices: { label: string; amount: number }[];
+    providerToken?: string;
+    startParameter?: string;
+    replyMarkup?: InlineKeyboardMarkup;
+  }): Promise<TelegramApiResult<TelegramMessage>> {
+    return this.request<TelegramMessage>('sendInvoice', {
+      chat_id: params.chatId,
+      title: params.title,
+      description: params.description,
+      payload: params.payload,
+      provider_token: params.providerToken ?? '',
+      currency: params.currency,
+      prices: params.prices,
+      ...(params.startParameter ? { start_parameter: params.startParameter } : {}),
+      ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {}),
+    });
+  }
+
+  async answerPreCheckoutQuery(params: {
+    preCheckoutQueryId: string;
+    ok: boolean;
+    errorMessage?: string;
+  }): Promise<TelegramApiResult<boolean>> {
+    return this.request<boolean>(
+      'answerPreCheckoutQuery',
+      {
+        pre_checkout_query_id: params.preCheckoutQueryId,
+        ok: params.ok,
+        ...(!params.ok && params.errorMessage ? { error_message: params.errorMessage } : {}),
+      },
+      10_000
+    );
+  }
+
+  async setWebhook(params: {
+    url: string;
+    secretToken?: string;
+    allowedUpdates?: string[];
+    dropPendingUpdates?: boolean;
+  }): Promise<TelegramApiResult<boolean>> {
+    return this.request<boolean>(
+      'setWebhook',
+      {
+        url: params.url,
+        ...(params.secretToken ? { secret_token: params.secretToken } : {}),
+        ...(params.allowedUpdates ? { allowed_updates: params.allowedUpdates } : {}),
+        ...(params.dropPendingUpdates ? { drop_pending_updates: true } : {}),
+      },
+      15_000
+    );
+  }
+
+  async deleteWebhook(dropPendingUpdates = false): Promise<TelegramApiResult<boolean>> {
+    return this.request<boolean>(
+      'deleteWebhook',
+      { drop_pending_updates: dropPendingUpdates },
+      12_000
+    );
+  }
+
+  async getWebhookInfo(): Promise<
+    TelegramApiResult<{ url?: string; pending_update_count?: number; last_error_message?: string }>
+  > {
+    return this.request('getWebhookInfo', {}, 12_000);
   }
 
   async forwardMessage(params: {
@@ -217,6 +366,7 @@ export class TelegramApiClient {
     offset?: number;
     timeoutSec?: number;
     limit?: number;
+    allowedUpdates?: string[];
     signal?: AbortSignal;
   }): Promise<TelegramApiResult<TelegramUpdate[]>> {
     const timeoutSec = params.timeoutSec ?? 25;
@@ -226,7 +376,7 @@ export class TelegramApiClient {
         ...(params.offset !== undefined ? { offset: params.offset } : {}),
         timeout: timeoutSec,
         limit: params.limit ?? 50,
-        allowed_updates: ['message'],
+        allowed_updates: params.allowedUpdates ?? ['message'],
       },
       (timeoutSec + 10) * 1000,
       params.signal

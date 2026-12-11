@@ -984,7 +984,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                       htmlFor="gf-sample-access-password"
                       className="text-xs font-bold text-[#7A5B11]"
                     >
-                      {tr('SAMPLE ACCESS PASSWORD', 'كلمة مرور دخول العينات')}
+                      {tr('POINTS STORE SAMPLES ACCESS CODE', 'رمز دخول العينات في متجر النقاط')}
                     </label>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -993,7 +993,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                           : 'bg-amber-100 text-amber-800'
                       }`}
                     >
-                      {hasSamplePassword ? tr('Configured', 'مضبوطة') : tr('Not Set', 'غير مضبوطة')}
+                      {hasSamplePassword ? tr('Configured', 'مضبوط') : tr('Not Set', 'غير مضبوط')}
                     </span>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
@@ -1003,7 +1003,12 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                       onChange={(e) => setSampleAccessEnabled(e.target.checked)}
                       className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
                     />
-                    <span>{tr('Require password for SAMPLE ACCESS', 'تفعيل قفل العينات بكلمة مرور')}</span>
+                    <span>
+                      {tr(
+                        'Require access code to unlock samples inside POINTS STORE',
+                        'طلب رمز دخول لفتح العينات داخل متجر النقاط'
+                      )}
+                    </span>
                   </label>
                 </div>
                 <input
@@ -1016,20 +1021,20 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                   placeholder={
                     hasSamplePassword
                       ? tr(
-                          'Leave blank to keep existing Sample Access password',
-                          'اتركه فارغاً للإبقاء على كلمة المرور الحالية'
+                          'Leave blank to keep existing Samples Access Code',
+                          'اتركه فارغاً للإبقاء على رمز العينات الحالي'
                         )
                       : tr(
-                          'Enter a new Sample Access password (hashed securely)',
-                          'أدخل كلمة مرور جديدة للعينات (تُحفظ مشفرة)'
+                          'Enter a new Samples Access Code (hashed securely)',
+                          'أدخل رمز دخول جديد للعينات (يُحفظ مشفراً)'
                         )
                   }
                   className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />
                 <p className="text-[11px] text-[#9A7B2C]">
                   {tr(
-                    'Stored securely as a bcrypt hash and never exposed publicly. Separate from the FREE STORE entry password and VIP sample passwords.',
-                    'تُحفظ مشفرة ولا تُعرض للزوار أبداً. منفصلة عن كلمة مرور دخول المتجر المجاني وعن كلمات مرور عينات VIP.'
+                    'Single global access code unlocking all product sample images inside FREE STORE POINTS SHOP. Stored securely as a bcrypt hash and never exposed publicly.',
+                    'رمز دخول واحد شامل لفتح صور عينات المنتجات داخل متجر النقاط في المتجر المجاني. يُحفظ مشفراً ولا يُعرض للزوار أبداً.'
                   )}
                 </p>
               </div>
@@ -1128,7 +1133,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                     htmlFor="gf-entry-get-code-url"
                     className="block text-xs font-bold text-[#7A5B11]"
                   >
-                    {tr('ENTRY MODAL "GET ACCESS CODE" BUTTON', 'زر "الحصول على رمز الدخول" في نافذة الدخول')}
+                    {tr('FREE STORE LOGIN MODAL "GET ACCESS CODE" LINK', 'رابط "الحصول على رمز الدخول" في نافذة دخول المتجر المجاني')}
                   </label>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#7A5B11] cursor-pointer">
                     <input
@@ -1137,7 +1142,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                       onChange={(e) => setEntryGetCodeEnabled(e.target.checked)}
                       className="w-4 h-4 rounded border-[#DFD2B2] text-[#1D4ED8] focus:ring-[#1D4ED8]"
                     />
-                    <span>{tr('Show GET ACCESS CODE link in entry modal', 'إظهار رابط الحصول على الرمز في نافذة الدخول')}</span>
+                    <span>{tr('Show "Get Access Code" link in FREE STORE login modal', 'إظهار رابط الحصول على رمز الدخول في نافذة الدخول')}</span>
                   </label>
                 </div>
                 <input
@@ -1150,8 +1155,8 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                 />
                 <p className="text-[11px] text-[#9A7B2C]">
                   {tr(
-                    'When enabled with a valid URL, the FREE STORE entry modal shows the GET ACCESS CODE link.',
-                    'عند التفعيل مع رابط صحيح، يظهر رابط GET ACCESS CODE داخل نافذة دخول المتجر المجاني.'
+                    'When enabled with a valid URL, displays "Don\'t have an access code? Click here to get your access code." inside the FREE STORE login modal.',
+                    'عند التفعيل مع رابط صحيح، يظهر الرابط "ليس لديك رمز دخول؟ اضغط هنا للحصول على رمز الدخول" داخل نافذة دخول المتجر المجاني.'
                   )}
                 </p>
               </div>

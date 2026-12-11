@@ -103,7 +103,11 @@ export function GetFreeEntrySection({
   const enterLabel = lang === 'ar' ? 'دخول' : lang === 'ru' ? 'ВОЙТИ' : 'ENTER';
   const verifyingLabel = lang === 'ar' ? 'جارٍ التحقق...' : lang === 'ru' ? 'ПРОВЕРКА...' : 'VERIFYING...';
   const getCodeLabel =
-    lang === 'ar' ? 'الحصول على الرمز · GET ACCESS CODE' : 'GET ACCESS CODE';
+    lang === 'ar'
+      ? 'ليس لديك رمز دخول؟ اضغط هنا للحصول على رمز الدخول'
+      : lang === 'ru'
+      ? 'Нет кода доступа? Нажмите здесь, чтобы получить код доступа.'
+      : "Don't have an access code? Click here to get your access code.";
 
   async function handleVerifyAccessCode(e: React.FormEvent) {
     e.preventDefault();
@@ -304,10 +308,10 @@ export function GetFreeEntrySection({
                   href={getCodeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-[11px] font-bold tracking-wide transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-[11px] font-bold leading-snug text-center transition-colors"
                 >
                   <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#C69316]" />
-                  <span>{getCodeLabel}</span>
+                  <span className="break-words">{getCodeLabel}</span>
                   <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
               )}

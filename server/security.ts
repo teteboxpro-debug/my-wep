@@ -368,7 +368,9 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     req.path === '/get-free/ads/postback' ||
     req.path === '/api/get-free/ads/postback' ||
     req.path === '/future-app/registration-codes' ||
-    req.path === '/api/future-app/registration-codes'
+    req.path === '/api/future-app/registration-codes' ||
+    req.path === '/bot-purchase/webhook' ||
+    req.path === '/api/bot-purchase/webhook'
   ) {
     next();
     return;
@@ -967,8 +969,11 @@ const WAF_EXEMPT_VALUE_KEYS = new Set([
   'code',
   'videoCode',
   'downloadCode',
+  'download_code',
   'botToken',
   'token',
+  'webhookSecret',
+  'webhook_secret',
   'trongrid_api_key',
   'toncenter_api_key',
   'provider_api_key',

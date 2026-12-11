@@ -56,6 +56,7 @@ import {
   AdminTopupPackagesPanel,
   AdminTopupRequestsPanel,
 } from './AdminBalancePanels';
+import { AdminBotPurchasePanel } from './AdminBotPurchasePanel';
 import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
 import { AdminFraudProtectionPanel } from './AdminFraudProtectionPanel';
 import { AdminFreePointsPanel } from './AdminFreePointsPanel';
@@ -87,6 +88,8 @@ type AdminSection =
   | 'balance-history'
   | 'package-codes'
   | 'delivery-bot'
+  | 'bot-purchase-settings'
+  | 'bot-purchase-orders'
   | 'get-free'
   | 'free-points-management'
   | 'fraud-protection'
@@ -1179,6 +1182,16 @@ export function AdminDashboard({
       id: 'delivery-bot',
       label: tr('DELIVERY BOT SETTINGS', 'إعدادات بوت التسليم'),
       icon: Bot,
+    },
+    {
+      id: 'bot-purchase-settings',
+      label: tr('TELEGRAM BOT PACKAGE PURCHASE SETTINGS', 'إعدادات بوت شراء الباقات'),
+      icon: Bot,
+    },
+    {
+      id: 'bot-purchase-orders',
+      label: tr('BOT PURCHASE ORDERS', 'طلبات الشراء عبر البوت'),
+      icon: Coins,
     },
     {
       id: 'get-free',
@@ -3670,6 +3683,14 @@ export function AdminDashboard({
 
           {/* ================= DELIVERY BOT SETTINGS ================= */}
           {section === 'delivery-bot' && <AdminDeliveryBotPanel lang={lang} />}
+
+          {/* ================= TELEGRAM BOT PACKAGE PURCHASE ================= */}
+          {section === 'bot-purchase-settings' && (
+            <AdminBotPurchasePanel mode="settings" lang={lang} />
+          )}
+          {section === 'bot-purchase-orders' && (
+            <AdminBotPurchasePanel mode="orders" lang={lang} />
+          )}
 
           {/* ================= GET FREE MANAGEMENT ================= */}
           {section === 'get-free' && <AdminGetFreePanel lang={lang} />}

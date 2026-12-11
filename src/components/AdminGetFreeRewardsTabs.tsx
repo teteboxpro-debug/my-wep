@@ -36,6 +36,7 @@ interface AdminPointsProduct {
   description: string;
   points_price: number;
   download_url: string;
+  download_code: string;
   is_available: number;
   is_enabled: number;
   sample_slots: number[];
@@ -193,6 +194,7 @@ export function AdminGetFreeRewardsTabs({
   const [newDesc, setNewDesc] = useState('');
   const [newPrice, setNewPrice] = useState('10');
   const [newDownloadUrl, setNewDownloadUrl] = useState('');
+  const [newDownloadCode, setNewDownloadCode] = useState('');
   const [newAvailable, setNewAvailable] = useState(true);
   const [newEnabled, setNewEnabled] = useState(true);
   const [newSlotFiles, setNewSlotFiles] = useState<{
@@ -273,6 +275,7 @@ export function AdminGetFreeRewardsTabs({
             description: newDesc.trim(),
             points_price: Number(newPrice),
             download_url: newDownloadUrl.trim(),
+            download_code: newDownloadCode.trim(),
             is_available: newAvailable ? 1 : 0,
             is_enabled: newEnabled ? 1 : 0,
           },
@@ -294,6 +297,7 @@ export function AdminGetFreeRewardsTabs({
       setNewDesc('');
       setNewPrice('10');
       setNewDownloadUrl('');
+      setNewDownloadCode('');
       setNewAvailable(true);
       setNewEnabled(true);
       setNewSlotFiles({ slot1: null, slot2: null, slot3: null });
@@ -323,6 +327,7 @@ export function AdminGetFreeRewardsTabs({
           description: editProduct.description.trim(),
           points_price: Number(editProduct.points_price),
           download_url: editProduct.download_url.trim(),
+          download_code: (editProduct.download_code || '').trim(),
           is_available: editProduct.is_available === 1 ? 1 : 0,
           is_enabled: editProduct.is_enabled === 1 ? 1 : 0,
         },
@@ -605,7 +610,7 @@ export function AdminGetFreeRewardsTabs({
             </h2>
 
             <form onSubmit={handleCreateProduct} className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {tr('Product Name', 'اسم المنتج')}
@@ -629,6 +634,23 @@ export function AdminGetFreeRewardsTabs({
                     required
                     value={newPrice}
                     onChange={(e) => setNewPrice(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                    {tr('DOWNLOAD CODE (Required)', 'رمز التنزيل · DOWNLOAD CODE (مطلوب)')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={128}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={newDownloadCode}
+                    onChange={(e) => setNewDownloadCode(e.target.value)}
+                    placeholder={tr('e.g. FS-PACK-001', 'مثال: FS-PACK-001')}
                     className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   />
                 </div>
@@ -754,6 +776,12 @@ export function AdminGetFreeRewardsTabs({
                       {prod.description && (
                         <p className="text-xs text-[#8C6D1F] mt-1">{prod.description}</p>
                       )}
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-50 border border-[#DFD2B2] font-mono-tabular font-bold text-[#5F4509]">
+                          <span>{tr('Download Code:', 'رمز التنزيل:')}</span>
+                          <span>{prod.download_code || tr('Not Set', 'غير مضبوط')}</span>
+                        </span>
+                      </div>
                       <p className="text-[11px] text-[#9A7B2C] font-mono-tabular mt-1 break-all">
                         {tr('Download:', 'التحميل:')} {prod.download_url}
                       </p>
@@ -1431,6 +1459,25 @@ export function AdminGetFreeRewardsTabs({
                       p ? { ...p, points_price: Number(e.target.value) } : null
                     )
                   }
+                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr('DOWNLOAD CODE (Required)', 'رمز التنزيل · DOWNLOAD CODE (مطلوب)')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={128}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={editProduct.download_code || ''}
+                  onChange={(e) =>
+                    setEditProduct((p) => (p ? { ...p, download_code: e.target.value } : null))
+                  }
+                  placeholder="e.g. FS-PACK-001"
                   className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg"
                 />
               </div>

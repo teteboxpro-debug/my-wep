@@ -352,6 +352,19 @@ export function ensurePackageCodesTables(db: Database.Database): void {
       ON free_app_registration_codes(telegram_user_id, status);
   `);
 
+  const pkgCols = db.prepare('PRAGMA table_info(package_codes)').all() as { name: string }[];
+  const pkgColNames = new Set(pkgCols.map((c) => c.name));
+  if (!pkgColNames.has('reserved_channel')) {
+    db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_channel TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!pkgColNames.has('reserved_order_uid')) {
+    db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_order_uid TEXT NOT NULL DEFAULT ''`);
+  }
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_pkg_codes_reserved_order
+     ON package_codes(reserved_channel, reserved_order_uid)`
+  );
+
   db.prepare(
     `INSERT OR IGNORE INTO package_code_settings
      (id, stars_unit_amount, usd_per_stars_unit, usdt_rounding_mode, vip_stars_price, vip_usdt_price,
@@ -1767,3 +1780,294 @@ export function recordAppConnectionNonce(
     return false;
   }
 }
+
+export function reservePackageCodeForChannelTx(
+  db: Database.Database,
+  params: {
+    section: 'STARS' | 'USDT' | 'VIP_ACCESS';
+    packageRefKey: string;
+    channel: 'TELEGRAM_BOT' | 'WEBSITE';
+    orderUid: string;
+    telegramUserId?: string;
+    paymentMethod: string;
+    expiresAtIso: string;
+    adminUsername?: string;
+  }
+): PackageCodeRow {
+  ensurePackageCodesTables(db);
+  const candidate = db
+    .prepare(
+      `SELECT * FROM package_codes
+       WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'
+       ORDER BY id ASC LIMIT 1`
+    )
+    .get(params.section, params.packageRefKey) as PackageCodeRow | undefined;
+
+  if (!candidate) {
+    throw new PackageCodesError(
+      'No available codes remaining in stock for this package.',
+      409,
+      'NO_CODES_AVAILABLE'
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const upd = db
+    .prepare(
+      `UPDATE package_codes
+       SET status = 'RESERVED',
+           payment_method = ?,
+           payment_reference = ?,
+           telegram_user_id = ?,
+           reserved_at = ?,
+           expires_at = ?,
+           reserved_channel = ?,
+           reserved_order_uid = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'AVAILABLE'`
+    )
+    .run(
+      params.paymentMethod,
+      params.orderUid,
+      params.telegramUserId || '',
+      nowIso,
+      params.expiresAtIso,
+      params.channel,
+      params.orderUid,
+      candidate.id
+    );
+
+  if (upd.changes !== 1) {
+    throw new PackageCodesError('Concurrent reservation conflict. Please retry.', 409, 'RESERVE_CONFLICT');
+  }
+
+  db.prepare(
+    `INSERT INTO package_code_delivery_history
+     (code_id, section, package_ref_key, batch_id, action, telegram_user_id, payment_method, payment_reference, admin_username, details)
+     VALUES (?, ?, ?, ?, 'RESERVED_FOR_ORDER', ?, ?, ?, ?, ?)`
+  ).run(
+    candidate.id,
+    params.section,
+    params.packageRefKey,
+    candidate.batch_id,
+    params.telegramUserId || '',
+    params.paymentMethod,
+    params.orderUid,
+    params.adminUsername || params.channel,
+    `Reserved code #${candidate.id} for ${params.channel} order ${params.orderUid} until ${params.expiresAtIso}.`
+  );
+
+  return db.prepare('SELECT * FROM package_codes WHERE id = ?').get(candidate.id) as PackageCodeRow;
+}
+
+export function releaseReservedPackageCodeTx(
+  db: Database.Database,
+  params: {
+    codeId: number;
+    orderUid: string;
+    reason: string;
+    adminUsername?: string;
+  }
+): boolean {
+  ensurePackageCodesTables(db);
+  const existing = db.prepare('SELECT * FROM package_codes WHERE id = ?').get(params.codeId) as
+    | PackageCodeRow
+    | undefined;
+  if (!existing) return false;
+
+  const upd = db
+    .prepare(
+      `UPDATE package_codes
+       SET status = 'AVAILABLE',
+           payment_method = '',
+           payment_reference = '',
+           telegram_user_id = '',
+           reserved_at = NULL,
+           expires_at = NULL,
+           reserved_channel = '',
+           reserved_order_uid = '',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'RESERVED' AND reserved_order_uid = ?`
+    )
+    .run(params.codeId, params.orderUid);
+
+  if (upd.changes !== 1) return false;
+
+  db.prepare(
+    `INSERT INTO package_code_delivery_history
+     (code_id, section, package_ref_key, batch_id, action, telegram_user_id, payment_reference, admin_username, details)
+     VALUES (?, ?, ?, ?, 'RESERVATION_RELEASED', ?, ?, ?, ?)`
+  ).run(
+    existing.id,
+    existing.section,
+    existing.package_ref_key,
+    existing.batch_id,
+    existing.telegram_user_id || '',
+    params.orderUid,
+    params.adminUsername || 'SYSTEM_EXPIRY',
+    params.reason.slice(0, 240)
+  );
+
+  return true;
+}
+
+export function completeReservedPackageCodeTx(
+  db: Database.Database,
+  params: {
+    codeId: number;
+    orderUid: string;
+    paymentMethod: string;
+    paymentReference: string;
+    telegramUserId?: string;
+    customerId?: number | null;
+    customerCode?: string;
+    adminUsername?: string;
+    details?: string;
+  }
+): PackageCodeRow {
+  ensurePackageCodesTables(db);
+  const nowIso = new Date().toISOString();
+  const upd = db
+    .prepare(
+      `UPDATE package_codes
+       SET status = 'DELIVERED',
+           payment_method = ?,
+           payment_reference = ?,
+           telegram_user_id = ?,
+           assigned_customer_id = ?,
+           assigned_customer_code = ?,
+           delivered_at = ?,
+           expires_at = NULL,
+           reserved_channel = '',
+           reserved_order_uid = '',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'RESERVED' AND reserved_order_uid = ?`
+    )
+    .run(
+      params.paymentMethod,
+      params.paymentReference,
+      params.telegramUserId || '',
+      params.customerId ?? null,
+      params.customerCode || '',
+      nowIso,
+      params.codeId,
+      params.orderUid
+    );
+
+  if (upd.changes !== 1) {
+    throw new PackageCodesError(
+      'Reserved package code is no longer reserved for this order.',
+      409,
+      'RESERVATION_LOST'
+    );
+  }
+
+  const delivered = db.prepare('SELECT * FROM package_codes WHERE id = ?').get(params.codeId) as PackageCodeRow;
+  db.prepare(
+    `INSERT INTO package_code_delivery_history
+     (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+      telegram_user_id, payment_method, payment_reference, admin_username, details)
+     VALUES (?, ?, ?, ?, 'BOT_CODE_DELIVERED', ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    delivered.id,
+    delivered.section,
+    delivered.package_ref_key,
+    delivered.batch_id,
+    params.customerId ?? null,
+    params.customerCode || '',
+    params.telegramUserId || '',
+    params.paymentMethod,
+    params.paymentReference,
+    params.adminUsername || 'BOT_AUTO_DELIVERY',
+    (params.details || `Delivered code for order ${params.orderUid}.`).slice(0, 240)
+  );
+
+  return delivered;
+}
+
+export function deliverAvailablePackageCodeDirectTx(
+  db: Database.Database,
+  params: {
+    section: 'STARS' | 'USDT' | 'VIP_ACCESS';
+    packageRefKey: string;
+    orderUid: string;
+    paymentMethod: string;
+    paymentReference: string;
+    telegramUserId?: string;
+    customerId?: number | null;
+    customerCode?: string;
+    adminUsername?: string;
+    details?: string;
+  }
+): PackageCodeRow {
+  ensurePackageCodesTables(db);
+  const candidate = db
+    .prepare(
+      `SELECT * FROM package_codes
+       WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'
+       ORDER BY id ASC LIMIT 1`
+    )
+    .get(params.section, params.packageRefKey) as PackageCodeRow | undefined;
+
+  if (!candidate) {
+    throw new PackageCodesError(
+      'No available codes remaining in stock for this package.',
+      409,
+      'NO_CODES_AVAILABLE'
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const upd = db
+    .prepare(
+      `UPDATE package_codes
+       SET status = 'DELIVERED',
+           payment_method = ?,
+           payment_reference = ?,
+           telegram_user_id = ?,
+           assigned_customer_id = ?,
+           assigned_customer_code = ?,
+           delivered_at = ?,
+           expires_at = NULL,
+           reserved_channel = '',
+           reserved_order_uid = '',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'AVAILABLE'`
+    )
+    .run(
+      params.paymentMethod,
+      params.paymentReference,
+      params.telegramUserId || '',
+      params.customerId ?? null,
+      params.customerCode || '',
+      nowIso,
+      candidate.id
+    );
+
+  if (upd.changes !== 1) {
+    throw new PackageCodesError('Concurrent code delivery conflict.', 409, 'ASSIGN_CONFLICT');
+  }
+
+  const delivered = db.prepare('SELECT * FROM package_codes WHERE id = ?').get(candidate.id) as PackageCodeRow;
+  db.prepare(
+    `INSERT INTO package_code_delivery_history
+     (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+      telegram_user_id, payment_method, payment_reference, admin_username, details)
+     VALUES (?, ?, ?, ?, 'BOT_CODE_DELIVERED', ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    delivered.id,
+    delivered.section,
+    delivered.package_ref_key,
+    delivered.batch_id,
+    params.customerId ?? null,
+    params.customerCode || '',
+    params.telegramUserId || '',
+    params.paymentMethod,
+    params.paymentReference,
+    params.adminUsername || 'BOT_ADMIN_RESOLVE',
+    (params.details || `Delivered code directly for order ${params.orderUid}.`).slice(0, 240)
+  );
+
+  return delivered;
+}
+

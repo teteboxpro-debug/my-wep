@@ -5,6 +5,7 @@ import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
 import { hashToken, validateSafeUrl } from './security.ts';
 
 export const SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second temporary sample access window
+export const POINTS_STORE_SAMPLE_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Matches FREE STORE entry session lifetime
 
 export interface GetFreeSettingsRow {
   id: number;
@@ -183,6 +184,7 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_settings', 'screen_watermark_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_capture_detection_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_protected_media_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'get_free_sample_sessions', 'scope', "TEXT NOT NULL DEFAULT 'SAMPLE_15S'");
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
   // Reads existing telegram_link / support_link purely as initial default fallbacks if available.
@@ -444,8 +446,8 @@ export function createFreeSampleSession(input: {
   const info = db
     .prepare(
       `INSERT INTO get_free_sample_sessions
-       (session_token_hash, free_user_id, fs_user_code, sample_required, created_at_ms, expires_at_ms, ip_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+       (session_token_hash, free_user_id, fs_user_code, sample_required, scope, created_at_ms, expires_at_ms, ip_hash)
+       VALUES (?, ?, ?, ?, 'SAMPLE_15S', ?, ?, ?)`
     )
     .run(
       tokenHash,
@@ -460,6 +462,54 @@ export function createFreeSampleSession(input: {
   return {
     sessionId: Number(info.lastInsertRowid),
     sampleSessionToken: rawToken,
+    createdAtMs: nowMs,
+    expiresAtMs,
+    remainingMs: ttlMs,
+  };
+}
+
+export function createPointsStoreSampleSession(input: {
+  freeUserId?: number | null;
+  fsUserCode?: string | null;
+  sampleRequired: boolean;
+  ipHash?: string | null;
+  ttlMs?: number;
+}): {
+  sessionId: number;
+  samplesToken: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  remainingMs: number;
+} {
+  const db = getGetFreeDb();
+  const ttlMs = Math.min(
+    POINTS_STORE_SAMPLE_SESSION_TTL_MS,
+    Math.max(5000, Number(input.ttlMs || POINTS_STORE_SAMPLE_SESSION_TTL_MS))
+  );
+  const rawToken = `fps_${crypto.randomBytes(24).toString('hex')}`;
+  const tokenHash = hashToken(rawToken);
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + ttlMs;
+
+  const info = db
+    .prepare(
+      `INSERT INTO get_free_sample_sessions
+       (session_token_hash, free_user_id, fs_user_code, sample_required, scope, created_at_ms, expires_at_ms, ip_hash)
+       VALUES (?, ?, ?, ?, 'POINTS_STORE', ?, ?, ?)`
+    )
+    .run(
+      tokenHash,
+      input.freeUserId ?? null,
+      input.fsUserCode || null,
+      input.sampleRequired ? 1 : 0,
+      nowMs,
+      expiresAtMs,
+      input.ipHash || null
+    );
+
+  return {
+    sessionId: Number(info.lastInsertRowid),
+    samplesToken: rawToken,
     createdAtMs: nowMs,
     expiresAtMs,
     remainingMs: ttlMs,
@@ -485,7 +535,7 @@ export function validateFreeSampleSession(rawToken: string): {
     .prepare(
       `SELECT id, free_user_id, fs_user_code, expires_at_ms, revoked_at_ms
        FROM get_free_sample_sessions
-       WHERE session_token_hash = ?`
+       WHERE session_token_hash = ? AND scope = 'SAMPLE_15S'`
     )
     .get(tokenHash) as
     | {
@@ -529,7 +579,20 @@ export function validateFreeSampleSessionById(sessionId: number): boolean {
   const row = db
     .prepare(
       `SELECT id FROM get_free_sample_sessions
-       WHERE id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`
+       WHERE id = ? AND scope = 'SAMPLE_15S' AND revoked_at_ms IS NULL AND expires_at_ms > ?`
+    )
+    .get(sessionId, nowMs);
+  return Boolean(row);
+}
+
+export function validatePointsStoreSampleSessionById(sessionId: number): boolean {
+  if (!Number.isInteger(sessionId) || sessionId <= 0) return false;
+  const db = getGetFreeDb();
+  const nowMs = Date.now();
+  const row = db
+    .prepare(
+      `SELECT id FROM get_free_sample_sessions
+       WHERE id = ? AND scope = 'POINTS_STORE' AND revoked_at_ms IS NULL AND expires_at_ms > ?`
     )
     .get(sessionId, nowMs);
   return Boolean(row);

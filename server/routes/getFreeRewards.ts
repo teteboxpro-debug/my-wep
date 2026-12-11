@@ -38,9 +38,14 @@ import {
   updateGetFreeAdSlot,
   updatePointsProduct,
   verifyAndCreditAdPostback,
+  verifyPointsPurchaseDownloadCode,
 } from '../getFreeRewardsDb.ts';
 import { getFreeStoreAppVerificationRequired, PackageCodesError } from '../packageCodesDb.ts';
-import { getGetFreeSettings, validateFreeSampleSessionById } from '../getFreeDb.ts';
+import {
+  getGetFreeSettings,
+  validateFreeSampleSessionById,
+  validatePointsStoreSampleSessionById,
+} from '../getFreeDb.ts';
 import {
   ADMIN_COOKIE_NAME,
   createFreeStoreSession,
@@ -590,7 +595,10 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
 
   if (!isAdminViewer) {
     const rawMt = typeof req.query.mt === 'string' ? req.query.mt : '';
-    const parsed = verifyServerPayload(rawMt, 'get_free_sample_media');
+    const parsedTemp = verifyServerPayload(rawMt, 'get_free_sample_media');
+    const parsedStore = !parsedTemp ? verifyServerPayload(rawMt, 'get_free_points_sample_media') : null;
+    const parsed = parsedTemp || parsedStore;
+
     if (!parsed) {
       res.status(401).json({ error: 'Protected media token missing or expired.' });
       return;
@@ -599,11 +607,15 @@ getFreeRewardsRouter.get('/points-store/products/:id/sample-image/:slot', (req, 
     const sessionId = Number(parsed.sampleSessionId);
     const sessionValid =
       Number.isInteger(sessionId) && sessionId > 0
-        ? validateFreeSampleSessionById(sessionId)
+        ? parsedTemp
+          ? validateFreeSampleSessionById(sessionId)
+          : validatePointsStoreSampleSessionById(sessionId)
         : false;
     if (!sessionValid) {
       res.status(403).json({
-        error: 'Temporary 15-second sample viewing session has expired.',
+        error: parsedTemp
+          ? 'Temporary 15-second sample viewing session has expired.'
+          : 'Points Store samples session has expired. Please enter the Samples Access Code again.',
         expired: true,
       });
       return;
@@ -772,6 +784,62 @@ getFreeRewardsRouter.get('/points-store/my-purchases', requireAuthenticatedFreeU
   }
 });
 
+const verifyDownloadCodeLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 45,
+  keyPrefix: 'gf-verify-download-code',
+});
+
+/**
+ * Verifies the user-entered product Download Code on the server and returns
+ * the resolved download URL only for that specific verified purchase.
+ */
+getFreeRewardsRouter.post(
+  '/points-store/purchases/:orderUid/verify-download',
+  requireAuthenticatedFreeUser,
+  verifyDownloadCodeLimiter,
+  (req, res) => {
+    try {
+      const orderUid = String(req.params.orderUid || '').trim();
+      const downloadCode =
+        typeof req.body?.downloadCode === 'string' ? req.body.downloadCode : '';
+
+      const result = verifyPointsPurchaseDownloadCode({
+        freeUserId: req.freeUser!.id,
+        orderUid,
+        downloadCode,
+      });
+
+      res.json(result);
+    } catch (err) {
+      if (err instanceof GetFreeRewardsError) {
+        if (err.code === 'INVALID_DOWNLOAD_CODE') {
+          const clientIp = getClientIp(req);
+          const spike = trackFailedAttemptSignal(
+            `gf_dl_code_fail:${req.freeUser!.id}:${clientIp}`,
+            10 * 60_000,
+            6
+          );
+          if (spike.thresholdReached) {
+            logSecurityEvent(getDb(), {
+              severity: 'warning',
+              eventType: 'REPEATED_PRODUCT_DOWNLOAD_CODE_FAILURE',
+              actorType: 'free_user',
+              actorIdentifier: req.freeUser!.user_code,
+              ipAddress: clientIp,
+              path: req.originalUrl,
+              details: `Repeated invalid Points Store Download Code attempts (${spike.count} in 10m).`,
+            });
+          }
+        }
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to verify download code.' });
+    }
+  }
+);
+
 // ============================================================
 // ADMIN GET FREE MANAGEMENT ROUTER (REWARDS / ADS / STORE / USERS)
 // Mount at: /api/admin/get-free/rewards
@@ -796,6 +864,8 @@ getFreeRewardsAdminRouter.post('/products', (req, res) => {
     const pointsPrice = Number(req.body?.points_price);
     const downloadUrl =
       typeof req.body?.download_url === 'string' ? req.body.download_url.trim() : '';
+    const downloadCode =
+      typeof req.body?.download_code === 'string' ? req.body.download_code.trim() : '';
     const isAvailable =
       req.body?.is_available === false || req.body?.is_available === 0 ? 0 : 1;
     const isEnabled =
@@ -817,12 +887,17 @@ getFreeRewardsAdminRouter.post('/products', (req, res) => {
       res.status(400).json({ error: 'Download URL or delivery reference is required.' });
       return;
     }
+    if (!downloadCode || downloadCode.length > 128) {
+      res.status(400).json({ error: 'Product Download Code is required (max 128 characters).' });
+      return;
+    }
 
     const product = createPointsProduct({
       name,
       description,
       points_price: pointsPrice,
       download_url: downloadUrl,
+      download_code: downloadCode,
       is_available: isAvailable,
       is_enabled: isEnabled,
     });
@@ -850,6 +925,8 @@ getFreeRewardsAdminRouter.put('/products/:id', (req, res) => {
     const pointsPrice = Number(req.body?.points_price);
     const downloadUrl =
       typeof req.body?.download_url === 'string' ? req.body.download_url.trim() : '';
+    const downloadCode =
+      typeof req.body?.download_code === 'string' ? req.body.download_code.trim() : undefined;
     const isAvailable =
       req.body?.is_available === false || req.body?.is_available === 0 ? 0 : 1;
     const isEnabled =
@@ -863,12 +940,17 @@ getFreeRewardsAdminRouter.put('/products/:id', (req, res) => {
       res.status(400).json({ error: 'Points price must be a positive whole number.' });
       return;
     }
+    if (downloadCode !== undefined && (!downloadCode || downloadCode.length > 128)) {
+      res.status(400).json({ error: 'Product Download Code is required (max 128 characters).' });
+      return;
+    }
 
     const product = updatePointsProduct(id, {
       name,
       description,
       points_price: pointsPrice,
       download_url: downloadUrl,
+      download_code: downloadCode,
       is_available: isAvailable,
       is_enabled: isEnabled,
     });
