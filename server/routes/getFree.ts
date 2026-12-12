@@ -265,9 +265,14 @@ getFreePublicRouter.get('/public', (_req, res) => {
   const channelEnabled = settings.channel_enabled === 1 && Boolean(safeTelegramUrl);
   const { sampleCodeConfigured, sampleAccessRequired, screenProtection } =
     getSampleProtectionFlags(settings);
+  const rawDisplayCode = (settings.access_display_code || '').trim();
+  const activeAccessCode = (settings.access_code || '').trim();
+  const displayCode =
+    rawDisplayCode && rawDisplayCode === activeAccessCode ? rawDisplayCode : '';
 
   res.json({
     ok: true,
+    display_code: displayCode,
     get_code_enabled: getCodeEnabled,
     get_code_url: getCodeEnabled ? safeGetCodeUrl : '',
     channel_enabled: channelEnabled,
@@ -955,6 +960,36 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
       : undefined;
 
   const currentSettings = getGetFreeSettings();
+
+  let finalAccessCode = accessCode;
+  let nextAccessDisplayCode = (currentSettings.access_display_code || '').trim();
+  if (req.body?.access_display_code !== undefined) {
+    const rawDisplay = String(req.body.access_display_code ?? '').trim();
+    if (!rawDisplay) {
+      nextAccessDisplayCode = '';
+    } else {
+      const validatedDisplay = validateCodeText(rawDisplay);
+      if (!validatedDisplay) {
+        res.status(400).json({
+          error: 'FREE STORE Access Display Code must be 1 to 64 valid characters.',
+        });
+        return;
+      }
+      if (validatedDisplay !== (currentSettings.access_display_code || '').trim()) {
+        nextAccessDisplayCode = validatedDisplay;
+        finalAccessCode = validatedDisplay;
+      } else if (accessCode !== (currentSettings.access_code || '').trim()) {
+        nextAccessDisplayCode = accessCode;
+        finalAccessCode = accessCode;
+      } else {
+        nextAccessDisplayCode = validatedDisplay;
+        finalAccessCode = validatedDisplay;
+      }
+    }
+  } else if (nextAccessDisplayCode && accessCode !== (currentSettings.access_code || '').trim()) {
+    nextAccessDisplayCode = accessCode;
+  }
+
   const finalGetCodeEnabled =
     entryGetCodeEnabled !== undefined
       ? entryGetCodeEnabled
@@ -997,7 +1032,8 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
   }
 
   const updated = updateGetFreeSettings({
-    access_code: accessCode,
+    access_code: finalAccessCode,
+    access_display_code: nextAccessDisplayCode,
     telegram_channel_url: telegramChannelUrl,
     free_storage_url: freeStorageUrl,
     support_contact_url: supportContactUrl,

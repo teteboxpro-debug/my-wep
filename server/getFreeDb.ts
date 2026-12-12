@@ -10,6 +10,7 @@ export const POINTS_STORE_SAMPLE_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Matches
 export interface GetFreeSettingsRow {
   id: number;
   access_code: string;
+  access_display_code: string;
   telegram_channel_url: string;
   free_storage_url: string;
   support_contact_url: string;
@@ -28,6 +29,7 @@ export interface GetFreeSettingsRow {
 export interface GetFreeSettingsAdminView {
   id: number;
   access_code: string;
+  access_display_code: string;
   telegram_channel_url: string;
   free_storage_url: string;
   support_contact_url: string;
@@ -184,6 +186,7 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_settings', 'screen_watermark_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_capture_detection_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_protected_media_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'get_free_settings', 'access_display_code', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'get_free_sample_sessions', 'scope', "TEXT NOT NULL DEFAULT 'SAMPLE_15S'");
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
@@ -249,7 +252,7 @@ function getGetFreeDb(): Database.Database {
 
 export function getGetFreeSettings(): GetFreeSettingsRow {
   const db = getGetFreeDb();
-  const selectSql = `SELECT id, access_code, telegram_channel_url, free_storage_url,
+  const selectSql = `SELECT id, access_code, access_display_code, telegram_channel_url, free_storage_url,
           support_contact_url, request_access_enabled,
           entry_get_code_enabled, entry_get_code_url,
           channel_enabled, sample_access_enabled, sample_access_password_hash,
@@ -274,6 +277,7 @@ export function toAdminGetFreeSettings(row: GetFreeSettingsRow): GetFreeSettings
   return {
     id: row.id,
     access_code: row.access_code,
+    access_display_code: row.access_display_code || '',
     telegram_channel_url: row.telegram_channel_url,
     free_storage_url: row.free_storage_url,
     support_contact_url: row.support_contact_url,
@@ -292,6 +296,7 @@ export function toAdminGetFreeSettings(row: GetFreeSettingsRow): GetFreeSettings
 
 export function updateGetFreeSettings(input: {
   access_code: string;
+  access_display_code?: string;
   telegram_channel_url: string;
   free_storage_url: string;
   support_contact_url?: string;
@@ -307,6 +312,10 @@ export function updateGetFreeSettings(input: {
 }): GetFreeSettingsRow {
   const db = getGetFreeDb();
   const current = getGetFreeSettings();
+  const nextAccessDisplayCode =
+    input.access_display_code !== undefined
+      ? input.access_display_code
+      : current.access_display_code || '';
   const nextSupportUrl =
     input.support_contact_url !== undefined
       ? input.support_contact_url
@@ -365,6 +374,7 @@ export function updateGetFreeSettings(input: {
   db.prepare(
     `UPDATE get_free_settings
      SET access_code = ?,
+         access_display_code = ?,
          telegram_channel_url = ?,
          free_storage_url = ?,
          support_contact_url = ?,
@@ -381,6 +391,7 @@ export function updateGetFreeSettings(input: {
      WHERE id = 1`
   ).run(
     input.access_code,
+    nextAccessDisplayCode,
     input.telegram_channel_url,
     input.free_storage_url,
     nextSupportUrl,

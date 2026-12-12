@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ExternalLink, Eye, EyeOff, KeyRound, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Eye, EyeOff, KeyRound, Sparkles, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import type { Language } from '../types';
 import type { ScreenProtectionConfig } from './ProtectedFreeMedia';
@@ -57,23 +57,43 @@ export function GetFreeEntrySection({
   const [error, setError] = useState<string | null>(null);
   const [getCodeEnabled, setGetCodeEnabled] = useState(false);
   const [getCodeUrl, setGetCodeUrl] = useState('');
+  const [displayCode, setDisplayCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!modalOpen) return;
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!modalOpen) {
+      setDisplayCode('');
+      setCopied(false);
+      return;
+    }
     let active = true;
-    void apiRequest<{ ok: boolean; get_code_enabled?: boolean; get_code_url?: string }>(
-      '/api/get-free/public'
-    )
+    void apiRequest<{
+      ok: boolean;
+      display_code?: string;
+      get_code_enabled?: boolean;
+      get_code_url?: string;
+    }>('/api/get-free/public')
       .then((res) => {
         if (!active) return;
         const safeUrl = getSafeHttpUrl(res.get_code_url);
         setGetCodeEnabled(Boolean(res.get_code_enabled && safeUrl));
         setGetCodeUrl(safeUrl);
+        setDisplayCode(typeof res.display_code === 'string' ? res.display_code.trim() : '');
       })
       .catch(() => {
         if (!active) return;
         setGetCodeEnabled(false);
         setGetCodeUrl('');
+        setDisplayCode('');
       });
     return () => {
       active = false;
@@ -103,12 +123,59 @@ export function GetFreeEntrySection({
 
   const enterLabel = lang === 'ar' ? 'دخول' : lang === 'ru' ? 'ВОЙТИ' : 'ENTER';
   const verifyingLabel = lang === 'ar' ? 'جارٍ التحقق...' : lang === 'ru' ? 'ПРОВЕРКА...' : 'VERIFYING...';
+  const copyLabel = lang === 'ar' ? 'نسخ' : lang === 'ru' ? 'КОПИРОВАТЬ' : 'COPY';
+  const copiedSuccessLabel =
+    lang === 'ar'
+      ? 'تم نسخ الرمز بنجاح.'
+      : lang === 'ru'
+      ? 'Код успешно скопирован.'
+      : 'Code copied successfully.';
   const getCodeLabel =
     lang === 'ar'
       ? 'ليس لديك رمز دخول؟ اضغط هنا للحصول على رمز الدخول'
       : lang === 'ru'
       ? 'Нет кода доступа? Нажмите здесь, чтобы получить код доступа.'
       : "Don't have an access code? Click here to get your access code.";
+
+  async function handleCopyDisplayCode() {
+    if (!displayCode) return;
+    let didCopy = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(displayCode);
+        didCopy = true;
+      }
+    } catch {
+      didCopy = false;
+    }
+
+    if (!didCopy) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = displayCode;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        didCopy = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        didCopy = false;
+      }
+    }
+
+    if (didCopy) {
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2500);
+    }
+  }
 
   async function handleVerifyAccessCode(e: React.FormEvent) {
     e.preventDefault();
@@ -187,7 +254,7 @@ export function GetFreeEntrySection({
         cloudButtons: verifiedCloudButtons,
       });
     } catch (err) {
-      if (err instanceof ApiError) {
+      if (err instanceof ApiError && err.status !== 401) {
         setError(err.message);
       } else {
         setError(
@@ -195,6 +262,8 @@ export function GetFreeEntrySection({
             ? 'كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.'
             : lang === 'ru'
             ? 'Неверный пароль. Проверьте и повторите попытку.'
+            : err instanceof ApiError
+            ? err.message
             : 'Incorrect password. Please check and try again.'
         );
       }
@@ -305,6 +374,39 @@ export function GetFreeEntrySection({
               >
                 {submitting ? verifyingLabel : enterLabel}
               </button>
+
+              {displayCode && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-[#D4AF37]">
+                    <span
+                      dir="ltr"
+                      className="min-w-0 flex-1 px-1.5 font-mono-tabular text-xs sm:text-sm font-bold text-[#5F4509] select-all truncate"
+                    >
+                      {displayCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDisplayCode()}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-[11px] font-bold uppercase border border-[#D4AF37] cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {copied ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{copyLabel}</span>
+                    </button>
+                  </div>
+                  {copied && (
+                    <div
+                      role="status"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-700 text-[11px] font-semibold text-center"
+                    >
+                      {copiedSuccessLabel}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {getCodeEnabled && getCodeUrl && (
                 <a

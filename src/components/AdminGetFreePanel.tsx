@@ -28,6 +28,7 @@ import { AdminFreePointsPanel } from './AdminFreePointsPanel';
 interface GetFreeSettings {
   id: number;
   access_code: string;
+  access_display_code?: string;
   telegram_channel_url: string;
   free_storage_url: string;
   support_contact_url: string;
@@ -148,6 +149,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
 
   // Section A: General Settings
   const [accessCode, setAccessCode] = useState('00000');
+  const [accessDisplayCode, setAccessDisplayCode] = useState('');
   const [telegramChannelUrl, setTelegramChannelUrl] = useState('');
   const [channelEnabled, setChannelEnabled] = useState(true);
   const [freeStorageUrl, setFreeStorageUrl] = useState('');
@@ -194,6 +196,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const applySettingsPayload = useCallback(
     (s: GetFreeSettings, nextCounters?: FreeStoreDashboardCounters) => {
       setAccessCode(s.access_code || '00000');
+      setAccessDisplayCode(s.access_display_code || '');
       setTelegramChannelUrl(s.telegram_channel_url || '');
       setChannelEnabled(s.channel_enabled !== 0);
       setFreeStorageUrl(s.free_storage_url || '');
@@ -272,6 +275,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
     try {
       const payload: Record<string, unknown> = {
         access_code: accessCode.trim(),
+        access_display_code: accessDisplayCode.trim(),
         telegram_channel_url: telegramChannelUrl.trim(),
         channel_enabled: channelEnabled ? 1 : 0,
         free_storage_url: freeStorageUrl.trim(),
@@ -923,10 +927,57 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                   autoCorrect="off"
                   spellCheck={false}
                   value={accessCode}
-                  onChange={(e) => setAccessCode(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setAccessCode(nextVal);
+                    if (accessDisplayCode.trim() !== '') {
+                      setAccessDisplayCode(nextVal);
+                    }
+                  }}
                   placeholder="00000"
                   className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />
+              </div>
+
+              {/* FREE STORE ACCESS DISPLAY CODE */}
+              <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-2">
+                <label
+                  htmlFor="gf-access-display-code"
+                  className="block text-xs font-bold text-[#7A5B11]"
+                >
+                  {tr(
+                    'FREE STORE ACCESS DISPLAY CODE',
+                    'كود الدخول المعروض للمتجر المجاني (FREE STORE ACCESS DISPLAY CODE)'
+                  )}
+                </label>
+                <input
+                  id="gf-access-display-code"
+                  type="text"
+                  maxLength={64}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={accessDisplayCode}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setAccessDisplayCode(nextVal);
+                    if (nextVal.trim() !== '') {
+                      setAccessCode(nextVal);
+                    }
+                  }}
+                  placeholder={tr(
+                    'Leave blank to hide displayed code in login modal',
+                    'اتركه فارغاً لإخفاء عرض الرمز في نافذة الدخول'
+                  )}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <p className="text-[11px] text-[#9A7B2C]">
+                  {tr(
+                    'Shared code displayed with a COPY button below the LOGIN button inside the FREE STORE login modal. Leave empty to hide the display section.',
+                    'رمز وصول مشترك يُعرض مع زر نسخ أسفل زر الدخول داخل نافذة دخول المتجر المجاني. اتركه فارغاً لإخفاء قسم العرض.'
+                  )}
+                </p>
               </div>
 
               {/* Channel Card Toggle & URL */}
