@@ -170,6 +170,16 @@ function getSafeHttpUrl(raw?: string | null): string {
   }
 }
 
+function openExternalBotUrl(safeUrl: string): void {
+  const link = document.createElement('a');
+  link.href = safeUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export function BalancePortal({
   initialTab = 'topup',
   tabSelectionKey = 0,
@@ -309,6 +319,20 @@ export function BalancePortal({
     [onBalanceChanged]
   );
 
+  const refreshBotStatus = useCallback(async (): Promise<TelegramPurchaseBotStatus | null> => {
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        telegramPurchaseBot?: TelegramPurchaseBotStatus;
+      }>('/api/balance/bot-status');
+      const nextBot = res.telegramPurchaseBot || null;
+      setTelegramPurchaseBot(nextBot);
+      return nextBot;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     void loadSummary(false);
   }, [loadSummary]);
@@ -318,6 +342,25 @@ export function BalancePortal({
       void loadSummary(true);
     }
   }, [refreshTrigger, loadSummary]);
+
+  useEffect(() => {
+    if (subTab !== 'topup') return;
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshBotStatus();
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+    const timer = window.setInterval(() => {
+      void refreshBotStatus();
+    }, 10_000);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+      window.clearInterval(timer);
+    };
+  }, [subTab, refreshBotStatus]);
 
   async function copyToClipboard(text: string, key: string) {
     try {
@@ -336,14 +379,53 @@ export function BalancePortal({
     }, 2000);
   }
 
-  async function handleRequestTopup() {
-    if (!selectedPackageId) {
-      setTopupBanner({ type: 'err', text: 'Please select a package first.' });
+  async function handleBotRedirectClick() {
+    setTopupBanner(null);
+    const liveBot = (await refreshBotStatus()) || telegramPurchaseBot;
+    if (!liveBot?.enabled) {
       return;
     }
+    const safeUrl = getSafeHttpUrl(liveBot.botUrl);
+    if (safeUrl) {
+      openExternalBotUrl(safeUrl);
+      return;
+    }
+    setTopupBanner({
+      type: 'err',
+      text: 'Telegram purchase bot link is not configured yet. Please ask an administrator to verify the bot connection.',
+    });
+  }
+
+  async function handleRequestTopup() {
     setRequestingTopup(true);
     setTopupBanner(null);
     try {
+      // Always check the live saved admin bot-enabled setting before submitting a manual request
+      const liveBot = await refreshBotStatus();
+      if (liveBot?.enabled) {
+        const safeUrl = getSafeHttpUrl(liveBot.botUrl);
+        if (safeUrl) {
+          openExternalBotUrl(safeUrl);
+          setTopupBanner({
+            type: 'ok',
+            text: `Telegram Purchase Bot${
+              liveBot.username ? ` (@${liveBot.username})` : ''
+            } is enabled. Redirecting to the bot to complete your recharge — no manual top-up request was created.`,
+          });
+        } else {
+          setTopupBanner({
+            type: 'err',
+            text: 'Telegram purchase bot link is not configured yet. Please ask an administrator to verify the bot connection.',
+          });
+        }
+        return;
+      }
+
+      if (!selectedPackageId) {
+        setTopupBanner({ type: 'err', text: 'Please select a package first.' });
+        return;
+      }
+
       const res = await apiRequest<{ ok: boolean; order: CustomerTopupOrder }>(
         '/api/balance/topup-requests',
         {
@@ -357,6 +439,16 @@ export function BalancePortal({
       });
       await loadSummary(true);
     } catch (err) {
+      if (err instanceof ApiError && err.data?.code === 'BOT_PURCHASE_ACTIVE') {
+        const botPayload = err.data.telegramPurchaseBot as TelegramPurchaseBotStatus | undefined;
+        if (botPayload && typeof botPayload.enabled === 'boolean') {
+          setTelegramPurchaseBot(botPayload);
+          const safeUrl = getSafeHttpUrl(botPayload.botUrl);
+          if (safeUrl) {
+            openExternalBotUrl(safeUrl);
+          }
+        }
+      }
       setTopupBanner({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to submit top-up request.',
@@ -816,7 +908,7 @@ export function BalancePortal({
                   </div>
                 )}
 
-                {telegramPurchaseBot?.enabled ? (
+                {telegramPurchaseBot?.enabled && (
                   <div className="rounded-xl border-2 border-[#D4AF37] bg-[#FCFBF7] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="text-sm font-bold text-[#7A5B11] flex items-center gap-2">
@@ -830,17 +922,7 @@ export function BalancePortal({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      {getSafeHttpUrl(telegramPurchaseBot.botUrl) ? (
-                        <a
-                          href={getSafeHttpUrl(telegramPurchaseBot.botUrl)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors"
-                        >
-                          <span>RECHARGE THROUGH TELEGRAM BOT</span>
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      ) : (
+                      {!getSafeHttpUrl(telegramPurchaseBot.botUrl) && (
                         <span className="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold">
                           Telegram bot link pending verification
                         </span>
@@ -855,21 +937,45 @@ export function BalancePortal({
                       </button>
                     </div>
                   </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="text-xs text-[#8C6D1F]">
-                      {selectedPackageId &&
-                        (() => {
-                          const sel = packages.find((p) => p.id === selectedPackageId);
-                          if (!sel) return null;
-                          return (
-                            <span>
-                              Selected: <strong>{sel.name}</strong> ({sel.stars_amount} Telegram Stars
-                              &rarr; <strong>{formatPoints(sel.credited_balance)} balance points</strong>)
-                            </span>
-                          );
-                        })()}
-                    </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="text-xs text-[#8C6D1F]">
+                    {selectedPackageId &&
+                      (() => {
+                        const sel = packages.find((p) => p.id === selectedPackageId);
+                        if (!sel) return null;
+                        return (
+                          <span>
+                            Selected: <strong>{sel.name}</strong> ({sel.stars_amount} Telegram Stars
+                            &rarr; <strong>{formatPoints(sel.credited_balance)} balance points</strong>)
+                          </span>
+                        );
+                      })()}
+                  </div>
+                  {telegramPurchaseBot?.enabled ? (
+                    getSafeHttpUrl(telegramPurchaseBot.botUrl) ? (
+                      <a
+                        href={getSafeHttpUrl(telegramPurchaseBot.botUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => void refreshBotStatus()}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors"
+                      >
+                        <span>REQUEST TOP-UP</span>
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleBotRedirectClick()}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
+                      >
+                        <span>REQUEST TOP-UP</span>
+                        <ExternalLink className="w-4 h-4" />
+                      </button>
+                    )
+                  ) : (
                     <button
                       type="button"
                       disabled={!selectedPackageId || requestingTopup}
@@ -878,8 +984,8 @@ export function BalancePortal({
                     >
                       {requestingTopup ? 'SUBMITTING...' : 'REQUEST TOP-UP'}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </>
             )}
 

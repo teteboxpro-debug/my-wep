@@ -201,6 +201,17 @@ balanceUserRouter.get('/packages', (_req, res) => {
   }
 });
 
+// Live Telegram Purchase Bot status for Balance Top-Up button routing
+balanceUserRouter.get('/bot-status', (_req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const telegramPurchaseBot = buildPublicBotStatus(getDb());
+    res.json({ ok: true, telegramPurchaseBot });
+  } catch (err) {
+    handleDomainError(res, err, 'Failed to load Telegram purchase bot status.');
+  }
+});
+
 // Submit a new customer top-up request (PENDING — suppressed when Telegram Purchase Bot is enabled)
 balanceUserRouter.post('/topup-requests', topupRequestLimiter, (req, res) => {
   try {
@@ -209,6 +220,7 @@ balanceUserRouter.post('/topup-requests', topupRequestLimiter, (req, res) => {
       res.status(409).json({
         ok: false,
         code: 'BOT_PURCHASE_ACTIVE',
+        telegramPurchaseBot: botStatus,
         error:
           'Telegram Stars balance top-ups are handled via our Telegram Purchase Bot. Please open the bot to purchase your recharge code, then redeem it here.',
       });
