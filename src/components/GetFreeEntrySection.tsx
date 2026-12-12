@@ -18,6 +18,7 @@ export interface GetFreeSession {
   supportContactUrl?: string;
   requestAccessEnabled?: boolean;
   sampleAccessRequired: boolean;
+  sampleCodeConfigured?: boolean;
   screenProtection: ScreenProtectionConfig;
   cloudButtons: CloudStorageButtonItem[];
 }
@@ -136,6 +137,7 @@ export function GetFreeEntrySection({
           free_storage_url: string;
           support_contact_url?: string;
           request_access_enabled?: number;
+          sample_code_configured?: number;
           sample_access_required?: number;
           screen_protection?: ScreenProtectionConfig;
           cloud_buttons?: CloudStorageButtonItem[];
@@ -179,6 +181,7 @@ export function GetFreeEntrySection({
         freeStorageUrl: verifiedStorageUrl,
         supportContactUrl: verifiedSupportUrl,
         requestAccessEnabled: res.content?.request_access_enabled === 1,
+        sampleCodeConfigured: res.content?.sample_code_configured === 1,
         sampleAccessRequired: res.content?.sample_access_required === 1,
         screenProtection,
         cloudButtons: verifiedCloudButtons,

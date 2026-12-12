@@ -598,6 +598,62 @@ export function validatePointsStoreSampleSessionById(sessionId: number): boolean
   return Boolean(row);
 }
 
+export function validatePointsStoreSampleSession(rawToken: string): {
+  valid: boolean;
+  expired: boolean;
+  sessionId?: number;
+  expiresAtMs?: number;
+  remainingMs: number;
+  fsUserCode?: string | null;
+  freeUserId?: number | null;
+} {
+  const clean = (rawToken || '').trim();
+  if (!clean) {
+    return { valid: false, expired: true, remainingMs: 0 };
+  }
+  const db = getGetFreeDb();
+  const tokenHash = hashToken(clean);
+  const row = db
+    .prepare(
+      `SELECT id, free_user_id, fs_user_code, expires_at_ms, revoked_at_ms
+       FROM get_free_sample_sessions
+       WHERE session_token_hash = ? AND scope = 'POINTS_STORE'`
+    )
+    .get(tokenHash) as
+    | {
+        id: number;
+        free_user_id: number | null;
+        fs_user_code: string | null;
+        expires_at_ms: number;
+        revoked_at_ms: number | null;
+      }
+    | undefined;
+
+  if (!row) {
+    return { valid: false, expired: true, remainingMs: 0 };
+  }
+  const nowMs = Date.now();
+  if (row.revoked_at_ms !== null || row.expires_at_ms <= nowMs) {
+    return {
+      valid: false,
+      expired: true,
+      sessionId: row.id,
+      expiresAtMs: row.expires_at_ms,
+      remainingMs: 0,
+    };
+  }
+
+  return {
+    valid: true,
+    expired: false,
+    sessionId: row.id,
+    expiresAtMs: row.expires_at_ms,
+    remainingMs: Math.max(0, row.expires_at_ms - nowMs),
+    fsUserCode: row.fs_user_code,
+    freeUserId: row.free_user_id,
+  };
+}
+
 export function revokeFreeSampleSession(rawToken: string): boolean {
   const clean = (rawToken || '').trim();
   if (!clean) return false;

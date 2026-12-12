@@ -44,6 +44,7 @@ interface GetFreeContentPageProps {
 }
 
 const SAMPLE_SESSION_STORAGE_KEY = 'etebox_fs_sample_session_v1';
+const POINTS_STORE_SAMPLES_STORAGE_KEY = 'etebox_fs_points_samples_v1';
 
 function getSafeHttpUrl(raw?: string | null): string {
   const trimmed = (raw || '').trim();
@@ -125,9 +126,7 @@ export function GetFreeContentPage({
   // Global Samples Access Code state inside Points Shop
   const [storeSamplesCodeInput, setStoreSamplesCodeInput] = useState('');
   const [showStoreSamplesPwd, setShowStoreSamplesPwd] = useState(false);
-  const [storeSamplesUnlocked, setStoreSamplesUnlocked] = useState(
-    () => !session.sampleAccessRequired
-  );
+  const [storeSamplesUnlocked, setStoreSamplesUnlocked] = useState(false);
   const [storeSampleSignedUrls, setStoreSampleSignedUrls] = useState<Record<string, string>>({});
   const [verifyingStoreSamples, setVerifyingStoreSamples] = useState(false);
   const [storeSamplesError, setStoreSamplesError] = useState<string | null>(null);
@@ -386,6 +385,141 @@ export function GetFreeContentPage({
     return () => window.removeEventListener('pagehide', onPageHide);
   }, []);
 
+  const clearPointsStoreSamplesSession = useCallback(() => {
+    setStoreSamplesUnlocked(false);
+    setStoreSampleSignedUrls({});
+    try {
+      window.sessionStorage.removeItem(POINTS_STORE_SAMPLES_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const translatePointsStoreSampleError = useCallback(
+    (err: unknown): string => {
+      if (err instanceof ApiError) {
+        const code = typeof err.data?.code === 'string' ? err.data.code : '';
+        if (
+          code === 'ENTRY_SESSION_EXPIRED' ||
+          (err.status === 401 && err.message.toLowerCase().includes('session has expired'))
+        ) {
+          setSessionExpired(true);
+          return lang === 'ar'
+            ? 'انتهت جلسة المتجر المجاني. يرجى العودة وإدخال رمز الدخول مرة أخرى.'
+            : lang === 'ru'
+            ? 'Сессия FREE STORE истекла. Пожалуйста, введите код доступа снова.'
+            : 'Your FREE STORE access session has expired. Please enter the access code again.';
+        }
+        if (code === 'SAMPLE_CODE_NOT_CONFIGURED' || err.data?.notConfigured) {
+          return lang === 'ar'
+            ? 'لم يتم ضبط كود فتح العينات من الإدارة بعد.'
+            : lang === 'ru'
+            ? 'Код доступа к образцам ещё не настроен администратором.'
+            : 'Sample Access Code has not been configured yet.';
+        }
+        if (code === 'SAMPLE_CODE_REQUIRED') {
+          return lang === 'ar'
+            ? 'يرجى إدخال كود فتح العينات.'
+            : lang === 'ru'
+            ? 'Пожалуйста, введите код доступа к образцам.'
+            : 'Please enter the Sample Access Code.';
+        }
+        if (err.status === 429) {
+          return lang === 'ar'
+            ? 'محاولات كثيرة جداً. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.'
+            : lang === 'ru'
+            ? 'Слишком много попыток. Пожалуйста, подождите и попробуйте снова.'
+            : err.message;
+        }
+        if (code === 'INVALID_SAMPLE_CODE' || err.status === 401) {
+          return lang === 'ar'
+            ? 'كود فتح العينات غير صحيح. يرجى التحقق والمحاولة مرة أخرى.'
+            : lang === 'ru'
+            ? 'Неверный код доступа к образцам. Проверьте и попробуйте снова.'
+            : 'Incorrect Sample Access Code. Please check and try again.';
+        }
+      }
+      return lang === 'ar'
+        ? 'كود فتح العينات غير صحيح.'
+        : lang === 'ru'
+        ? 'Неверный код доступа к образцам.'
+        : 'Incorrect Sample Access Code.';
+    },
+    [lang]
+  );
+
+  const restorePointsStoreSamplesSession = useCallback(async (): Promise<boolean> => {
+    let raw = '';
+    try {
+      raw = window.sessionStorage.getItem(POINTS_STORE_SAMPLES_STORAGE_KEY) || '';
+    } catch {
+      raw = '';
+    }
+    if (!raw) {
+      setStoreSamplesUnlocked(false);
+      setStoreSampleSignedUrls({});
+      return false;
+    }
+
+    let parsed: {
+      samplesToken?: string;
+      samplesGuard?: string;
+      expiresAtMs?: number;
+      freeUserId?: number | null;
+    } = {};
+    try {
+      parsed = JSON.parse(raw) as typeof parsed;
+    } catch {
+      clearPointsStoreSamplesSession();
+      return false;
+    }
+
+    const activeUserId = currentFreeUser?.id ?? null;
+    if (
+      !parsed.samplesToken ||
+      !parsed.samplesGuard ||
+      !parsed.expiresAtMs ||
+      parsed.expiresAtMs <= Date.now() ||
+      (parsed.freeUserId ?? null) !== activeUserId
+    ) {
+      clearPointsStoreSamplesSession();
+      return false;
+    }
+
+    try {
+      const statusRes = await apiRequest<{
+        ok: boolean;
+        valid: boolean;
+        expiresAtMs?: number;
+        signedUrls?: Record<string, string>;
+      }>('/api/get-free/points-store/samples-session/status', {
+        method: 'POST',
+        headers: {
+          'X-Get-Free-Token': session.token,
+        },
+        body: {
+          token: session.token,
+          samplesToken: parsed.samplesToken,
+          samplesGuard: parsed.samplesGuard,
+        },
+      });
+      if (statusRes.valid) {
+        setStoreSampleSignedUrls(statusRes.signedUrls || {});
+        setStoreSamplesUnlocked(true);
+        return true;
+      }
+      clearPointsStoreSamplesSession();
+      return false;
+    } catch {
+      clearPointsStoreSamplesSession();
+      return false;
+    }
+  }, [clearPointsStoreSamplesSession, currentFreeUser?.id, session.token]);
+
+  useEffect(() => {
+    void restorePointsStoreSamplesSession();
+  }, [restorePointsStoreSamplesSession]);
+
   const verifyPointsStoreSamplesCode = useCallback(
     async (codeToVerify: string) => {
       setVerifyingStoreSamples(true);
@@ -394,6 +528,9 @@ export function GetFreeContentPage({
         const res = await apiRequest<{
           ok: boolean;
           sampleRequired: boolean;
+          samplesToken?: string;
+          samplesGuard?: string;
+          expiresAtMs?: number;
           signedUrls?: Record<string, string>;
         }>('/api/get-free/points-store/verify-samples-code', {
           method: 'POST',
@@ -408,24 +545,28 @@ export function GetFreeContentPage({
         setStoreSampleSignedUrls(res.signedUrls || {});
         setStoreSamplesUnlocked(true);
         setStoreSamplesCodeInput('');
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401 && err.message.toLowerCase().includes('session has expired')) {
-          setSessionExpired(true);
+        if (res.samplesToken && res.samplesGuard && res.expiresAtMs) {
+          try {
+            window.sessionStorage.setItem(
+              POINTS_STORE_SAMPLES_STORAGE_KEY,
+              JSON.stringify({
+                samplesToken: res.samplesToken,
+                samplesGuard: res.samplesGuard,
+                expiresAtMs: res.expiresAtMs,
+                freeUserId: currentFreeUser?.id ?? null,
+              })
+            );
+          } catch {
+            // ignore storage errors
+          }
         }
-        setStoreSamplesError(
-          err instanceof Error
-            ? err.message
-            : lang === 'ar'
-            ? 'رمز دخول العينات غير صحيح.'
-            : lang === 'ru'
-            ? 'Неверный код доступа к образцам.'
-            : 'Incorrect Samples Access Code.'
-        );
+      } catch (err) {
+        setStoreSamplesError(translatePointsStoreSampleError(err));
       } finally {
         setVerifyingStoreSamples(false);
       }
     },
-    [lang, session.token]
+    [currentFreeUser?.id, session.token, translatePointsStoreSampleError]
   );
 
   async function handleOpenCloudStoragePage() {
@@ -437,7 +578,8 @@ export function GetFreeContentPage({
     setSubView('points-shop');
     setStoreSamplesError(null);
     await fetchShopCatalogAndBalance();
-    if (!session.sampleAccessRequired) {
+    const restored = await restorePointsStoreSamplesSession();
+    if (!restored && session.sampleCodeConfigured && !session.sampleAccessRequired) {
       await verifyPointsStoreSamplesCode('');
     }
   }
@@ -531,10 +673,10 @@ export function GetFreeContentPage({
     if (!trimmed) {
       setStoreSamplesError(
         lang === 'ar'
-          ? 'يرجى إدخال رمز دخول العينات.'
+          ? 'يرجى إدخال كود فتح العينات.'
           : lang === 'ru'
           ? 'Пожалуйста, введите код доступа к образцам.'
-          : 'Please enter the Samples Access Code.'
+          : 'Please enter the Sample Access Code.'
       );
       return;
     }
@@ -839,67 +981,163 @@ export function GetFreeContentPage({
       {subView === 'points-shop' && (
         <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-5 sm:py-7 space-y-4">
           <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-6 shadow-md space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#D4AF37]/30 pb-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-5 h-5 text-[#C69316]" />
+            <div className="border-b border-[#D4AF37]/30 pb-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
+                    <ShoppingBag className="w-5 h-5 text-[#C69316]" />
+                  </div>
+                  <div className="min-w-0">
+                    <h1 className="font-display text-lg sm:text-2xl font-bold text-[#5F4509]">
+                      FREE STORE POINTS SHOP
+                    </h1>
+                    <p className="text-xs text-[#8C6D1F]">
+                      {lang === 'ar'
+                        ? 'متجر استبدال النقاط · اختر المنتج المناسب واحصل على رابط التنزيل مباشرة.'
+                        : lang === 'ru'
+                        ? 'Обменивайте баллы на товары и мгновенно получайте ссылки на скачивание.'
+                        : 'Redeem your FREE STORE points for products and unlock immediate downloads.'}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h1 className="font-display text-lg sm:text-2xl font-bold text-[#5F4509]">
-                    FREE STORE POINTS SHOP
-                  </h1>
-                  <p className="text-xs text-[#8C6D1F]">
-                    {lang === 'ar'
-                      ? 'متجر استبدال النقاط · اختر المنتج المناسب واحصل على رابط التنزيل مباشرة.'
-                      : lang === 'ru'
-                      ? 'Обменивайте баллы на товары и мгновенно получайте ссылки на скачивание.'
-                      : 'Redeem your FREE STORE points for products and unlock immediate downloads.'}
-                  </p>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {currentFreeUser ? (
+                    <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#D4AF37] shadow-xs">
+                      <Coins className="w-4 h-4 text-[#C69316] shrink-0" />
+                      <div className="text-xs leading-tight">
+                        <div className="text-[10px] font-bold uppercase text-[#9A7B2C]">
+                          {lang === 'ar' ? 'رصيد نقاطي' : lang === 'ru' ? 'Мой баланс' : 'My Balance'}
+                        </div>
+                        <div className="font-mono-tabular font-bold text-sm text-[#5F4509]">
+                          {currentPointsBalance.toLocaleString()}{' '}
+                          {lang === 'ar' ? 'نقطة' : lang === 'ru' ? 'б.' : 'PTS'}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSubView('portal')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#D4AF37] text-[#5F4509] text-xs font-bold cursor-pointer hover:bg-[#FDF2F7]"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-[#C69316]" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'سجّل الدخول للشراء بالنقاط'
+                          : lang === 'ru'
+                          ? 'Войдите для покупки'
+                          : 'Sign in to Purchase'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void fetchShopCatalogAndBalance();
+                      if (storeSamplesUnlocked) {
+                        void restorePointsStoreSamplesSession();
+                      }
+                    }}
+                    disabled={loadingShopProducts}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${loadingShopProducts ? 'animate-spin' : ''}`}
+                    />
+                    <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {currentFreeUser ? (
-                  <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#D4AF37] shadow-xs">
-                    <Coins className="w-4 h-4 text-[#C69316] shrink-0" />
-                    <div className="text-xs leading-tight">
-                      <div className="text-[10px] font-bold uppercase text-[#9A7B2C]">
-                        {lang === 'ar' ? 'رصيد نقاطي' : lang === 'ru' ? 'Мой баланс' : 'My Balance'}
-                      </div>
-                      <div className="font-mono-tabular font-bold text-sm text-[#5F4509]">
-                        {currentPointsBalance.toLocaleString()}{' '}
-                        {lang === 'ar' ? 'نقطة' : lang === 'ru' ? 'б.' : 'PTS'}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setSubView('portal')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#D4AF37] text-[#5F4509] text-xs font-bold cursor-pointer hover:bg-[#FDF2F7]"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-[#C69316]" />
+              {/* Compact Sample Access Code Input + Unlock Button directly below Refresh & Points Balance, above divider */}
+              <div className="flex flex-col items-stretch sm:items-end gap-2">
+                {storeSamplesUnlocked ? (
+                  <div className="inline-flex items-center gap-1.5 self-start sm:self-end px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {lang === 'ar'
-                        ? 'سجّل الدخول للشراء بالنقاط'
+                        ? 'العينات مفتوحة'
                         : lang === 'ru'
-                        ? 'Войдите для покупки'
-                        : 'Sign in to Purchase'}
+                        ? 'Образцы открыты'
+                        : 'Samples Unlocked'}
                     </span>
-                  </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleSubmitStoreSamplesCode}
+                    className="w-full sm:w-auto sm:min-w-[360px] md:min-w-[420px] flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                  >
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type={showStoreSamplesPwd ? 'text' : 'password'}
+                        maxLength={64}
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={storeSamplesCodeInput}
+                        onChange={(e) => {
+                          setStoreSamplesCodeInput(e.target.value);
+                          if (storeSamplesError) setStoreSamplesError(null);
+                        }}
+                        aria-label={
+                          lang === 'ar'
+                            ? 'أدخل كود فتح العينات'
+                            : lang === 'ru'
+                            ? 'Введите код доступа к образцам'
+                            : 'Enter Sample Access Code'
+                        }
+                        placeholder={
+                          lang === 'ar'
+                            ? 'أدخل كود فتح العينات'
+                            : lang === 'ru'
+                            ? 'Введите код доступа к образцам'
+                            : 'Enter Sample Access Code'
+                        }
+                        className="w-full ps-3 pe-9 py-2 text-xs font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowStoreSamplesPwd((v) => !v)}
+                        aria-label="Toggle samples access code"
+                        className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[#9A7B2C] hover:text-[#5F4509] cursor-pointer"
+                      >
+                        {showStoreSamplesPwd ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={verifyingStoreSamples}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-55 text-[#1A1200] font-display text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {verifyingStoreSamples
+                          ? '...'
+                          : lang === 'ar'
+                          ? 'فتح العينات'
+                          : lang === 'ru'
+                          ? 'ОТКРЫТЬ ОБРАЗЦЫ'
+                          : 'UNLOCK SAMPLES'}
+                      </span>
+                    </button>
+                  </form>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => void fetchShopCatalogAndBalance()}
-                  disabled={loadingShopProducts}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-xs font-bold cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${loadingShopProducts ? 'animate-spin' : ''}`}
-                  />
-                  <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
-                </button>
+                {storeSamplesError && (
+                  <div
+                    role="alert"
+                    className="w-full sm:w-auto sm:max-w-md px-3 py-1.5 rounded-lg border border-red-300 bg-red-50 text-red-700 text-xs font-medium"
+                  >
+                    {storeSamplesError}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -919,109 +1157,6 @@ export function GetFreeContentPage({
                 >
                   {lang === 'ar' ? 'تسجيل الدخول' : 'Go to Sign In'}
                 </button>
-              </div>
-            )}
-
-            {/* Global Samples Access Code Bar (single code unlocks sample previews across POINTS STORE) */}
-            {productsWithSamples.length > 0 && (
-              <div className="p-3.5 rounded-xl bg-white border border-[#D4AF37] shadow-xs space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Images className="w-4 h-4 text-[#C69316] shrink-0" />
-                    <span className="text-xs font-bold text-[#5F4509]">
-                      {lang === 'ar'
-                        ? 'رمز دخول العينات (SAMPLES ACCESS CODE)'
-                        : lang === 'ru'
-                        ? 'КОД ДОСТУПА К ОБРАЗЦАМ'
-                        : 'SAMPLES ACCESS CODE'}
-                    </span>
-                  </div>
-                  {storeSamplesUnlocked && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-700 text-[11px] font-bold">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {lang === 'ar'
-                          ? 'العينات مفتوحة'
-                          : lang === 'ru'
-                          ? 'Образцы открыты'
-                          : 'Samples Unlocked'}
-                      </span>
-                    </span>
-                  )}
-                </div>
-
-                {session.sampleAccessRequired && !storeSamplesUnlocked ? (
-                  <form
-                    onSubmit={handleSubmitStoreSamplesCode}
-                    className="flex flex-col sm:flex-row gap-2"
-                  >
-                    <div className="relative flex-1">
-                      <input
-                        type={showStoreSamplesPwd ? 'text' : 'password'}
-                        maxLength={64}
-                        autoComplete="off"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        value={storeSamplesCodeInput}
-                        onChange={(e) => {
-                          setStoreSamplesCodeInput(e.target.value);
-                          if (storeSamplesError) setStoreSamplesError(null);
-                        }}
-                        placeholder={
-                          lang === 'ar'
-                            ? 'أدخل رمز دخول العينات لعرض عينات جميع المنتجات'
-                            : lang === 'ru'
-                            ? 'Введите общий код для просмотра образцов'
-                            : 'Enter global Samples Access Code to unlock product previews'
-                        }
-                        className="w-full ps-3.5 pe-9 py-2 text-xs sm:text-sm font-mono-tabular bg-[#FFF8FB] border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowStoreSamplesPwd((v) => !v)}
-                        aria-label="Toggle samples access code"
-                        className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[#9A7B2C] hover:text-[#5F4509] cursor-pointer"
-                      >
-                        {showStoreSamplesPwd ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={verifyingStoreSamples || !storeSamplesCodeInput.trim()}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-55 text-[#1A1200] font-display text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer shrink-0"
-                    >
-                      <Lock className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {verifyingStoreSamples
-                          ? '...'
-                          : lang === 'ar'
-                          ? 'فتح العينات'
-                          : lang === 'ru'
-                          ? 'ОТКРЫТЬ ОБРАЗЦЫ'
-                          : 'UNLOCK SAMPLES'}
-                      </span>
-                    </button>
-                  </form>
-                ) : (
-                  <p className="text-[11px] text-[#8C6D1F]">
-                    {lang === 'ar'
-                      ? 'اضغط على أي صورة عينة داخل المنتجات أدناه لمعاينتها بالحماية.'
-                      : lang === 'ru'
-                      ? 'Нажмите на любой образец в карточке товара ниже для просмотра.'
-                      : 'Click any product sample preview below to inspect it with screen protection.'}
-                  </p>
-                )}
-
-                {storeSamplesError && (
-                  <div className="p-2 rounded-lg border border-red-300 bg-red-50 text-red-700 text-xs font-medium">
-                    {storeSamplesError}
-                  </div>
-                )}
               </div>
             )}
 

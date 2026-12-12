@@ -22,6 +22,7 @@ import {
   updateGetFreeSettings,
   updateGetFreeVideoCode,
   validateFreeSampleSession,
+  validatePointsStoreSampleSession,
   type GetFreeSettingsRow,
 } from '../getFreeDb.ts';
 import { hashSignal, listPointsProducts } from '../getFreeRewardsDb.ts';
@@ -35,6 +36,7 @@ import {
   hashToken,
   signServerPayload,
   validateSafeUrl,
+  verifyServerPayload,
 } from '../security.ts';
 import { logAdminAudit, logSecurityEvent, trackFailedAttemptSignal } from '../securityDb.ts';
 
@@ -118,9 +120,11 @@ function validateCodeText(raw: unknown): string | null {
 }
 
 function getSampleProtectionFlags(settings: GetFreeSettingsRow) {
+  const sampleCodeConfigured = Boolean(settings.sample_access_password_hash);
   const sampleAccessRequired =
-    settings.sample_access_enabled === 1 && Boolean(settings.sample_access_password_hash);
+    settings.sample_access_enabled === 1 && sampleCodeConfigured;
   return {
+    sampleCodeConfigured,
     sampleAccessRequired,
     screenProtection: {
       watermark_enabled: settings.screen_watermark_enabled === 1,
@@ -259,13 +263,15 @@ getFreePublicRouter.get('/public', (_req, res) => {
   const getCodeEnabled = settings.entry_get_code_enabled === 1 && Boolean(safeGetCodeUrl);
   const safeTelegramUrl = validateSafeUrl(settings.telegram_channel_url, true) || '';
   const channelEnabled = settings.channel_enabled === 1 && Boolean(safeTelegramUrl);
-  const { sampleAccessRequired, screenProtection } = getSampleProtectionFlags(settings);
+  const { sampleCodeConfigured, sampleAccessRequired, screenProtection } =
+    getSampleProtectionFlags(settings);
 
   res.json({
     ok: true,
     get_code_enabled: getCodeEnabled,
     get_code_url: getCodeEnabled ? safeGetCodeUrl : '',
     channel_enabled: channelEnabled,
+    sample_code_configured: sampleCodeConfigured,
     sample_access_required: sampleAccessRequired,
     screen_protection: screenProtection,
     app_verification_required: getFreeStoreAppVerificationRequired(getDb()),
@@ -313,7 +319,8 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
   const channelEnabled = settings.channel_enabled === 1 && Boolean(safeTelegramUrl);
   const safeStorageUrl = validateSafeUrl(settings.free_storage_url, true) || '';
   const safeSupportUrl = validateSafeUrl(settings.support_contact_url, true) || '';
-  const { sampleAccessRequired, screenProtection } = getSampleProtectionFlags(settings);
+  const { sampleCodeConfigured, sampleAccessRequired, screenProtection } =
+    getSampleProtectionFlags(settings);
   const cloudButtons = listCloudStorageButtons(false).map((btn) => ({
     slot: btn.slot,
     label: btn.label,
@@ -329,6 +336,7 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
       free_storage_url: safeStorageUrl,
       support_contact_url: safeSupportUrl,
       request_access_enabled: settings.request_access_enabled === 1 ? 1 : 0,
+      sample_code_configured: sampleCodeConfigured ? 1 : 0,
       sample_access_required: sampleAccessRequired ? 1 : 0,
       screen_protection: screenProtection,
       cloud_buttons: cloudButtons,
@@ -423,18 +431,32 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
   if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
     res.status(401).json({
       ok: false,
+      code: 'ENTRY_SESSION_EXPIRED',
       error: 'Your FREE STORE access session has expired. Please enter the access code again.',
     });
     return;
   }
 
-  const { sampleAccessRequired } = getSampleProtectionFlags(settings);
-  if (sampleAccessRequired) {
-    const providedCode = validateCodeText(req.body?.samplePassword ?? req.body?.code);
+  const { sampleCodeConfigured, sampleAccessRequired } = getSampleProtectionFlags(settings);
+  if (!sampleCodeConfigured) {
+    res.status(400).json({
+      ok: false,
+      notConfigured: true,
+      code: 'SAMPLE_CODE_NOT_CONFIGURED',
+      error: 'Sample Access Code has not been configured yet.',
+    });
+    return;
+  }
+
+  const rawCodeField = req.body?.samplePassword ?? req.body?.code;
+  const hasExplicitCodeSubmission = rawCodeField !== undefined;
+  if (sampleAccessRequired || hasExplicitCodeSubmission) {
+    const providedCode = validateCodeText(rawCodeField);
     if (!providedCode) {
       res.status(400).json({
         ok: false,
-        error: 'Please enter the Samples Access Code.',
+        code: 'SAMPLE_CODE_REQUIRED',
+        error: 'Please enter the Sample Access Code.',
       });
       return;
     }
@@ -455,7 +477,8 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
       }
       res.status(401).json({
         ok: false,
-        error: 'Incorrect Samples Access Code. Please check and try again.',
+        code: 'INVALID_SAMPLE_CODE',
+        error: 'Incorrect Sample Access Code. Please check and try again.',
       });
       return;
     }
@@ -477,12 +500,116 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
     sampleAccessRequired,
   });
 
+  const samplesGuard = signServerPayload(
+    {
+      purpose: 'points_store_sample_guard',
+      sampleSessionId: storeSampleSession.sessionId,
+      entryDigest: sha256Hex((settings.access_code || '').trim()),
+      sampleDigest: sha256Hex(settings.sample_access_password_hash || ''),
+      freeUserId: freeUser.freeUserId ?? null,
+    },
+    storeSampleSession.remainingMs
+  );
+
   res.json({
     ok: true,
     sampleRequired: sampleAccessRequired,
     samplesToken: storeSampleSession.samplesToken,
+    samplesGuard,
     expiresAtMs: storeSampleSession.expiresAtMs,
     remainingMs: storeSampleSession.remainingMs,
+    signedUrls,
+  });
+});
+
+/**
+ * Validates and restores an existing authorized Points Store sample session for the active user session.
+ */
+getFreePublicRouter.post('/points-store/samples-session/status', (req, res) => {
+  const settings = getGetFreeSettings();
+  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
+  const tokenFromHeader =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  const entryToken = tokenFromBody || tokenFromHeader;
+
+  if (!verifyGetFreeToken(entryToken, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      valid: false,
+      expired: true,
+      code: 'ENTRY_SESSION_EXPIRED',
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const { sampleCodeConfigured, sampleAccessRequired } = getSampleProtectionFlags(settings);
+  if (!sampleCodeConfigured) {
+    res.status(400).json({
+      ok: false,
+      valid: false,
+      notConfigured: true,
+      code: 'SAMPLE_CODE_NOT_CONFIGURED',
+      error: 'Sample Access Code has not been configured yet.',
+    });
+    return;
+  }
+
+  const rawSamplesToken = String(
+    req.body?.samplesToken || req.headers['x-points-samples-token'] || ''
+  ).trim();
+  const rawSamplesGuard = String(req.body?.samplesGuard || '').trim();
+
+  const check = validatePointsStoreSampleSession(rawSamplesToken);
+  if (!check.valid || !check.sessionId) {
+    res.status(403).json({
+      ok: false,
+      valid: false,
+      expired: true,
+      error: 'Points Store sample authorization has expired.',
+    });
+    return;
+  }
+
+  const parsedGuard = verifyServerPayload(rawSamplesGuard, 'points_store_sample_guard');
+  const freeUser = resolveAuthenticatedFreeUserFromCookie(req);
+  const expectedEntryDigest = sha256Hex((settings.access_code || '').trim());
+  const expectedSampleDigest = sha256Hex(settings.sample_access_password_hash || '');
+
+  const guardMatches =
+    parsedGuard !== null &&
+    Number(parsedGuard.sampleSessionId) === check.sessionId &&
+    typeof parsedGuard.entryDigest === 'string' &&
+    timingSafeCompareCode(parsedGuard.entryDigest, expectedEntryDigest) &&
+    typeof parsedGuard.sampleDigest === 'string' &&
+    timingSafeCompareCode(parsedGuard.sampleDigest, expectedSampleDigest) &&
+    (parsedGuard.freeUserId ?? null) === (freeUser.freeUserId ?? null);
+
+  if (!guardMatches) {
+    res.status(403).json({
+      ok: false,
+      valid: false,
+      expired: true,
+      error: 'Points Store sample authorization is no longer valid.',
+    });
+    return;
+  }
+
+  const signedUrls = buildPointsStoreSampleUrls({
+    settings,
+    sampleSessionId: check.sessionId,
+    remainingMs: check.remainingMs,
+    sampleAccessRequired,
+  });
+
+  res.json({
+    ok: true,
+    valid: true,
+    expired: false,
+    expiresAtMs: check.expiresAtMs,
+    remainingMs: check.remainingMs,
     signedUrls,
   });
 });
