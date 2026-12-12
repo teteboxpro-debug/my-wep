@@ -1266,18 +1266,20 @@ export async function registerFreeStoreUser(params: {
   const db = getRewardsDb();
   const appVerificationRequired = getFreeStoreAppVerificationRequired(db);
   if (appVerificationRequired) {
-    const validTg = validateNumericTelegramUserId(params.telegramUserId);
-    if (!validTg) {
-      throw new GetFreeRewardsError(
-        'App registration verification is active. Please enter your valid numeric Telegram User ID.',
-        400,
-        'INVALID_TELEGRAM_USER_ID'
-      );
+    if (params.telegramUserId && String(params.telegramUserId).trim()) {
+      const validTg = validateNumericTelegramUserId(params.telegramUserId);
+      if (!validTg) {
+        throw new GetFreeRewardsError(
+          'If provided, Telegram User ID must be numeric (3-20 digits).',
+          400,
+          'INVALID_TELEGRAM_USER_ID'
+        );
+      }
     }
     const validCode = sanitizeCodeInput(params.appRegistrationCode, 4, 128);
     if (!validCode) {
       throw new GetFreeRewardsError(
-        'App registration verification is active. Please enter a valid single-use verification code.',
+        'Free Store registration code is required. Please obtain your code from the Telegram bot.',
         400,
         'MISSING_APP_VERIFICATION_CODE'
       );

@@ -5,6 +5,7 @@ import {
   computeWebsiteStarsFromUsdt,
   ensurePackageCodesTables,
   getPackageCodeSettings,
+  replenishPackageCodesIfNeededTx,
   type PackageCodeRow,
   type UsdtPackageRow,
 } from './packageCodesDb.ts';
@@ -2486,6 +2487,13 @@ export async function verifyCryptoOrderPayment(
       `Delivered USDT package code via ${freshOrder.payment_method} TX ${normalizedTxHash} (${freshOrder.order_uid}).`
     );
 
+    replenishPackageCodesIfNeededTx(
+      db,
+      'USDT',
+      freshOrder.package_ref_key,
+      'WEBSITE_CRYPTO_DELIVERY'
+    );
+
     db.prepare(
       `UPDATE crypto_payment_orders
        SET status = 'CODE DELIVERED',
@@ -2629,6 +2637,13 @@ export function adminResolveCryptoOrder(
         order.order_uid,
         input.adminUsername,
         `Admin resolved crypto order ${order.order_uid}: ${cleanNote.slice(0, 140)}`
+      );
+
+      replenishPackageCodesIfNeededTx(
+        db,
+        'USDT',
+        order.package_ref_key,
+        'WEBSITE_CRYPTO_ADMIN_RESOLVE'
       );
 
       db.prepare(

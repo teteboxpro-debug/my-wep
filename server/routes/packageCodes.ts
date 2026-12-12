@@ -11,23 +11,28 @@ import {
   getAppConnectionPublicConfig,
   getDecryptedAppConnectionSecret,
   getPackageCodeSettings,
+  getPerPackageInventoryStats,
   getSectionStats,
   issueFreeAppRegistrationCode,
   listFreeAppVerificationLogs,
   listPackageBatches,
+  listPackageCodeGenerationLogs,
   listPackageCodes,
   listPackageDeliveryHistory,
   listUsdtPackages,
   PackageCodesError,
   recordAppConnectionNonce,
   recordAppConnectionTestOutcome,
+  replenishPackageCodesIfNeeded,
   setFreeStoreAppVerificationEnabled,
   togglePackageCodeDisabledStatus,
   updateAppConnectionConfig,
+  updatePackageAutoGenerationSetting,
   updatePackageCodeSettings,
   updateUsdtPackage,
   validateNumericTelegramUserId,
   VIP_ACCESS_OPTION_DEFINITIONS,
+  type PackageAutoGenSection,
   type PackageCodeSection,
 } from '../packageCodesDb.ts';
 import { requireAdmin } from '../middleware.ts';
@@ -122,6 +127,15 @@ packageCodesAdminRouter.get('/overview', (req, res) => {
       db
     );
     const freeVerificationLogs = listFreeAppVerificationLogs(150, db);
+    const autoGenSectionFilter: PackageAutoGenSection | undefined =
+      sectionFilter === 'STARS' || sectionFilter === 'USDT' || sectionFilter === 'VIP_ACCESS'
+        ? sectionFilter
+        : undefined;
+    const packageInventoryStats = getPerPackageInventoryStats(autoGenSectionFilter, db);
+    const generationLogs = listPackageCodeGenerationLogs(
+      { section: autoGenSectionFilter, limit: 100 },
+      db
+    );
 
     res.json({
       ok: true,
@@ -134,6 +148,8 @@ packageCodesAdminRouter.get('/overview', (req, res) => {
       history,
       freeVerificationLogs,
       appConnection,
+      packageInventoryStats,
+      generationLogs,
     });
   } catch (err) {
     handlePkgError(res, err, 'Failed to load Package Codes Management overview.');
@@ -290,9 +306,70 @@ packageCodesAdminRouter.patch('/usdt-packages/:id/toggle', (req, res) => {
       return;
     }
     const pkg = updateUsdtPackage(id, { is_active: existing.is_active === 1 ? 0 : 1 }, db);
+    if (pkg.is_active === 1) {
+      replenishPackageCodesIfNeeded('USDT', String(id), 'USDT_PACKAGE_ENABLED', db);
+    }
     res.json({ ok: true, package: pkg });
   } catch (err) {
     handlePkgError(res, err, 'Failed to toggle USDT package.');
+  }
+});
+
+packageCodesAdminRouter.put('/auto-generation', (req, res) => {
+  try {
+    const rawSection =
+      typeof req.body?.section === 'string' ? req.body.section.trim().toUpperCase() : '';
+    if (rawSection !== 'STARS' && rawSection !== 'USDT' && rawSection !== 'VIP_ACCESS') {
+      res.status(400).json({ error: 'Valid section is required (STARS, USDT, VIP_ACCESS).' });
+      return;
+    }
+    const section = rawSection as PackageAutoGenSection;
+    const packageRefKey =
+      typeof req.body?.packageRefKey === 'string' || typeof req.body?.packageRefKey === 'number'
+        ? String(req.body.packageRefKey).trim()
+        : '';
+    if (!packageRefKey) {
+      res.status(400).json({ error: 'packageRefKey is required.' });
+      return;
+    }
+    if (typeof req.body?.autoGenerateEnabled !== 'boolean') {
+      res.status(400).json({ error: 'Boolean field autoGenerateEnabled is required.' });
+      return;
+    }
+    const targetAvailableCount = Number(req.body?.targetAvailableCount ?? 0);
+    const db = getDb();
+
+    const result = updatePackageAutoGenerationSetting(
+      {
+        section,
+        packageRefKey,
+        autoGenerateEnabled: req.body.autoGenerateEnabled,
+        targetAvailableCount,
+        adminUsername: req.admin?.username || 'admin',
+      },
+      db
+    );
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'PACKAGE_AUTO_GEN_UPDATED',
+      targetType: 'package_auto_generation_settings',
+      targetId: result.setting.id,
+      details: `Updated auto-gen for ${section}:${packageRefKey} (enabled=${req.body.autoGenerateEnabled}, target=${result.setting.target_available_count}, status=${result.replenishResult.status}, generated=${result.replenishResult.generatedCount}).`,
+      req,
+    });
+
+    res.json({
+      ok: true,
+      setting: result.setting,
+      replenishResult: result.replenishResult,
+      packageInventoryStats: getPerPackageInventoryStats(section, db),
+      generationLogs: listPackageCodeGenerationLogs({ section, limit: 100 }, db),
+      stats: getSectionStats(section, db),
+    });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to update automatic package code generation setting.');
   }
 });
 

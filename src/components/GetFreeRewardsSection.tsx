@@ -137,12 +137,12 @@ const COPY_MAP = {
     password: 'Password',
     confirmPassword: 'Confirm Password',
     referralCodeOpt: 'Referral Code (Optional)',
-    telegramIdReq: 'Telegram User ID (Numeric)',
-    telegramIdPlaceholder: 'e.g. 581920441',
-    appVerifyCodeReq: 'Single-Use App Verification Code',
-    appVerifyCodePlaceholder: 'Enter verification code linked to your Telegram ID',
+    appVerifyCodeReq: 'Registration Code',
+    appVerifyCodePlaceholder: 'Enter your single-use Free Store registration code',
     appVerifyNotice:
-      'App verification is active: enter your numeric Telegram User ID and the single-use verification code issued for it. New verified accounts always start with 0 points.',
+      'Registration verification is active: click GET FREE REGISTRATION CODE to receive your single-use code from our Telegram bot (1 code per Telegram account, never expires).',
+    getFreeRegCodeBtn: 'GET FREE REGISTRATION CODE',
+    botNotConfiguredNote: 'Telegram bot link is not configured yet.',
     signInBtn: 'SIGN IN TO REWARDS',
     createBtn: 'CREATE ACCOUNT',
     myBalance: 'MY POINTS BALANCE',
@@ -228,12 +228,12 @@ const COPY_MAP = {
     password: 'كلمة المرور',
     confirmPassword: 'تأكيد كلمة المرور',
     referralCodeOpt: 'رمز الإحالة (اختياري)',
-    telegramIdReq: 'معرّف تيليجرام (أرقام فقط)',
-    telegramIdPlaceholder: 'مثال: 581920441',
-    appVerifyCodeReq: 'رمز التحقق من التطبيق (استخدام واحد)',
-    appVerifyCodePlaceholder: 'أدخل رمز التحقق المرتبط بمعرّف تيليجرام',
+    appVerifyCodeReq: 'رمز التسجيل',
+    appVerifyCodePlaceholder: 'أدخل رمز التسجيل أحادي الاستخدام من بوت تيليجرام',
     appVerifyNotice:
-      'التحقق من التطبيق مفعّل: يرجى إدخال معرّف تيليجرام الرقمي ورمز التحقق أحادي الاستخدام الخاص به. يبدأ كل حساب جديد برصيد 0 نقطة.',
+      'التحقق من التسجيل مفعّل: اضغط على زر الحصول على رمز التسجيل المجاني لاستلام رمزك أحادي الاستخدام من بوت تيليجرام (رمز واحد فقط لكل حساب تيليجرام).',
+    getFreeRegCodeBtn: 'احصل على رمز التسجيل المجاني (GET FREE REGISTRATION CODE)',
+    botNotConfiguredNote: 'رابط بوت تيليجرام غير مُعد حالياً.',
     signInBtn: 'تسجيل الدخول للمكافآت',
     createBtn: 'إنشاء الحساب',
     myBalance: 'رصيد نقاطي',
@@ -318,12 +318,12 @@ const COPY_MAP = {
     password: 'Пароль',
     confirmPassword: 'Подтвердите пароль',
     referralCodeOpt: 'Реферальный код (необязательно)',
-    telegramIdReq: 'Telegram User ID (только цифры)',
-    telegramIdPlaceholder: 'Напр.: 581920441',
-    appVerifyCodeReq: 'Одноразовый код проверки приложения',
-    appVerifyCodePlaceholder: 'Введите код проверки, привязанный к Telegram ID',
+    appVerifyCodeReq: 'Код регистрации',
+    appVerifyCodePlaceholder: 'Введите одноразовый код регистрации из Telegram-бота',
     appVerifyNotice:
-      'Проверка регистрации через приложение включена: введите цифровой Telegram User ID и выданный для него одноразовый код.',
+      'Проверка регистрации включена: нажмите «Получить код регистрации», чтобы получить одноразовый код в Telegram-боте (1 код на Telegram-аккаунт).',
+    getFreeRegCodeBtn: 'ПОЛУЧИТЬ КОД РЕГИСТРАЦИИ',
+    botNotConfiguredNote: 'Ссылка на Telegram-бота ещё не настроена.',
     signInBtn: 'ВОЙТИ В НАГРАДЫ',
     createBtn: 'СОЗДАТЬ АККАУНТ',
     myBalance: 'МОЙ БАЛАНС БАЛЛОВ',
@@ -465,9 +465,9 @@ export function GetFreeRewardsSection({
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPwd, setRegConfirmPwd] = useState('');
   const [regReferralCode, setRegReferralCode] = useState(pendingReferralCode);
-  const [regTelegramUserId, setRegTelegramUserId] = useState('');
   const [regAppVerifyCode, setRegAppVerifyCode] = useState('');
   const [appVerificationRequired, setAppVerificationRequired] = useState(false);
+  const [telegramBotUrl, setTelegramBotUrl] = useState('');
   const [showRegPwd, setShowRegPwd] = useState(false);
 
   // Rewards state when authenticated
@@ -510,10 +510,15 @@ export function GetFreeRewardsSection({
 
   useEffect(() => {
     let active = true;
-    apiRequest<{ ok: boolean; app_verification_required?: boolean }>('/api/get-free/auth/config')
+    apiRequest<{
+      ok: boolean;
+      app_verification_required?: boolean;
+      telegram_bot_url?: string;
+    }>('/api/get-free/auth/config')
       .then((res) => {
         if (active) {
           setAppVerificationRequired(Boolean(res.app_verification_required));
+          setTelegramBotUrl(getSafeHttpUrl(res.telegram_bot_url));
         }
       })
       .catch(() => {
@@ -606,7 +611,6 @@ export function GetFreeRewardsSection({
           ...(regReferralCode.trim() ? { referralCode: regReferralCode.trim() } : {}),
           ...(appVerificationRequired
             ? {
-                telegramUserId: regTelegramUserId.trim(),
                 appRegistrationCode: regAppVerifyCode.trim(),
               }
             : {}),
@@ -974,42 +978,41 @@ export function GetFreeRewardsSection({
                 </div>
 
                 {appVerificationRequired && (
-                  <div className="p-3 rounded-xl border border-[#D4AF37] bg-[#FCFBF7] space-y-2.5">
+                  <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-[#FCFBF7] space-y-3">
                     <p className="text-[11px] font-medium text-[#7A5B11] leading-relaxed">
                       {t.appVerifyNotice}
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                          {t.telegramIdReq}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          inputMode="numeric"
-                          pattern="\d{3,20}"
-                          value={regTelegramUserId}
-                          onChange={(e) => setRegTelegramUserId(e.target.value)}
-                          placeholder={t.telegramIdPlaceholder}
-                          className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                          {t.appVerifyCodeReq}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          value={regAppVerifyCode}
-                          onChange={(e) => setRegAppVerifyCode(e.target.value)}
-                          placeholder={t.appVerifyCodePlaceholder}
-                          className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                        />
-                      </div>
+                    {telegramBotUrl ? (
+                      <a
+                        href={telegramBotUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-display text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <KeyRound className="w-4 h-4 shrink-0" />
+                        <span>{t.getFreeRegCodeBtn}</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-amber-700">
+                        {t.botNotConfiguredNote}
+                      </p>
+                    )}
+                    <div>
+                      <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                        {t.appVerifyCodeReq}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={regAppVerifyCode}
+                        onChange={(e) => setRegAppVerifyCode(e.target.value)}
+                        placeholder={t.appVerifyCodePlaceholder}
+                        className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                      />
                     </div>
                   </div>
                 )}

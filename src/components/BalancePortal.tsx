@@ -23,8 +23,21 @@ export interface TopupPackage {
   name: string;
   stars_amount: number;
   credited_balance: number;
+  usd_equivalent?: number;
   is_active: number;
   sort_order: number;
+}
+
+export interface BalanceConversionRule {
+  stars_unit_amount: number;
+  usd_per_stars_unit: number;
+  usdt_rounding_mode: string;
+}
+
+export interface TelegramPurchaseBotStatus {
+  enabled: boolean;
+  username: string;
+  botUrl: string;
 }
 
 export interface CustomerTopupOrder {
@@ -173,6 +186,8 @@ export function BalancePortal({
   const [orders, setOrders] = useState<CustomerTopupOrder[]>([]);
   const [purchases, setPurchases] = useState<CustomerProductPurchase[]>([]);
   const [transactions, setTransactions] = useState<CustomerBalanceTransaction[]>([]);
+  const [conversionRule, setConversionRule] = useState<BalanceConversionRule | null>(null);
+  const [telegramPurchaseBot, setTelegramPurchaseBot] = useState<TelegramPurchaseBotStatus | null>(null);
 
   // Top-up selection state
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('TELEGRAM_STARS');
@@ -219,6 +234,8 @@ export function BalancePortal({
             orders: CustomerTopupOrder[];
             purchases: CustomerProductPurchase[];
             transactions: CustomerBalanceTransaction[];
+            conversionRule?: BalanceConversionRule;
+            telegramPurchaseBot?: TelegramPurchaseBotStatus;
           }>('/api/balance/summary'),
           apiRequest<{
             ok: boolean;
@@ -243,6 +260,8 @@ export function BalancePortal({
         setOrders(res.orders || []);
         setPurchases(res.purchases || []);
         setTransactions(res.transactions || []);
+        setConversionRule(res.conversionRule || null);
+        setTelegramPurchaseBot(res.telegramPurchaseBot || null);
 
         setCryptoMethods(cryptoOptRes.methods || []);
         setCryptoPackages(cryptoOptRes.packages || []);
@@ -627,15 +646,24 @@ export function BalancePortal({
       {subTab === 'topup' && (
         <div className="space-y-6">
           <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 sm:p-6 space-y-5">
-            <div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#7A5B11]">
-                BALANCE TOP-UP
-              </h2>
-              <p className="mt-1 text-xs text-[#9A7B2C]">
-                {paymentMethod === 'TELEGRAM_STARS'
-                  ? 'Select a top-up package and click REQUEST TOP-UP. An administrator will send your personal Telegram Stars payment link directly to your account.'
-                  : 'Select a USD package, review the exact token amount, transfer directly from any wallet with the Payment Memo, and receive your package code automatically after blockchain confirmation.'}
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-[#7A5B11]">
+                  BALANCE TOP-UP
+                </h2>
+                <p className="mt-1 text-xs text-[#9A7B2C]">
+                  {paymentMethod === 'TELEGRAM_STARS'
+                    ? telegramPurchaseBot?.enabled
+                      ? 'Telegram Stars recharge codes are purchased directly through our automated Telegram Bot. Receive your code in Telegram and redeem it in any logged-in VIP account under REDEEM BALANCE CODE.'
+                      : 'Select a top-up package and click REQUEST TOP-UP. An administrator will send your personal Telegram Stars payment link directly to your account.'
+                    : 'Select a USD package, review the exact token amount, transfer directly from any wallet with the Payment Memo, and receive your package code automatically after blockchain confirmation.'}
+                </p>
+              </div>
+              {conversionRule && (
+                <div className="px-3 py-1.5 rounded-lg bg-[#FCFBF7] border border-[#E8DFC8] text-[11px] font-mono-tabular font-bold text-[#7A5B11]">
+                  Rate: {conversionRule.stars_unit_amount} Stars = ${conversionRule.usd_per_stars_unit.toFixed(2)} USD
+                </div>
+              )}
             </div>
 
             {/* PAYMENT METHOD SELECTOR */}
@@ -738,6 +766,15 @@ export function BalancePortal({
                               >
                                 {pkg.stars_amount} Telegram Stars
                               </p>
+                              {pkg.usd_equivalent !== undefined && (
+                                <p
+                                  className={`text-[11px] font-mono-tabular font-semibold ${
+                                    isSelected ? 'text-slate-300' : 'text-[#8C6D1F]'
+                                  }`}
+                                >
+                                  ~${pkg.usd_equivalent.toFixed(2)} USD
+                                </p>
+                              )}
                             </div>
 
                             <div
@@ -779,29 +816,70 @@ export function BalancePortal({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <div className="text-xs text-[#8C6D1F]">
-                    {selectedPackageId &&
-                      (() => {
-                        const sel = packages.find((p) => p.id === selectedPackageId);
-                        if (!sel) return null;
-                        return (
-                          <span>
-                            Selected: <strong>{sel.name}</strong> ({sel.stars_amount} Telegram Stars
-                            &rarr; <strong>{formatPoints(sel.credited_balance)} balance points</strong>)
-                          </span>
-                        );
-                      })()}
+                {telegramPurchaseBot?.enabled ? (
+                  <div className="rounded-xl border-2 border-[#D4AF37] bg-[#FCFBF7] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold text-[#7A5B11] flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-[#C69316] shrink-0" />
+                        <span>AUTOMATED TELEGRAM BOT RECHARGE ACTIVE</span>
+                      </div>
+                      <p className="text-xs text-[#8C6D1F]">
+                        Purchase any Stars, USDT, GRAM, or VIP package directly in our Telegram bot
+                        {telegramPurchaseBot.username ? ` (@${telegramPurchaseBot.username})` : ''}, then
+                        redeem the delivered code on this website under REDEEM BALANCE CODE.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      {getSafeHttpUrl(telegramPurchaseBot.botUrl) ? (
+                        <a
+                          href={getSafeHttpUrl(telegramPurchaseBot.botUrl)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors"
+                        >
+                          <span>RECHARGE THROUGH TELEGRAM BOT</span>
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      ) : (
+                        <span className="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold">
+                          Telegram bot link pending verification
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('redeem')}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D4AF37] bg-white hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-bold uppercase cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>REDEEM BALANCE CODE</span>
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!selectedPackageId || requestingTopup}
-                    onClick={() => void handleRequestTopup()}
-                    className="px-6 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
-                  >
-                    {requestingTopup ? 'SUBMITTING...' : 'REQUEST TOP-UP'}
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="text-xs text-[#8C6D1F]">
+                      {selectedPackageId &&
+                        (() => {
+                          const sel = packages.find((p) => p.id === selectedPackageId);
+                          if (!sel) return null;
+                          return (
+                            <span>
+                              Selected: <strong>{sel.name}</strong> ({sel.stars_amount} Telegram Stars
+                              &rarr; <strong>{formatPoints(sel.credited_balance)} balance points</strong>)
+                            </span>
+                          );
+                        })()}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!selectedPackageId || requestingTopup}
+                      onClick={() => void handleRequestTopup()}
+                      className="px-6 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-bold tracking-wide uppercase transition-colors cursor-pointer"
+                    >
+                      {requestingTopup ? 'SUBMITTING...' : 'REQUEST TOP-UP'}
+                    </button>
+                  </div>
+                )}
               </>
             )}
 
@@ -1226,80 +1304,82 @@ export function BalancePortal({
             </section>
           )}
 
-          {/* Customer Top-Up Requests Notification — Strictly 4 Columns (TELEGRAM STARS PRESERVED) */}
-          <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 sm:p-6 space-y-4">
-            <h3 className="font-display text-base sm:text-lg font-bold tracking-wide text-[#7A5B11]">
-              YOUR TOP-UP REQUESTS
-            </h3>
-            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Order ID</th>
-                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Payment</th>
-                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Credited</th>
-                    <th className="py-2.5 px-3.5 font-bold whitespace-nowrap text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EFE7D4]">
-                  {orders.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-6 px-4 text-center text-[#9A7B2C] text-xs">
-                        You have not submitted any balance top-up requests yet.
-                      </td>
+          {/* Customer Top-Up Requests Notification — Strictly 4 Columns (Hidden when Bot is active & no legacy orders exist) */}
+          {(!telegramPurchaseBot?.enabled || orders.length > 0) && (
+            <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 sm:p-6 space-y-4">
+              <h3 className="font-display text-base sm:text-lg font-bold tracking-wide text-[#7A5B11]">
+                YOUR TOP-UP REQUESTS
+              </h3>
+              <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                      <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Order ID</th>
+                      <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Payment</th>
+                      <th className="py-2.5 px-3.5 font-bold whitespace-nowrap">Credited</th>
+                      <th className="py-2.5 px-3.5 font-bold whitespace-nowrap text-right">Action</th>
                     </tr>
-                  ) : (
-                    orders.map((ord) => {
-                      const safePayUrl = getSafeHttpUrl(ord.payment_url);
-                      return (
-                        <tr key={ord.id} className="hover:bg-[#FCFBF7]/70">
-                          <td className="py-3 px-3.5 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
-                            {ord.order_uid}
-                          </td>
-                          <td className="py-3 px-3.5 font-mono-tabular whitespace-nowrap text-[#5F4509]">
-                            {ord.stars_amount_snapshot} Stars
-                          </td>
-                          <td className="py-3 px-3.5 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
-                            +{formatPoints(ord.credited_balance_snapshot)} Stars
-                          </td>
-                          <td className="py-3 px-3.5 whitespace-nowrap text-right">
-                            {ord.status === 'COMPLETED' ? (
-                              <span className="text-xs font-bold text-emerald-700">Completed</span>
-                            ) : ord.payment_status === 'PAID' ? (
-                              <button
-                                type="button"
-                                onClick={() => setSubTab('redeem')}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-                              >
-                                <KeyRound className="w-3.5 h-3.5" />
-                                <span>REDEEM CODE</span>
-                              </button>
-                            ) : ord.payment_status === 'UNPAID' &&
-                              ord.status !== 'CANCELLED' &&
-                              safePayUrl ? (
-                              <a
-                                href={safePayUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
-                              >
-                                <span>PAY NOW</span>
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            ) : ord.status === 'CANCELLED' ? (
-                              <span className="text-xs font-semibold text-red-700">Cancelled</span>
-                            ) : (
-                              <span className="text-xs text-[#9A7B2C]">Pending</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFE7D4]">
+                    {orders.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 px-4 text-center text-[#9A7B2C] text-xs">
+                          You have not submitted any balance top-up requests yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      orders.map((ord) => {
+                        const safePayUrl = getSafeHttpUrl(ord.payment_url);
+                        return (
+                          <tr key={ord.id} className="hover:bg-[#FCFBF7]/70">
+                            <td className="py-3 px-3.5 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
+                              {ord.order_uid}
+                            </td>
+                            <td className="py-3 px-3.5 font-mono-tabular whitespace-nowrap text-[#5F4509]">
+                              {ord.stars_amount_snapshot} Stars
+                            </td>
+                            <td className="py-3 px-3.5 font-mono-tabular font-bold text-emerald-700 whitespace-nowrap">
+                              +{formatPoints(ord.credited_balance_snapshot)} Stars
+                            </td>
+                            <td className="py-3 px-3.5 whitespace-nowrap text-right">
+                              {ord.status === 'COMPLETED' ? (
+                                <span className="text-xs font-bold text-emerald-700">Completed</span>
+                              ) : ord.payment_status === 'PAID' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubTab('redeem')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                                >
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                  <span>REDEEM CODE</span>
+                                </button>
+                              ) : ord.payment_status === 'UNPAID' &&
+                                ord.status !== 'CANCELLED' &&
+                                safePayUrl ? (
+                                <a
+                                  href={safePayUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
+                                >
+                                  <span>PAY NOW</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ) : ord.status === 'CANCELLED' ? (
+                                <span className="text-xs font-semibold text-red-700">Cancelled</span>
+                              ) : (
+                                <span className="text-xs text-[#9A7B2C]">Pending</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
 
@@ -1311,7 +1391,7 @@ export function BalancePortal({
               REDEEM BALANCE CODE
             </h2>
             <p className="mt-1 text-xs sm:text-sm text-[#9A7B2C]">
-              Enter your recharge code below.
+              Enter your recharge code below (supports codes issued by admin or purchased via our Telegram Bot).
             </p>
           </div>
 

@@ -40,6 +40,7 @@ import {
   verifyAndCreditAdPostback,
   verifyPointsPurchaseDownloadCode,
 } from '../getFreeRewardsDb.ts';
+import { getBotPurchaseSettingsPublic } from '../botPurchaseDb.ts';
 import { getFreeStoreAppVerificationRequired, PackageCodesError } from '../packageCodesDb.ts';
 import {
   getGetFreeSettings,
@@ -366,9 +367,17 @@ getFreeRewardsRouter.post('/auth/register', freeRegisterLimiter, async (req, res
 });
 
 getFreeRewardsRouter.get('/auth/config', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const db = getDb();
+  const appVerificationRequired = getFreeStoreAppVerificationRequired(db);
+  const botCfg = getBotPurchaseSettingsPublic(db);
+  const rawUsername = String(botCfg.bot_username || '').trim().replace(/^@+/, '');
+  const validUsername = /^[A-Za-z0-9_]{3,64}$/.test(rawUsername) ? rawUsername : '';
   res.json({
     ok: true,
-    app_verification_required: getFreeStoreAppVerificationRequired(getDb()),
+    app_verification_required: appVerificationRequired,
+    telegram_bot_enabled: Boolean(botCfg.bot_enabled),
+    telegram_bot_url: validUsername ? `https://t.me/${validUsername}?start=freecode` : '',
   });
 });
 

@@ -1031,12 +1031,15 @@ export function adminIssueRechargeCode(
 // STEP 7 — REDEEM RECHARGE CODE (TYPE 2 ONLY, ATOMIC)
 // ============================================================
 
-export function redeemCustomerRechargeCode(input: {
-  userId: number;
-  userCode: string;
-  username: string;
-  rawCode: string;
-}): {
+export function redeemCustomerRechargeCode(
+  input: {
+    userId: number;
+    userCode: string;
+    username: string;
+    rawCode: string;
+  },
+  explicitDb?: Database.Database
+): {
   creditedAmount: number;
   newBalance: number;
   orderUid: string;
@@ -1048,7 +1051,7 @@ export function redeemCustomerRechargeCode(input: {
     throw new BalanceDomainError('Please enter a valid recharge code.', 400, 'EMPTY_CODE');
   }
 
-  const db = getBalanceDb();
+  const db = explicitDb ? (ensureBalanceTables(explicitDb), explicitDb) : getBalanceDb();
   const tx = db.transaction(() => {
     // Explicit Type 1 vs Type 2 separation: never allow a PRODUCT CODE or PACKAGE CODE to add balance
     const isProductCode = db
@@ -1104,15 +1107,20 @@ export function redeemCustomerRechargeCode(input: {
       | undefined;
 
     if (!codeRow) {
-      // Check delivered STARS / USDT inventory package codes (including crypto-delivered codes)
+      // Check delivered STARS / USDT inventory package codes (including Telegram Bot & Website Crypto codes)
       const hasPackageCodesTable = db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='package_codes'")
         .get();
       if (hasPackageCodesTable) {
+        const pkgCols = new Set(
+          (db.prepare('PRAGMA table_info(package_codes)').all() as { name: string }[]).map((c) => c.name)
+        );
+        const creditValCol = pkgCols.has('credit_balance_value') ? 'credit_balance_value' : '0 AS credit_balance_value';
         const pkgCodeRow = db
           .prepare(
             `SELECT id, section, package_ref_key, package_label_snapshot, batch_id, code, status,
-                    payment_method, payment_reference, assigned_customer_id, assigned_customer_code, redeemed_at
+                    payment_method, payment_reference, assigned_customer_id, assigned_customer_code,
+                    telegram_user_id, ${creditValCol}, redeemed_at
              FROM package_codes
              WHERE UPPER(code_norm) = UPPER(?)
                AND section IN ('STARS', 'USDT')`
@@ -1130,12 +1138,20 @@ export function redeemCustomerRechargeCode(input: {
               payment_reference: string;
               assigned_customer_id: number | null;
               assigned_customer_code: string;
+              telegram_user_id: string;
+              credit_balance_value: number;
               redeemed_at: string | null;
             }
           | undefined;
 
         if (pkgCodeRow) {
-          if (pkgCodeRow.assigned_customer_id !== input.userId) {
+          // Website-assigned codes belong strictly to that customer; unassigned Telegram bot codes
+          // (assigned_customer_id IS NULL) can be redeemed in ANY logged-in ETEBOX VIP user account.
+          if (
+            pkgCodeRow.assigned_customer_id !== null &&
+            pkgCodeRow.assigned_customer_id !== undefined &&
+            pkgCodeRow.assigned_customer_id !== input.userId
+          ) {
             throw new BalanceDomainError(
               'This package code is not assigned to your account.',
               403,
@@ -1145,7 +1161,7 @@ export function redeemCustomerRechargeCode(input: {
           if (pkgCodeRow.status === 'REDEEMED' || pkgCodeRow.redeemed_at) {
             throw new BalanceDomainError('This package code has already been redeemed.', 409, 'CODE_ALREADY_USED');
           }
-          if (pkgCodeRow.status !== 'DELIVERED') {
+          if (pkgCodeRow.status !== 'DELIVERED' && pkgCodeRow.status !== 'SOLD') {
             throw new BalanceDomainError('This package code is not currently redeemable.', 409, 'CODE_INACTIVE');
           }
 
@@ -1154,7 +1170,7 @@ export function redeemCustomerRechargeCode(input: {
             const topPkg = db
               .prepare('SELECT credited_balance FROM topup_packages WHERE id = ?')
               .get(Number(pkgCodeRow.package_ref_key)) as { credited_balance: number } | undefined;
-            pkgCreditAmount = roundMoney(topPkg?.credited_balance || 0);
+            pkgCreditAmount = roundMoney(topPkg?.credited_balance || pkgCodeRow.credit_balance_value || 0);
           } else {
             const hasCryptoOrdersTable = db
               .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='crypto_payment_orders'")
@@ -1193,6 +1209,9 @@ export function redeemCustomerRechargeCode(input: {
                   pkgCreditAmount = roundMoney(rawStars);
                 }
               }
+              if (pkgCreditAmount <= 0 && Number(pkgCodeRow.credit_balance_value) > 0) {
+                pkgCreditAmount = roundMoney(Number(pkgCodeRow.credit_balance_value));
+              }
             }
           }
 
@@ -1205,11 +1224,13 @@ export function redeemCustomerRechargeCode(input: {
             .prepare(
               `UPDATE package_codes
                SET status = 'REDEEMED',
+                   assigned_customer_id = COALESCE(assigned_customer_id, ?),
+                   assigned_customer_code = CASE WHEN assigned_customer_code = '' THEN ? ELSE assigned_customer_code END,
                    redeemed_at = ?,
                    updated_at = CURRENT_TIMESTAMP
-               WHERE id = ? AND status = 'DELIVERED' AND redeemed_at IS NULL`
+               WHERE id = ? AND status IN ('DELIVERED', 'SOLD') AND redeemed_at IS NULL`
             )
-            .run(nowIso, pkgCodeRow.id);
+            .run(input.userId, input.userCode, nowIso, pkgCodeRow.id);
 
           if (pkgUpd.changes !== 1) {
             throw new BalanceDomainError('This package code has already been redeemed.', 409, 'CODE_ALREADY_USED');
@@ -1250,8 +1271,8 @@ export function redeemCustomerRechargeCode(input: {
           db.prepare(
             `INSERT INTO package_code_delivery_history
              (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
-              payment_method, payment_reference, details)
-             VALUES (?, ?, ?, ?, 'REDEEMED', ?, ?, ?, ?, ?)`
+              telegram_user_id, payment_method, payment_reference, details)
+             VALUES (?, ?, ?, ?, 'REDEEMED', ?, ?, ?, ?, ?, ?)`
           ).run(
             pkgCodeRow.id,
             pkgCodeRow.section,
@@ -1259,6 +1280,7 @@ export function redeemCustomerRechargeCode(input: {
             pkgCodeRow.batch_id,
             input.userId,
             input.userCode,
+            pkgCodeRow.telegram_user_id || '',
             pkgCodeRow.payment_method,
             orderRef,
             `Customer ${input.userCode} redeemed delivered code (+${pkgCreditAmount} Stars).`

@@ -25,7 +25,11 @@ import {
   type BotPaymentMethod,
 } from '../server/botPurchaseDb.ts';
 import { getCryptoPaymentSettingsPublic } from '../server/cryptoPaymentsDb.ts';
-import { getPackageCodeSettings } from '../server/packageCodesDb.ts';
+import {
+  getFreeStoreAppVerificationRequired,
+  getPackageCodeSettings,
+  issueFreeStoreRegistrationCodeForTelegramUser,
+} from '../server/packageCodesDb.ts';
 import type { InlineKeyboardButton, TelegramApiClient, TelegramUpdate } from './telegramClient.ts';
 
 function escapeHtml(text: string): string {
@@ -85,6 +89,10 @@ function getMainMenuKeyboard(cfg: ReturnType<typeof getBotPurchaseSettingsIntern
   }
   rows.push(actionRow);
 
+  if (getFreeStoreAppVerificationRequired()) {
+    rows.push([{ text: '🎟 FREE STORE REGISTRATION CODE', callback_data: 'bp:freecode' }]);
+  }
+
   return { inline_keyboard: rows };
 }
 
@@ -122,7 +130,9 @@ export async function deliverOrderCodeToTelegramUser(
     `🔑 <b>Your Package Code:</b>`,
     `<code>${escapeHtml(order.reserved_code_snapshot)}</code>`,
     ``,
-    `Redeem your code inside the website when prompted.`,
+    order.section === 'VIP_ACCESS'
+      ? `Use this access code on the ETEBOX VIP registration page.`
+      : `Redeem this code inside ANY logged-in ETEBOX VIP website account on the Balance Recharge page.`,
   ].join('\n');
 
   const res = await client.sendMessage(order.telegram_chat_id, text, {
@@ -135,6 +145,75 @@ export async function deliverOrderCodeToTelegramUser(
     },
   });
   return Boolean(res.ok);
+}
+
+async function sendFreeStoreRegistrationCodeReply(
+  client: TelegramApiClient,
+  chatId: string | number,
+  telegramUserId: number
+): Promise<void> {
+  if (!getFreeStoreAppVerificationRequired()) {
+    await client.sendMessage(
+      chatId,
+      [
+        `ℹ️ <b>FREE STORE REGISTRATION</b>`,
+        ``,
+        `Free Store registration verification is currently <b>OFF</b>. You can create a Free Store account directly on the website without a registration code.`,
+      ].join('\n'),
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: '🏠 MAIN MENU', callback_data: 'bp:menu' }]],
+        },
+      }
+    );
+    return;
+  }
+
+  const res = issueFreeStoreRegistrationCodeForTelegramUser(String(telegramUserId));
+  if (!res.ok) {
+    await client.sendMessage(
+      chatId,
+      `⚠️ ${escapeHtml(res.message)}`,
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: '🏠 MAIN MENU', callback_data: 'bp:menu' }]],
+        },
+      }
+    );
+    return;
+  }
+
+  const lines = res.alreadyIssued
+    ? [
+        `🎟 <b>YOUR FREE STORE REGISTRATION CODE</b>`,
+        ``,
+        `🔑 <code>${escapeHtml(res.code)}</code>`,
+        `📌 <b>Status:</b> ${escapeHtml(res.status)}`,
+        ``,
+        res.status === 'REDEEMED'
+          ? `This code was already used to create a Free Store account. Each Telegram account is strictly limited to one registration code.`
+          : `This single-use code was previously issued to your Telegram account. Paste it in the Free Store registration form (Telegram ID is not required).`,
+      ]
+    : [
+        `🎟 <b>YOUR FREE STORE REGISTRATION CODE</b>`,
+        ``,
+        `🔑 <code>${escapeHtml(res.code)}</code>`,
+        ``,
+        `Paste this single-use code into the <b>Create Free Account</b> form on the website.`,
+        `<i>Note: Each Telegram account can receive only one Free Store registration code.</i>`,
+      ];
+
+  await client.sendMessage(chatId, lines.join('\n'), {
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '📋 COPY REGISTRATION CODE', copy_text: { text: res.code } }],
+        [{ text: '🏠 MAIN MENU', callback_data: 'bp:menu' }],
+      ],
+    },
+  });
 }
 
 async function sendMainMenu(
@@ -1124,6 +1203,12 @@ export async function handlePackageBotUpdate(
       return;
     }
 
+    if (data === 'bp:freecode') {
+      await client.answerCallbackQuery(cq.id);
+      await sendFreeStoreRegistrationCodeReply(client, chatId, cq.from.id);
+      return;
+    }
+
     if (data.startsWith('bp:cat:')) {
       const cat = data.slice('bp:cat:'.length) as BotOrderCategory;
       await client.answerCallbackQuery(cq.id);
@@ -1400,6 +1485,11 @@ export async function handlePackageBotUpdate(
     return;
   }
 
+  if (/^\/start(?:\s+freecode)\b/i.test(text) || /^\/freecode\b/i.test(text)) {
+    await sendFreeStoreRegistrationCodeReply(client, msg.chat.id, msg.from.id);
+    return;
+  }
+
   if (text.startsWith('/start') || text.startsWith('/menu')) {
     await sendMainMenu(client, msg.chat.id);
     return;
@@ -1451,6 +1541,7 @@ export async function handlePackageBotUpdate(
         `ℹ️ <b>ETEBOX PACKAGE BOT HELP</b>`,
         ``,
         `• /menu — Browse Stars, USDT, GRAM, and VIP Access packages`,
+        `• /freecode — Get your single-use Free Store registration code`,
         `• /orders — View your orders & delivered codes`,
         `• /tx &lt;ORDER_ID&gt; &lt;TX_HASH&gt; — Verify a crypto transfer`,
       ].join('\n'),

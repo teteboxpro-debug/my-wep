@@ -26,6 +26,8 @@ import { ApiError, apiRequest } from '../api';
 import type { Language } from '../types';
 
 type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS' | 'FREE_ACCESS';
+type PackageAutoGenSection = 'STARS' | 'USDT' | 'VIP_ACCESS';
+type PackageAutoGenStatus = 'IDLE' | 'GENERATED' | 'AT_TARGET' | 'PACKAGE_DISABLED' | 'ERROR';
 type PanelSubTab =
   | 'stars'
   | 'usdt'
@@ -91,7 +93,7 @@ interface PackageCodeRow {
   package_label_snapshot: string;
   batch_id: number | null;
   code: string;
-  status: 'AVAILABLE' | 'RESERVED' | 'DELIVERED' | 'REDEEMED' | 'EXPIRED' | 'DISABLED';
+  status: 'AVAILABLE' | 'RESERVED' | 'SOLD' | 'DELIVERED' | 'REDEEMED' | 'EXPIRED' | 'DISABLED';
   payment_method: string;
   payment_reference: string;
   assigned_customer_id: number | null;
@@ -155,6 +157,38 @@ interface AppConnectionConfig {
   updated_at: string;
 }
 
+interface PerPackageInventoryStat {
+  section: PackageAutoGenSection;
+  package_ref_key: string;
+  package_label: string;
+  is_active: boolean;
+  available: number;
+  reserved: number;
+  sold_delivered: number;
+  redeemed: number;
+  disabled: number;
+  auto_generate_enabled: boolean;
+  target_available_count: number;
+  last_generated_at: string | null;
+  last_generation_status: PackageAutoGenStatus;
+  last_generation_note: string;
+}
+
+interface PackageCodeGenerationLogRow {
+  id: number;
+  section: PackageAutoGenSection;
+  package_ref_key: string;
+  package_label_snapshot: string;
+  trigger_reason: string;
+  previous_available_count: number;
+  target_count: number;
+  generated_count: number;
+  available_after_count: number;
+  status: string;
+  note: string;
+  created_at: string;
+}
+
 interface OverviewPayload {
   ok: boolean;
   settings: PackageCodeSettings;
@@ -166,6 +200,8 @@ interface OverviewPayload {
   history: DeliveryHistoryRow[];
   freeVerificationLogs: FreeVerificationLogRow[];
   appConnection: AppConnectionConfig;
+  packageInventoryStats?: PerPackageInventoryStat[];
+  generationLogs?: PackageCodeGenerationLogRow[];
 }
 
 interface CryptoPaymentSettingsData {
@@ -259,14 +295,19 @@ function generateClientRandomCode(prefix = 'FSAPP'): string {
 function getStatusBadgeClass(status: string): string {
   switch (status) {
     case 'AVAILABLE':
+    case 'GENERATED':
       return 'bg-emerald-100 text-emerald-800 border-emerald-200';
     case 'RESERVED':
+    case 'AT_TARGET':
       return 'bg-sky-100 text-sky-800 border-sky-200';
+    case 'SOLD':
     case 'DELIVERED':
       return 'bg-blue-100 text-blue-800 border-blue-200';
     case 'REDEEMED':
+    case 'PACKAGE_DISABLED':
       return 'bg-amber-100 text-amber-800 border-amber-200';
     case 'EXPIRED':
+    case 'ERROR':
       return 'bg-red-100 text-red-700 border-red-200';
     default:
       return 'bg-neutral-100 text-neutral-600 border-neutral-200';
@@ -320,10 +361,13 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
 
   // FREE STORE ACCESS (10 codes + verification toggle)
   const [freeBatchInputs, setFreeBatchInputs] = useState<string[]>(Array(10).fill(''));
-  const [freeTgUserId, setFreeTgUserId] = useState('');
-  const [freeTtlMinutes, setFreeTtlMinutes] = useState('30');
   const [freeBatchNote, setFreeBatchNote] = useState('');
   const [confirmEnableFreeVerifyOpen, setConfirmEnableFreeVerifyOpen] = useState(false);
+
+  // Per-package auto-generation form drafts
+  const [autoGenDrafts, setAutoGenDrafts] = useState<
+    Record<string, { enabled: boolean; target: string }>
+  >({});
 
   // APP CONNECTION
   const [appBaseUrl, setAppBaseUrl] = useState('');
@@ -383,7 +427,17 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
       setConvRounding(ov.settings.usdt_rounding_mode);
       setVipStarsPriceInput(String(ov.settings.vip_stars_price));
       setVipUsdtPriceInput(String(ov.settings.vip_usdt_price));
-      setFreeTtlMinutes(String(ov.settings.free_app_code_ttl_minutes));
+
+      if (ov.packageInventoryStats) {
+        const nextDrafts: Record<string, { enabled: boolean; target: string }> = {};
+        for (const item of ov.packageInventoryStats) {
+          nextDrafts[`${item.section}:${item.package_ref_key}`] = {
+            enabled: item.auto_generate_enabled,
+            target: String(item.target_available_count),
+          };
+        }
+        setAutoGenDrafts(nextDrafts);
+      }
 
       setStarsTargetPkgId((prev) => prev || (ov.starsPackages[0] ? String(ov.starsPackages[0].id) : ''));
       setUsdtTargetPkgId((prev) => prev || (ov.usdtPackages[0] ? String(ov.usdtPackages[0].id) : ''));
@@ -688,18 +742,51 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     }
   }
 
-  async function handleSaveFreeTtl(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveAutoGen(stat: PerPackageInventoryStat) {
+    const key = `${stat.section}:${stat.package_ref_key}`;
+    const draft = autoGenDrafts[key] || {
+      enabled: stat.auto_generate_enabled,
+      target: String(stat.target_available_count),
+    };
+    const parsedTarget = Math.trunc(Number(draft.target));
+    if (!Number.isInteger(parsedTarget) || parsedTarget < 0 || parsedTarget > 5000) {
+      notify(
+        'err',
+        tr('Target available quantity must be an integer between 0 and 5000.', 'الكمية المستهدفة يجب أن تكون عدداً صحيحاً بين 0 و 5000.')
+      );
+      return;
+    }
+
     setBusy(true);
     try {
-      await apiRequest('/api/admin/package-codes/settings', {
+      const res = await apiRequest<{
+        ok: boolean;
+        replenishResult?: { generatedCount: number; status: string; note: string };
+      }>('/api/admin/package-codes/auto-generation', {
         method: 'PUT',
-        body: { free_app_code_ttl_minutes: Number(freeTtlMinutes) },
+        body: {
+          section: stat.section,
+          packageRefKey: stat.package_ref_key,
+          autoGenerateEnabled: draft.enabled,
+          targetAvailableCount: parsedTarget,
+        },
       });
-      notify('ok', tr('Code expiration window updated.', 'تم تحديث مدة صلاحية الكود.'));
+      const genCount = res.replenishResult?.generatedCount || 0;
+      notify(
+        'ok',
+        genCount > 0
+          ? tr(
+              `Saved auto-generation for ${stat.package_label} and generated +${genCount} new code(s).`,
+              `تم حفظ التوليد التلقائي وتوليد +${genCount} كود جديد.`
+            )
+          : tr(
+              `Auto-generation settings updated for ${stat.package_label}.`,
+              `تم تحديث إعدادات التوليد التلقائي للباقة.`
+            )
+      );
       await loadOverviewAndCodes();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to save expiration window.');
+      notify('err', err instanceof Error ? err.message : 'Failed to save auto-generation setting.');
     } finally {
       setBusy(false);
     }
@@ -1163,6 +1250,197 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     );
   };
 
+  const renderAutoGenerationSection = (section: PackageAutoGenSection) => {
+    const pkgStats = (overview?.packageInventoryStats || []).filter((p) => p.section === section);
+    const logs = (overview?.generationLogs || []).filter((l) => l.section === section);
+
+    return (
+      <div className="space-y-4">
+        <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3">
+          <div className="border-b border-[#EFE7D4] pb-2.5">
+            <h3 className="text-sm font-bold text-[#7A5B11] flex items-center gap-2">
+              <Wand2 className="w-4 h-4 text-[#C69316]" />
+              <span>
+                {tr(
+                  'Automatic Code Generation & Per-Package Stock',
+                  'التوليد التلقائي للأكواد ومخزون كل باقة'
+                )}
+              </span>
+            </h3>
+            <p className="text-xs text-[#9A7B2C] mt-0.5">
+              {tr(
+                'Enable Auto-Gen per package and set the Target Available Quantity. Only AVAILABLE codes count toward target stock; sold, reserved, disabled, or redeemed codes trigger automatic replenishment.',
+                'فعّل التوليد التلقائي لكل باقة وحدد العدد المستهدف للأكواد المتاحة. يتم احتساب الأكواد المتاحة فقط.'
+              )}
+            </p>
+          </div>
+
+          <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl">
+            <table className="w-full text-start border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                  <th className="py-2.5 px-3 text-start font-bold">Package</th>
+                  <th className="py-2.5 px-3 text-start font-bold">Avail / Res / Sold / Red</th>
+                  <th className="py-2.5 px-3 text-start font-bold">Auto-Gen</th>
+                  <th className="py-2.5 px-3 text-start font-bold">Target Available</th>
+                  <th className="py-2.5 px-3 text-start font-bold">Last Generated / Status</th>
+                  <th className="py-2.5 px-3 text-end font-bold">Save</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFE7D4]">
+                {pkgStats.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-5 px-4 text-center text-[#9A7B2C]">
+                      {tr('No packages found in this section.', 'لا توجد باقات في هذا القسم.')}
+                    </td>
+                  </tr>
+                ) : (
+                  pkgStats.map((stat) => {
+                    const key = `${stat.section}:${stat.package_ref_key}`;
+                    const draft = autoGenDrafts[key] || {
+                      enabled: stat.auto_generate_enabled,
+                      target: String(stat.target_available_count),
+                    };
+                    return (
+                      <tr key={key} className="hover:bg-[#FCFBF7]/70">
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-[#5F4509]">{stat.package_label}</div>
+                          {!stat.is_active && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold">
+                              DISABLED
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                          <span className="font-bold text-emerald-700">{stat.available}</span>
+                          {' / '}
+                          <span className="text-sky-700">{stat.reserved}</span>
+                          {' / '}
+                          <span className="text-blue-700">{stat.sold_delivered}</span>
+                          {' / '}
+                          <span className="text-amber-700">{stat.redeemed}</span>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer font-bold text-[#7A5B11]">
+                            <input
+                              type="checkbox"
+                              checked={draft.enabled}
+                              onChange={(e) =>
+                                setAutoGenDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: { ...draft, enabled: e.target.checked },
+                                }))
+                              }
+                              className="w-4 h-4 rounded border-[#DFD2B2]"
+                            />
+                            <span>{draft.enabled ? 'ON' : 'OFF'}</span>
+                          </label>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <input
+                            type="number"
+                            min={0}
+                            max={5000}
+                            value={draft.target}
+                            onChange={(e) =>
+                              setAutoGenDrafts((prev) => ({
+                                ...prev,
+                                [key]: { ...draft, target: e.target.value },
+                              }))
+                            }
+                            className="w-24 px-2.5 py-1 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 text-[11px] text-[#8C6D1F]">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold border ${getStatusBadgeClass(
+                              stat.last_generation_status
+                            )}`}
+                          >
+                            {stat.last_generation_status}
+                          </span>
+                          {stat.last_generated_at && (
+                            <div className="mt-0.5 font-mono-tabular">
+                              {new Date(stat.last_generated_at).toLocaleString()}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSaveAutoGen(stat)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {tr('Save', 'حفظ')}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {logs.length > 0 && (
+          <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-bold text-[#7A5B11]">
+              {tr('Automatic Generation Log', 'سجل التوليد التلقائي')}
+            </h3>
+            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl max-h-56">
+              <table className="w-full text-start border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
+                    <th className="py-2 px-3 text-start font-bold">Time</th>
+                    <th className="py-2 px-3 text-start font-bold">Package</th>
+                    <th className="py-2 px-3 text-start font-bold">Trigger</th>
+                    <th className="py-2 px-3 text-start font-bold">Stock</th>
+                    <th className="py-2 px-3 text-start font-bold">Generated</th>
+                    <th className="py-2 px-3 text-start font-bold">Status / Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE7D4]">
+                  {logs.map((lg) => (
+                    <tr key={lg.id}>
+                      <td className="py-2 px-3 whitespace-nowrap text-[#9A7B2C]">
+                        {new Date(lg.created_at).toLocaleString()}
+                      </td>
+                      <td className="py-2 px-3 text-[#5F4509] font-semibold">
+                        {lg.package_label_snapshot}
+                      </td>
+                      <td className="py-2 px-3 font-mono-tabular text-[#8C6D1F]">
+                        {lg.trigger_reason}
+                      </td>
+                      <td className="py-2 px-3 font-mono-tabular whitespace-nowrap">
+                        {lg.previous_available_count} &rarr; {lg.available_after_count} (Target:{' '}
+                        {lg.target_count})
+                      </td>
+                      <td className="py-2 px-3 font-mono-tabular font-bold text-emerald-700">
+                        +{lg.generated_count}
+                      </td>
+                      <td className="py-2 px-3 text-[#7A5B11]">
+                        <span
+                          className={`inline-flex me-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${getStatusBadgeClass(
+                            lg.status
+                          )}`}
+                        >
+                          {lg.status}
+                        </span>
+                        {lg.note}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1371,6 +1649,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             </div>
           </div>
 
+          {renderAutoGenerationSection('STARS')}
           {renderCodesTable('STARS')}
           {renderDeliveryHistory('STARS')}
         </div>
@@ -1623,6 +1902,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             </div>
           </div>
 
+          {renderAutoGenerationSection('USDT')}
           {renderCodesTable('USDT')}
           {renderDeliveryHistory('USDT')}
         </div>
@@ -1785,6 +2065,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             </div>
           </div>
 
+          {renderAutoGenerationSection('VIP_ACCESS')}
           {renderCodesTable('VIP_ACCESS')}
           {renderDeliveryHistory('VIP_ACCESS')}
         </div>
@@ -1823,12 +2104,12 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               <p className="text-xs text-[#9A7B2C]">
                 {freeVerifyEnabled
                   ? tr(
-                      'ON: Create Free Account requires a Telegram-User-ID-bound single-use verification code. Every verified code creates a brand-new 0-point account.',
-                      'مفعّل: يتطلب إنشاء حساب مجاني رمز تحقق لمرة واحدة مرتبطاً بمعرّف تيليجرام وينشئ حساباً جديداً برصيد 0 نقطة.'
+                      'ON: Create Free Account requires a single-use registration code issued through our Telegram bot (1 code per Telegram account, never expires).',
+                      'مفعّل: يتطلب إنشاء حساب مجاني رمز تسجيل أحادي الاستخدام من بوت تيليجرام (رمز واحد لكل حساب تيليجرام ولا تنتهي صلاحيته).'
                     )
                   : tr(
-                      'OFF (Default): Existing Create Free Account registration works directly without a verification code. Existing accounts, points, referrals, and purchases remain untouched.',
-                      'متوقف (الافتراضي): يعمل إنشاء الحساب المجاني بالطريقة الحالية دون طلب كود تحقق.'
+                      'OFF (Default): Existing Create Free Account registration works directly without a registration code. Existing accounts, points, referrals, and purchases remain untouched.',
+                      'متوقف (الافتراضي): يعمل إنشاء الحساب المجاني بالطريقة الحالية دون طلب كود تسجيل.'
                     )}
               </p>
             </div>
@@ -1869,10 +2150,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                   () => {
                     setFreeBatchInputs(Array(10).fill(''));
                     setFreeBatchNote('');
-                  },
-                  {
-                    telegramUserId: freeTgUserId.trim(),
-                    ttlMinutes: Number(freeTtlMinutes) || 30,
                   }
                 );
               }}
@@ -1885,8 +2162,8 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                   </h2>
                   <p className="text-xs text-[#9A7B2C]">
                     {tr(
-                      'Single-use, expiring verification codes bound to a numeric Telegram User ID.',
-                      'أكواد تحقق أحادية الاستخدام ومؤقتة مرتبطة بمعرّف تيليجرام الرقمي.'
+                      'Add shared single-use Free Store registration codes. The Telegram bot automatically assigns 1 unique code per Telegram User ID when requested.',
+                      'أضف أكواد تسجيل المتجر المجاني إلى المخزون المشترك. يقوم بوت تيليجرام بتسليم كود واحد فقط لكل معرّف تيليجرام.'
                     )}
                   </p>
                 </div>
@@ -1902,36 +2179,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                   <Wand2 className="w-3.5 h-3.5" />
                   <span>{tr('Generate 10 Random Codes', 'توليد 10 أكواد عشوائية')}</span>
                 </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-[#7A5B11] mb-1">
-                    {tr('Customer Telegram User ID (Numeric)', 'معرف تيليجرام للعميل (أرقام فقط)')}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={freeTgUserId}
-                    onChange={(e) => setFreeTgUserId(e.target.value)}
-                    placeholder="e.g. 581920441"
-                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#7A5B11] mb-1">
-                    {tr('Expiration Window (Minutes)', 'مدة الصلاحية (بالدقائق)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    required
-                    value={freeTtlMinutes}
-                    onChange={(e) => setFreeTtlMinutes(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
-                  />
-                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1969,39 +2216,37 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               </button>
             </form>
 
-            <form
-              onSubmit={handleSaveFreeTtl}
-              className="lg:col-span-4 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4 self-start"
-            >
+            <div className="lg:col-span-4 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3 self-start">
               <h3 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
-                {tr('Default Verification Rules', 'قواعد التحقق الافتراضية')}
+                {tr('Telegram Bot Pool Rules', 'قواعد توزيع أكواد المتجر المجاني')}
               </h3>
               <ul className="text-xs text-[#8C6D1F] space-y-2 list-disc ps-4">
-                <li>{tr('Strictly single-use and cryptographically hashed at rest.', 'أحادي الاستخدام ومشفّر في قاعدة البيانات.')}</li>
-                <li>{tr('Locked to the customer’s exact Telegram User ID.', 'مرتبط حصرياً بمعرف تيليجرام الخاص بالعميل.')}</li>
-                <li>{tr('Verified registration always starts with 0 points.', 'يبدأ الحساب الجديد الموثق برصيد 0 نقطة دائماً.')}</li>
+                <li>
+                  {tr(
+                    'Batch codes enter the shared pool and are issued on demand via the Telegram bot.',
+                    'تدخل الأكواد المضافة في المخزون المشترك ويوزعها بوت تيليجرام عند الطلب.'
+                  )}
+                </li>
+                <li>
+                  {tr(
+                    'Strictly 1 registration code per Telegram User ID; repeat requests return the same code.',
+                    'كود واحد فقط لكل حساب تيليجرام؛ الطلب المتكرر يعيد نفس الكود.'
+                  )}
+                </li>
+                <li>
+                  {tr(
+                    'Registration codes are single-use and do not expire automatically.',
+                    'الأكواد أحادية الاستخدام ولا تنتهي صلاحيتها تلقائياً.'
+                  )}
+                </li>
+                <li>
+                  {tr(
+                    'Verified registration always starts with 0 points.',
+                    'يبدأ الحساب الجديد الموثق برصيد 0 نقطة دائماً.'
+                  )}
+                </li>
               </ul>
-              <div>
-                <label className="block text-xs font-bold text-[#7A5B11] mb-1">
-                  {tr('Default Expiration (Minutes)', 'الصلاحية الافتراضية (دقيقة)')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1440}
-                  value={freeTtlMinutes}
-                  onChange={(e) => setFreeTtlMinutes(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2 rounded-lg border border-[#1D4ED8] text-[#1D4ED8] hover:bg-blue-50 text-xs font-bold cursor-pointer"
-              >
-                {tr('Save Default TTL', 'حفظ الصلاحية الافتراضية')}
-              </button>
-            </form>
+            </div>
           </div>
 
           {renderCodesTable('FREE_ACCESS')}
@@ -2020,7 +2265,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                     <th className="py-2 px-3 text-start font-bold">Telegram ID</th>
                     <th className="py-2 px-3 text-start font-bold">Status</th>
                     <th className="py-2 px-3 text-start font-bold">Resulting Account</th>
-                    <th className="py-2 px-3 text-start font-bold">Expires / Redeemed</th>
+                    <th className="py-2 px-3 text-start font-bold">Created / Redeemed</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE7D4]">
@@ -2029,7 +2274,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                       <td className="py-2 px-3 font-mono-tabular font-bold">{log.code_hint}</td>
                       <td className="py-2 px-3 text-[#8C6D1F]">{log.code_source}</td>
                       <td className="py-2 px-3 font-mono-tabular text-[#5F4509]">
-                        {log.telegram_user_id}
+                        {log.telegram_user_id || 'Pool (Unissued)'}
                       </td>
                       <td className="py-2 px-3">
                         <span
@@ -2044,7 +2289,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                         {log.resulting_free_user_code || '—'}
                       </td>
                       <td className="py-2 px-3 text-[#9A7B2C]">
-                        <div>Exp: {new Date(log.expires_at).toLocaleString()}</div>
+                        <div>Added: {new Date(log.created_at).toLocaleString()}</div>
                         {log.redeemed_at && (
                           <div>Used: {new Date(log.redeemed_at).toLocaleString()}</div>
                         )}
@@ -2873,8 +3118,8 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             </div>
             <p className="text-xs text-[#7A5B11] leading-relaxed">
               {tr(
-                'When turned ON, visitors using "Create Free Account" will be required to provide a valid numeric Telegram User ID and a single-use Telegram-bound verification code. Existing FREE STORE accounts, points, referrals, and purchases will NOT be altered.',
-                'عند التفعيل، سيتطلب إنشاء أي حساب مجاني جديد إدخال معرف تيليجرام ورمز تحقق صالح لمرة واحدة. لن تتأثر الحسابات أو النقاط أو الإحالات الحالية.'
+                'When turned ON, visitors using "Create Free Account" will be required to enter a single-use registration code obtained from our Telegram bot (1 code per Telegram account). Existing FREE STORE accounts, points, referrals, and purchases will NOT be altered.',
+                'عند التفعيل، سيتطلب إنشاء أي حساب مجاني جديد إدخال رمز تسجيل أحادي الاستخدام من بوت تيليجرام (رمز واحد لكل حساب تيليجرام). لن تتأثر الحسابات أو النقاط أو الإحالات الحالية.'
               )}
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">

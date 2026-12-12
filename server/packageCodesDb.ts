@@ -5,13 +5,21 @@ import { ensureBalanceTables } from './balanceDb.ts';
 import { decryptSecret, encryptSecret, maskSecretHint } from './security.ts';
 
 export type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS' | 'FREE_ACCESS';
+export type PackageAutoGenSection = 'STARS' | 'USDT' | 'VIP_ACCESS';
 export type PackageCodeStatus =
   | 'AVAILABLE'
   | 'RESERVED'
+  | 'SOLD'
   | 'DELIVERED'
   | 'REDEEMED'
   | 'EXPIRED'
   | 'DISABLED';
+export type PackageAutoGenStatus =
+  | 'IDLE'
+  | 'GENERATED'
+  | 'AT_TARGET'
+  | 'PACKAGE_DISABLED'
+  | 'ERROR';
 export type UsdtRoundingMode = 'EXACT_2DP' | 'FLOOR' | 'ROUND';
 export type AppConnectionStatus = 'NOT_CONNECTED' | 'CONNECTED' | 'ERROR';
 
@@ -94,6 +102,8 @@ export interface PackageCodeRow {
   assigned_customer_id: number | null;
   assigned_customer_code: string;
   telegram_user_id: string;
+  credit_balance_value?: number;
+  generation_source?: string;
   reserved_at: string | null;
   delivered_at: string | null;
   redeemed_at: string | null;
@@ -154,6 +164,51 @@ export interface SectionInventoryStats {
   redeemed: number;
   expired: number;
   disabled: number;
+}
+
+export interface PackageAutoGenerationSettingRow {
+  id: number;
+  section: PackageAutoGenSection;
+  package_ref_key: string;
+  auto_generate_enabled: number;
+  target_available_count: number;
+  last_generated_at: string | null;
+  last_generation_status: PackageAutoGenStatus;
+  last_generation_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PackageCodeGenerationLogRow {
+  id: number;
+  section: PackageAutoGenSection;
+  package_ref_key: string;
+  package_label_snapshot: string;
+  trigger_reason: string;
+  previous_available_count: number;
+  target_count: number;
+  generated_count: number;
+  available_after_count: number;
+  status: string;
+  note: string;
+  created_at: string;
+}
+
+export interface PerPackageInventoryStat {
+  section: PackageAutoGenSection;
+  package_ref_key: string;
+  package_label: string;
+  is_active: boolean;
+  available: number;
+  reserved: number;
+  sold_delivered: number;
+  redeemed: number;
+  disabled: number;
+  auto_generate_enabled: boolean;
+  target_available_count: number;
+  last_generated_at: string | null;
+  last_generation_status: PackageAutoGenStatus;
+  last_generation_note: string;
 }
 
 const initializedDbs = new WeakSet<Database.Database>();
@@ -273,7 +328,7 @@ export function ensurePackageCodesTables(db: Database.Database): void {
       code_norm TEXT NOT NULL,
       code_hash TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'AVAILABLE'
-        CHECK(status IN ('AVAILABLE', 'RESERVED', 'DELIVERED', 'REDEEMED', 'EXPIRED', 'DISABLED')),
+        CHECK(status IN ('AVAILABLE', 'RESERVED', 'SOLD', 'DELIVERED', 'REDEEMED', 'EXPIRED', 'DISABLED')),
       payment_method TEXT NOT NULL DEFAULT '',
       payment_reference TEXT NOT NULL DEFAULT '',
       assigned_customer_id INTEGER,
@@ -283,6 +338,10 @@ export function ensurePackageCodesTables(db: Database.Database): void {
       delivered_at TEXT,
       redeemed_at TEXT,
       expires_at TEXT,
+      reserved_channel TEXT NOT NULL DEFAULT '',
+      reserved_order_uid TEXT NOT NULL DEFAULT '',
+      credit_balance_value REAL NOT NULL DEFAULT 0,
+      generation_source TEXT NOT NULL DEFAULT 'MANUAL',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(section, code_norm)
@@ -293,6 +352,38 @@ export function ensurePackageCodesTables(db: Database.Database): void {
       ON package_codes(code_hash);
     CREATE INDEX IF NOT EXISTS idx_pkg_codes_payment_ref
       ON package_codes(section, payment_reference);
+
+    CREATE TABLE IF NOT EXISTS package_auto_generation_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      section TEXT NOT NULL CHECK(section IN ('STARS', 'USDT', 'VIP_ACCESS')),
+      package_ref_key TEXT NOT NULL,
+      auto_generate_enabled INTEGER NOT NULL DEFAULT 0 CHECK(auto_generate_enabled IN (0, 1)),
+      target_available_count INTEGER NOT NULL DEFAULT 0 CHECK(target_available_count >= 0),
+      last_generated_at TEXT,
+      last_generation_status TEXT NOT NULL DEFAULT 'IDLE'
+        CHECK(last_generation_status IN ('IDLE', 'GENERATED', 'AT_TARGET', 'PACKAGE_DISABLED', 'ERROR')),
+      last_generation_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(section, package_ref_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS package_code_generation_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      section TEXT NOT NULL CHECK(section IN ('STARS', 'USDT', 'VIP_ACCESS')),
+      package_ref_key TEXT NOT NULL,
+      package_label_snapshot TEXT NOT NULL DEFAULT '',
+      trigger_reason TEXT NOT NULL,
+      previous_available_count INTEGER NOT NULL DEFAULT 0,
+      target_count INTEGER NOT NULL DEFAULT 0,
+      generated_count INTEGER NOT NULL DEFAULT 0,
+      available_after_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_pkg_gen_logs_sec
+      ON package_code_generation_logs(section, package_ref_key, id DESC);
 
     CREATE TABLE IF NOT EXISTS package_code_delivery_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -352,18 +443,105 @@ export function ensurePackageCodesTables(db: Database.Database): void {
       ON free_app_registration_codes(telegram_user_id, status);
   `);
 
-  const pkgCols = db.prepare('PRAGMA table_info(package_codes)').all() as { name: string }[];
-  const pkgColNames = new Set(pkgCols.map((c) => c.name));
-  if (!pkgColNames.has('reserved_channel')) {
-    db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_channel TEXT NOT NULL DEFAULT ''`);
+  // Lossless migration: add 'SOLD' CHECK status and credit_balance_value / generation_source if older schema
+  const pkgTableRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'package_codes'")
+    .get() as { sql: string } | undefined;
+  const pkgTableSql = pkgTableRow?.sql || '';
+  if (pkgTableSql && !pkgTableSql.includes("'SOLD'")) {
+    const prevFk = (db.pragma('foreign_keys', { simple: true }) as number) === 1;
+    if (prevFk) db.pragma('foreign_keys = OFF');
+    try {
+      const migratePkgTx = db.transaction(() => {
+        const existingCols = new Set(
+          (db.prepare('PRAGMA table_info(package_codes)').all() as { name: string }[]).map((c) => c.name)
+        );
+        const selReservedChannel = existingCols.has('reserved_channel') ? 'reserved_channel' : "''";
+        const selReservedOrderUid = existingCols.has('reserved_order_uid') ? 'reserved_order_uid' : "''";
+        const selCreditVal = existingCols.has('credit_balance_value') ? 'credit_balance_value' : '0';
+        const selGenSource = existingCols.has('generation_source') ? 'generation_source' : "'MANUAL'";
+
+        db.exec(`
+          CREATE TABLE package_codes_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            section TEXT NOT NULL CHECK(section IN ('STARS', 'USDT', 'VIP_ACCESS', 'FREE_ACCESS')),
+            package_ref_key TEXT NOT NULL,
+            package_label_snapshot TEXT NOT NULL,
+            batch_id INTEGER REFERENCES package_code_batches(id) ON DELETE SET NULL,
+            code TEXT NOT NULL,
+            code_norm TEXT NOT NULL,
+            code_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'AVAILABLE'
+              CHECK(status IN ('AVAILABLE', 'RESERVED', 'SOLD', 'DELIVERED', 'REDEEMED', 'EXPIRED', 'DISABLED')),
+            payment_method TEXT NOT NULL DEFAULT '',
+            payment_reference TEXT NOT NULL DEFAULT '',
+            assigned_customer_id INTEGER,
+            assigned_customer_code TEXT NOT NULL DEFAULT '',
+            telegram_user_id TEXT NOT NULL DEFAULT '',
+            reserved_at TEXT,
+            delivered_at TEXT,
+            redeemed_at TEXT,
+            expires_at TEXT,
+            reserved_channel TEXT NOT NULL DEFAULT '',
+            reserved_order_uid TEXT NOT NULL DEFAULT '',
+            credit_balance_value REAL NOT NULL DEFAULT 0,
+            generation_source TEXT NOT NULL DEFAULT 'MANUAL',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(section, code_norm)
+          );
+          INSERT INTO package_codes_v2 (
+            id, section, package_ref_key, package_label_snapshot, batch_id,
+            code, code_norm, code_hash, status, payment_method, payment_reference,
+            assigned_customer_id, assigned_customer_code, telegram_user_id,
+            reserved_at, delivered_at, redeemed_at, expires_at,
+            reserved_channel, reserved_order_uid, credit_balance_value, generation_source,
+            created_at, updated_at
+          )
+          SELECT
+            id, section, package_ref_key, package_label_snapshot, batch_id,
+            code, code_norm, code_hash, status, payment_method, payment_reference,
+            assigned_customer_id, assigned_customer_code, telegram_user_id,
+            reserved_at, delivered_at, redeemed_at, expires_at,
+            ${selReservedChannel}, ${selReservedOrderUid}, ${selCreditVal}, ${selGenSource},
+            created_at, updated_at
+          FROM package_codes;
+          DROP TABLE package_codes;
+          ALTER TABLE package_codes_v2 RENAME TO package_codes;
+          CREATE INDEX IF NOT EXISTS idx_pkg_codes_lookup
+            ON package_codes(section, package_ref_key, status);
+          CREATE INDEX IF NOT EXISTS idx_pkg_codes_hash
+            ON package_codes(code_hash);
+          CREATE INDEX IF NOT EXISTS idx_pkg_codes_payment_ref
+            ON package_codes(section, payment_reference);
+          CREATE INDEX IF NOT EXISTS idx_pkg_codes_reserved_order
+            ON package_codes(reserved_channel, reserved_order_uid);
+        `);
+      });
+      migratePkgTx.immediate();
+    } finally {
+      if (prevFk) db.pragma('foreign_keys = ON');
+    }
+  } else {
+    const pkgCols = db.prepare('PRAGMA table_info(package_codes)').all() as { name: string }[];
+    const pkgColNames = new Set(pkgCols.map((c) => c.name));
+    if (!pkgColNames.has('reserved_channel')) {
+      db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_channel TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!pkgColNames.has('reserved_order_uid')) {
+      db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_order_uid TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!pkgColNames.has('credit_balance_value')) {
+      db.exec(`ALTER TABLE package_codes ADD COLUMN credit_balance_value REAL NOT NULL DEFAULT 0`);
+    }
+    if (!pkgColNames.has('generation_source')) {
+      db.exec(`ALTER TABLE package_codes ADD COLUMN generation_source TEXT NOT NULL DEFAULT 'MANUAL'`);
+    }
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_pkg_codes_reserved_order
+       ON package_codes(reserved_channel, reserved_order_uid)`
+    );
   }
-  if (!pkgColNames.has('reserved_order_uid')) {
-    db.exec(`ALTER TABLE package_codes ADD COLUMN reserved_order_uid TEXT NOT NULL DEFAULT ''`);
-  }
-  db.exec(
-    `CREATE INDEX IF NOT EXISTS idx_pkg_codes_reserved_order
-     ON package_codes(reserved_channel, reserved_order_uid)`
-  );
 
   db.prepare(
     `INSERT OR IGNORE INTO package_code_settings
@@ -605,21 +783,9 @@ export function deleteUsdtPackage(id: number, explicitDb?: Database.Database): v
   db.prepare('DELETE FROM usdt_packages WHERE id = ?').run(id);
 }
 
-function expireStaleFreeAppCodesInternal(db: Database.Database): void {
-  const nowIso = new Date().toISOString();
-  db.prepare(
-    `UPDATE free_app_registration_codes
-     SET status = 'EXPIRED'
-     WHERE status IN ('AVAILABLE', 'RESERVED') AND expires_at <= ?`
-  ).run(nowIso);
-  db.prepare(
-    `UPDATE package_codes
-     SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
-     WHERE section = 'FREE_ACCESS'
-       AND status IN ('AVAILABLE', 'RESERVED')
-       AND expires_at IS NOT NULL
-       AND expires_at <= ?`
-  ).run(nowIso);
+function expireStaleFreeAppCodesInternal(_db: Database.Database): void {
+  // Free Store registration codes no longer expire automatically (Part 7).
+  // Kept as a no-op helper for call-site compatibility.
 }
 
 export function getSectionStats(
@@ -634,7 +800,7 @@ export function getSectionStats(
          COUNT(*) as total,
          COALESCE(SUM(CASE WHEN status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) as available,
          COALESCE(SUM(CASE WHEN status = 'RESERVED' THEN 1 ELSE 0 END), 0) as reserved,
-         COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN 1 ELSE 0 END), 0) as delivered,
+         COALESCE(SUM(CASE WHEN status IN ('DELIVERED', 'SOLD') THEN 1 ELSE 0 END), 0) as delivered,
          COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END), 0) as redeemed,
          COALESCE(SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END), 0) as expired,
          COALESCE(SUM(CASE WHEN status = 'DISABLED' THEN 1 ELSE 0 END), 0) as disabled
@@ -643,7 +809,7 @@ export function getSectionStats(
          COUNT(*) as total,
          COALESCE(SUM(CASE WHEN status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) as available,
          COALESCE(SUM(CASE WHEN status = 'RESERVED' THEN 1 ELSE 0 END), 0) as reserved,
-         COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN 1 ELSE 0 END), 0) as delivered,
+         COALESCE(SUM(CASE WHEN status IN ('DELIVERED', 'SOLD') THEN 1 ELSE 0 END), 0) as delivered,
          COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END), 0) as redeemed,
          COALESCE(SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END), 0) as expired,
          COALESCE(SUM(CASE WHEN status = 'DISABLED' THEN 1 ELSE 0 END), 0) as disabled
@@ -651,6 +817,547 @@ export function getSectionStats(
 
   const row = (section ? db.prepare(sql).get(section) : db.prepare(sql).get()) as SectionInventoryStats;
   return row;
+}
+
+const AUTO_GEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomAutoGenChunk(len: number): string {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += AUTO_GEN_ALPHABET[bytes[i] % AUTO_GEN_ALPHABET.length];
+  }
+  return out;
+}
+
+function generateUniquePackageCodeForSection(
+  db: Database.Database,
+  section: PackageAutoGenSection
+): string {
+  const prefix =
+    section === 'STARS' ? 'ETB-STR' : section === 'USDT' ? 'ETB-USD' : 'ETB-VIP';
+  const hasTopupCodes = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'topup_recharge_codes'").get()
+  );
+  const hasFreeAppCodes = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'free_app_registration_codes'").get()
+  );
+  const hasProductPurchases = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'product_purchases'").get()
+  );
+  const hasTopupPkgs = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'topup_packages'").get()
+  );
+
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const candidate = `${prefix}-${randomAutoGenChunk(4)}-${randomAutoGenChunk(4)}-${randomAutoGenChunk(4)}`;
+    const norm = normalizeCodeValue(candidate);
+    const hash = hashCodeValue(norm);
+
+    const dupPkgCode = db
+      .prepare('SELECT id FROM package_codes WHERE code_norm = ?')
+      .get(norm);
+    if (dupPkgCode) continue;
+
+    if (hasTopupCodes && db.prepare('SELECT id FROM topup_recharge_codes WHERE UPPER(code) = ?').get(norm)) {
+      continue;
+    }
+    if (hasFreeAppCodes && db.prepare('SELECT id FROM free_app_registration_codes WHERE code_hash = ?').get(hash)) {
+      continue;
+    }
+    if (hasProductPurchases && db.prepare('SELECT id FROM product_purchases WHERE UPPER(product_code) = ?').get(norm)) {
+      continue;
+    }
+    if (hasTopupPkgs && db.prepare('SELECT id FROM topup_packages WHERE UPPER(package_code) = ?').get(norm)) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return `${prefix}-${randomAutoGenChunk(6)}-${randomAutoGenChunk(6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+function resolveAutoGenPackageMetadata(
+  db: Database.Database,
+  section: PackageAutoGenSection,
+  packageRefKey: string
+): { exists: boolean; isActive: boolean; label: string; creditBalanceValue: number } {
+  const settings = getPackageCodeSettings(db);
+  if (section === 'STARS') {
+    const id = Number(packageRefKey);
+    if (!Number.isInteger(id) || id <= 0) {
+      return { exists: false, isActive: false, label: packageRefKey, creditBalanceValue: 0 };
+    }
+    const pkg = db
+      .prepare('SELECT id, name, stars_amount, credited_balance, is_active FROM topup_packages WHERE id = ?')
+      .get(id) as
+      | { id: number; name: string; stars_amount: number; credited_balance: number; is_active: number }
+      | undefined;
+    if (!pkg) {
+      return { exists: false, isActive: false, label: `Stars #${packageRefKey}`, creditBalanceValue: 0 };
+    }
+    return {
+      exists: true,
+      isActive: pkg.is_active === 1,
+      label: `${pkg.name} (${pkg.stars_amount} TG Stars -> ${pkg.credited_balance} Website Stars)`,
+      creditBalanceValue: Math.round((Number(pkg.credited_balance) + Number.EPSILON) * 100) / 100,
+    };
+  }
+
+  if (section === 'USDT') {
+    const id = Number(packageRefKey);
+    if (!Number.isInteger(id) || id <= 0) {
+      return { exists: false, isActive: false, label: packageRefKey, creditBalanceValue: 0 };
+    }
+    const pkg = db
+      .prepare('SELECT id, name, usdt_amount, is_active FROM usdt_packages WHERE id = ?')
+      .get(id) as { id: number; name: string; usdt_amount: number; is_active: number } | undefined;
+    if (!pkg) {
+      return { exists: false, isActive: false, label: `USDT #${packageRefKey}`, creditBalanceValue: 0 };
+    }
+    const starsValue = computeWebsiteStarsFromUsdt(
+      pkg.usdt_amount,
+      settings.stars_unit_amount,
+      settings.usd_per_stars_unit,
+      settings.usdt_rounding_mode
+    );
+    return {
+      exists: true,
+      isActive: pkg.is_active === 1,
+      label: `${pkg.name} ($${pkg.usdt_amount} USD)`,
+      creditBalanceValue: starsValue,
+    };
+  }
+
+  const opt = VIP_ACCESS_OPTION_DEFINITIONS.find((o) => o.key === packageRefKey);
+  if (!opt) {
+    return { exists: false, isActive: false, label: packageRefKey, creditBalanceValue: 0 };
+  }
+  const label =
+    opt.key === 'VIP_200_STARS'
+      ? `VIP ACCESS (${settings.vip_stars_price} Telegram Stars)`
+      : `VIP ACCESS ($${settings.vip_usdt_price.toFixed(2)} USD via USDT)`;
+  return {
+    exists: true,
+    isActive: true,
+    label,
+    creditBalanceValue: 0,
+  };
+}
+
+/**
+ * Atomically checks AVAILABLE inventory count for a single package inside an active transaction
+ * and generates only the missing codes needed to restore AVAILABLE count to target_available_count.
+ * Counts ONLY status = 'AVAILABLE'. Never generates for disabled or missing packages.
+ */
+export function replenishPackageCodesIfNeededTx(
+  db: Database.Database,
+  section: PackageAutoGenSection | PackageCodeSection,
+  packageRefKey: string,
+  triggerReason: string
+): {
+  generatedCount: number;
+  availableBefore: number;
+  availableAfter: number;
+  status: PackageAutoGenStatus;
+  note: string;
+} {
+  ensurePackageCodesTables(db);
+  if (section !== 'STARS' && section !== 'USDT' && section !== 'VIP_ACCESS') {
+    return { generatedCount: 0, availableBefore: 0, availableAfter: 0, status: 'IDLE', note: '' };
+  }
+
+  const cleanRef = String(packageRefKey || '').trim();
+  const setting = db
+    .prepare(
+      `SELECT * FROM package_auto_generation_settings
+       WHERE section = ? AND package_ref_key = ?`
+    )
+    .get(section, cleanRef) as PackageAutoGenerationSettingRow | undefined;
+
+  const availableBefore = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM package_codes
+         WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'`
+      )
+      .get(section, cleanRef) as { cnt: number }
+  ).cnt;
+
+  if (!setting || setting.auto_generate_enabled !== 1 || setting.target_available_count <= 0) {
+    return {
+      generatedCount: 0,
+      availableBefore,
+      availableAfter: availableBefore,
+      status: 'IDLE',
+      note: 'Auto-generation disabled or target is 0.',
+    };
+  }
+
+  const pkgMeta = resolveAutoGenPackageMetadata(db, section, cleanRef);
+  if (!pkgMeta.exists || !pkgMeta.isActive) {
+    const note = pkgMeta.exists
+      ? 'Package is currently disabled — skipped automatic code generation.'
+      : 'Package does not exist — skipped automatic code generation.';
+    db.prepare(
+      `UPDATE package_auto_generation_settings
+       SET last_generation_status = 'PACKAGE_DISABLED',
+           last_generation_note = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(note, setting.id);
+    db.prepare(
+      `INSERT INTO package_code_generation_logs
+       (section, package_ref_key, package_label_snapshot, trigger_reason, previous_available_count,
+        target_count, generated_count, available_after_count, status, note)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'PACKAGE_DISABLED', ?)`
+    ).run(
+      section,
+      cleanRef,
+      pkgMeta.label,
+      triggerReason,
+      availableBefore,
+      setting.target_available_count,
+      availableBefore,
+      note
+    );
+    return {
+      generatedCount: 0,
+      availableBefore,
+      availableAfter: availableBefore,
+      status: 'PACKAGE_DISABLED',
+      note,
+    };
+  }
+
+  const target = Math.min(5000, Math.max(0, Math.trunc(setting.target_available_count)));
+  const deficit = Math.max(0, target - availableBefore);
+  if (deficit === 0) {
+    const note = `Stock at target (${availableBefore}/${target} AVAILABLE).`;
+    db.prepare(
+      `UPDATE package_auto_generation_settings
+       SET last_generation_status = 'AT_TARGET',
+           last_generation_note = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(note, setting.id);
+    return {
+      generatedCount: 0,
+      availableBefore,
+      availableAfter: availableBefore,
+      status: 'AT_TARGET',
+      note,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const batchUid = `AUTO-${section}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const batchNote = `Auto-generated +${deficit} code(s) (${triggerReason}) to maintain target ${target}.`;
+  const batchInfo = db
+    .prepare(
+      `INSERT INTO package_code_batches
+       (batch_uid, section, package_ref_key, package_label_snapshot, code_count, note, created_by_admin)
+       VALUES (?, ?, ?, ?, ?, ?, 'AUTO_GENERATOR')`
+    )
+    .run(batchUid, section, cleanRef, pkgMeta.label, deficit, batchNote);
+  const batchId = Number(batchInfo.lastInsertRowid);
+
+  const insertStmt = db.prepare(
+    `INSERT INTO package_codes
+     (section, package_ref_key, package_label_snapshot, batch_id, code, code_norm, code_hash,
+      status, credit_balance_value, generation_source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, 'AUTO')`
+  );
+  const histStmt = db.prepare(
+    `INSERT INTO package_code_delivery_history
+     (code_id, section, package_ref_key, batch_id, action, admin_username, details)
+     VALUES (?, ?, ?, ?, 'AUTO_GENERATED', 'AUTO_GENERATOR', ?)`
+  );
+
+  let insertedCount = 0;
+  for (let i = 0; i < deficit; i++) {
+    const rawCode = generateUniquePackageCodeForSection(db, section);
+    const norm = normalizeCodeValue(rawCode);
+    const hash = hashCodeValue(norm);
+    const info = insertStmt.run(
+      section,
+      cleanRef,
+      pkgMeta.label,
+      batchId,
+      rawCode,
+      norm,
+      hash,
+      pkgMeta.creditBalanceValue
+    );
+    const codeId = Number(info.lastInsertRowid);
+    histStmt.run(
+      codeId,
+      section,
+      cleanRef,
+      batchId,
+      `Auto-generated code in ${batchUid} (${triggerReason}).`
+    );
+    insertedCount++;
+  }
+
+  const availableAfter = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM package_codes
+         WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'`
+      )
+      .get(section, cleanRef) as { cnt: number }
+  ).cnt;
+
+  const note = `Generated +${insertedCount} code(s) (${availableBefore} -> ${availableAfter}, target=${target}).`;
+  db.prepare(
+    `UPDATE package_auto_generation_settings
+     SET last_generated_at = ?,
+         last_generation_status = 'GENERATED',
+         last_generation_note = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`
+  ).run(nowIso, note, setting.id);
+
+  db.prepare(
+    `INSERT INTO package_code_generation_logs
+     (section, package_ref_key, package_label_snapshot, trigger_reason, previous_available_count,
+      target_count, generated_count, available_after_count, status, note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GENERATED', ?)`
+  ).run(
+    section,
+    cleanRef,
+    pkgMeta.label,
+    triggerReason,
+    availableBefore,
+    target,
+    insertedCount,
+    availableAfter,
+    note
+  );
+
+  return {
+    generatedCount: insertedCount,
+    availableBefore,
+    availableAfter,
+    status: 'GENERATED',
+    note,
+  };
+}
+
+export function replenishPackageCodesIfNeeded(
+  section: PackageAutoGenSection,
+  packageRefKey: string,
+  triggerReason: string,
+  explicitDb?: Database.Database
+) {
+  const db = getPkgDb(explicitDb);
+  return db
+    .transaction(() => replenishPackageCodesIfNeededTx(db, section, packageRefKey, triggerReason))
+    .immediate();
+}
+
+export function getPackageAutoGenerationSettings(
+  explicitDb?: Database.Database
+): PackageAutoGenerationSettingRow[] {
+  const db = getPkgDb(explicitDb);
+  return db
+    .prepare('SELECT * FROM package_auto_generation_settings ORDER BY section ASC, id ASC')
+    .all() as PackageAutoGenerationSettingRow[];
+}
+
+export function updatePackageAutoGenerationSetting(
+  input: {
+    section: PackageAutoGenSection;
+    packageRefKey: string;
+    autoGenerateEnabled: boolean;
+    targetAvailableCount: number;
+    adminUsername?: string;
+  },
+  explicitDb?: Database.Database
+) {
+  const db = getPkgDb(explicitDb);
+  if (input.section !== 'STARS' && input.section !== 'USDT' && input.section !== 'VIP_ACCESS') {
+    throw new PackageCodesError('Invalid auto-generation section.', 400, 'INVALID_SECTION');
+  }
+
+  const targetCount = Math.trunc(Number(input.targetAvailableCount));
+  if (!Number.isInteger(targetCount) || targetCount < 0 || targetCount > 5000) {
+    throw new PackageCodesError(
+      'Target available quantity must be an integer between 0 and 5000.',
+      400,
+      'INVALID_TARGET_COUNT'
+    );
+  }
+
+  const target = resolvePackageTarget(db, input.section, input.packageRefKey);
+
+  return db.transaction(() => {
+    db.prepare(
+      `INSERT INTO package_auto_generation_settings
+       (section, package_ref_key, auto_generate_enabled, target_available_count, last_generation_status, last_generation_note, updated_at)
+       VALUES (?, ?, ?, ?, 'IDLE', '', CURRENT_TIMESTAMP)
+       ON CONFLICT(section, package_ref_key) DO UPDATE SET
+         auto_generate_enabled = excluded.auto_generate_enabled,
+         target_available_count = excluded.target_available_count,
+         updated_at = CURRENT_TIMESTAMP`
+    ).run(input.section, target.refKey, input.autoGenerateEnabled ? 1 : 0, targetCount);
+
+    const replenishResult = replenishPackageCodesIfNeededTx(
+      db,
+      input.section,
+      target.refKey,
+      `ADMIN_CONFIG_SAVE:${input.adminUsername || 'admin'}`
+    );
+
+    const setting = db
+      .prepare(
+        `SELECT * FROM package_auto_generation_settings WHERE section = ? AND package_ref_key = ?`
+      )
+      .get(input.section, target.refKey) as PackageAutoGenerationSettingRow;
+
+    return {
+      setting,
+      replenishResult,
+    };
+  }).immediate();
+}
+
+export function listPackageCodeGenerationLogs(
+  params: { section?: PackageAutoGenSection; limit?: number } = {},
+  explicitDb?: Database.Database
+): PackageCodeGenerationLogRow[] {
+  const db = getPkgDb(explicitDb);
+  const limit = Math.max(1, Math.min(300, Number(params.limit) || 100));
+  if (params.section) {
+    return db
+      .prepare(
+        'SELECT * FROM package_code_generation_logs WHERE section = ? ORDER BY id DESC LIMIT ?'
+      )
+      .all(params.section, limit) as PackageCodeGenerationLogRow[];
+  }
+  return db
+    .prepare('SELECT * FROM package_code_generation_logs ORDER BY id DESC LIMIT ?')
+    .all(limit) as PackageCodeGenerationLogRow[];
+}
+
+export function getPerPackageInventoryStats(
+  sectionFilter?: PackageAutoGenSection,
+  explicitDb?: Database.Database
+): PerPackageInventoryStat[] {
+  const db = getPkgDb(explicitDb);
+  ensureBalanceTables(db);
+  const settings = getPackageCodeSettings(db);
+  const autoGenRows = getPackageAutoGenerationSettings(db);
+  const autoGenMap = new Map<string, PackageAutoGenerationSettingRow>();
+  for (const row of autoGenRows) {
+    autoGenMap.set(`${row.section}:${row.package_ref_key}`, row);
+  }
+
+  const countRows = db
+    .prepare(
+      `SELECT section, package_ref_key,
+              COALESCE(SUM(CASE WHEN status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) as available,
+              COALESCE(SUM(CASE WHEN status = 'RESERVED' THEN 1 ELSE 0 END), 0) as reserved,
+              COALESCE(SUM(CASE WHEN status IN ('SOLD', 'DELIVERED') THEN 1 ELSE 0 END), 0) as sold_delivered,
+              COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END), 0) as redeemed,
+              COALESCE(SUM(CASE WHEN status = 'DISABLED' THEN 1 ELSE 0 END), 0) as disabled
+       FROM package_codes
+       WHERE section IN ('STARS', 'USDT', 'VIP_ACCESS')
+       GROUP BY section, package_ref_key`
+    )
+    .all() as {
+      section: PackageAutoGenSection;
+      package_ref_key: string;
+      available: number;
+      reserved: number;
+      sold_delivered: number;
+      redeemed: number;
+      disabled: number;
+    }[];
+
+  const countMap = new Map<string, (typeof countRows)[number]>();
+  for (const r of countRows) {
+    countMap.set(`${r.section}:${r.package_ref_key}`, r);
+  }
+
+  const items: PerPackageInventoryStat[] = [];
+  const buildItem = (
+    sec: PackageAutoGenSection,
+    refKey: string,
+    label: string,
+    isActive: boolean
+  ): PerPackageInventoryStat => {
+    const key = `${sec}:${refKey}`;
+    const c = countMap.get(key);
+    const ag = autoGenMap.get(key);
+    return {
+      section: sec,
+      package_ref_key: refKey,
+      package_label: label,
+      is_active: isActive,
+      available: c?.available || 0,
+      reserved: c?.reserved || 0,
+      sold_delivered: c?.sold_delivered || 0,
+      redeemed: c?.redeemed || 0,
+      disabled: c?.disabled || 0,
+      auto_generate_enabled: ag?.auto_generate_enabled === 1,
+      target_available_count: ag?.target_available_count || 0,
+      last_generated_at: ag?.last_generated_at || null,
+      last_generation_status: ag?.last_generation_status || 'IDLE',
+      last_generation_note: ag?.last_generation_note || '',
+    };
+  };
+
+  if (!sectionFilter || sectionFilter === 'STARS') {
+    const starsPkgs = db
+      .prepare('SELECT id, name, stars_amount, credited_balance, is_active FROM topup_packages ORDER BY sort_order ASC, id ASC')
+      .all() as { id: number; name: string; stars_amount: number; credited_balance: number; is_active: number }[];
+    for (const p of starsPkgs) {
+      items.push(
+        buildItem(
+          'STARS',
+          String(p.id),
+          `${p.name} (${p.stars_amount} TG Stars → ${p.credited_balance} Website Stars)`,
+          p.is_active === 1
+        )
+      );
+    }
+  }
+
+  if (!sectionFilter || sectionFilter === 'USDT') {
+    const usdtPkgs = db
+      .prepare('SELECT id, name, usdt_amount, is_active FROM usdt_packages ORDER BY sort_order ASC, id ASC')
+      .all() as { id: number; name: string; usdt_amount: number; is_active: number }[];
+    for (const p of usdtPkgs) {
+      const stars = computeWebsiteStarsFromUsdt(
+        p.usdt_amount,
+        settings.stars_unit_amount,
+        settings.usd_per_stars_unit,
+        settings.usdt_rounding_mode
+      );
+      items.push(
+        buildItem(
+          'USDT',
+          String(p.id),
+          `${p.name} ($${p.usdt_amount} USDT → ${stars} Website Stars)`,
+          p.is_active === 1
+        )
+      );
+    }
+  }
+
+  if (!sectionFilter || sectionFilter === 'VIP_ACCESS') {
+    for (const def of VIP_ACCESS_OPTION_DEFINITIONS) {
+      const label =
+        def.key === 'VIP_200_STARS'
+          ? `VIP ACCESS — ${settings.vip_stars_price} Telegram Stars`
+          : `VIP ACCESS — $${settings.vip_usdt_price.toFixed(2)} USD (USDT)`;
+      items.push(buildItem('VIP_ACCESS', def.key, label, true));
+    }
+  }
+
+  return items;
 }
 
 function resolvePackageTarget(
@@ -767,11 +1474,11 @@ export function addPackageCodeBatch(
   }
 
   let validatedTgUserId = '';
-  if (input.section === 'FREE_ACCESS') {
+  if (input.section === 'FREE_ACCESS' && input.telegramUserId !== undefined && String(input.telegramUserId).trim() !== '') {
     const tg = validateNumericTelegramUserId(input.telegramUserId);
     if (!tg) {
       throw new PackageCodesError(
-        'A valid numeric Telegram User ID is required for every FREE STORE verification code.',
+        'If specified, Telegram User ID must be 3-20 numeric digits.',
         400,
         'INVALID_TELEGRAM_USER_ID'
       );
@@ -795,14 +1502,12 @@ export function addPackageCodeBatch(
 
   const target = resolvePackageTarget(db, input.section, input.packageRefKey);
   const note = (input.note || '').trim().slice(0, 200);
-  const settings = getPackageCodeSettings(db);
-  const ttlMinutes =
-    input.section === 'FREE_ACCESS'
-      ? Math.max(1, Math.min(1440, Number(input.ttlMinutes) || settings.free_app_code_ttl_minutes || 30))
-      : null;
-  const expiresAtIso = ttlMinutes
-    ? new Date(Date.now() + ttlMinutes * 60_000).toISOString()
-    : null;
+  const creditBalanceValue =
+    input.section === 'STARS' || input.section === 'USDT' || input.section === 'VIP_ACCESS'
+      ? resolveAutoGenPackageMetadata(db, input.section, target.refKey).creditBalanceValue
+      : 0;
+  // Part 7: Free Store registration codes never auto-expire
+  const expiresAtIso: string | null = null;
 
   const result = db.transaction(() => {
     // Reject duplicates already present anywhere in this section (including delivered/redeemed history)
@@ -854,13 +1559,14 @@ export function addPackageCodeBatch(
 
     const insertCodeStmt = db.prepare(
       `INSERT INTO package_codes
-       (section, package_ref_key, package_label_snapshot, batch_id, code, code_norm, code_hash, status, telegram_user_id, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, ?)`
+       (section, package_ref_key, package_label_snapshot, batch_id, code, code_norm, code_hash,
+        status, telegram_user_id, expires_at, credit_balance_value, generation_source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, ?, ?, 'MANUAL')`
     );
     const insertAppCodeStmt = db.prepare(
       `INSERT INTO free_app_registration_codes
        (code_id, code_hash, code_hint, code_source, telegram_user_id, status, expires_at, note)
-       VALUES (?, ?, ?, 'ADMIN_BATCH', ?, 'AVAILABLE', ?, ?)`
+       VALUES (?, ?, ?, 'ADMIN_BATCH', ?, 'AVAILABLE', '', ?)`
     );
     const insertHistStmt = db.prepare(
       `INSERT INTO package_code_delivery_history
@@ -881,17 +1587,17 @@ export function addPackageCodeBatch(
         norm,
         hash,
         validatedTgUserId,
-        expiresAtIso
+        expiresAtIso,
+        creditBalanceValue
       );
       const codeId = Number(info.lastInsertRowid);
 
-      if (input.section === 'FREE_ACCESS' && expiresAtIso) {
+      if (input.section === 'FREE_ACCESS') {
         insertAppCodeStmt.run(
           codeId,
           hash,
           maskSecretHint(rawCode),
           validatedTgUserId,
-          expiresAtIso,
           note
         );
       }
@@ -901,11 +1607,11 @@ export function addPackageCodeBatch(
         input.section,
         target.refKey,
         batchId,
-        input.section === 'FREE_ACCESS' ? 'APP_CODE_ISSUED' : 'BATCH_ADDED',
+        input.section === 'FREE_ACCESS' ? 'APP_CODE_POOL_ADDED' : 'BATCH_ADDED',
         validatedTgUserId,
         input.adminUsername,
         input.section === 'FREE_ACCESS'
-          ? `Issued FREE STORE app verification code in ${batchUid} (expires ${expiresAtIso}).`
+          ? `Added non-expiring FREE STORE verification code to pool in ${batchUid}.`
           : `Added code to ${target.label} (${batchUid}).`
       );
 
@@ -951,12 +1657,8 @@ export function issueFreeAppRegistrationCode(
     throw new PackageCodesError('Code must be at least 8 characters.', 400, 'INVALID_CODE_FORMAT');
   }
 
-  const settings = getPackageCodeSettings(db);
-  const ttlMinutes = Math.max(
-    1,
-    Math.min(1440, Number(input.ttlMinutes) || settings.free_app_code_ttl_minutes || 30)
-  );
-  const expiresAt = new Date(Date.now() + ttlMinutes * 60_000).toISOString();
+  // Free Store registration codes never expire automatically (Part 7).
+  const expiresAt = '';
   const norm = normalizeCodeValue(rawCode);
   const hash = hashCodeValue(norm);
   const note = (input.note || '').trim().slice(0, 200);
@@ -976,9 +1678,9 @@ export function issueFreeAppRegistrationCode(
       .prepare(
         `INSERT INTO package_codes
          (section, package_ref_key, package_label_snapshot, code, code_norm, code_hash, status, telegram_user_id, expires_at)
-         VALUES ('FREE_ACCESS', ?, 'FREE STORE APP REGISTRATION CODE', ?, ?, ?, 'AVAILABLE', ?, ?)`
+         VALUES ('FREE_ACCESS', ?, 'FREE STORE APP REGISTRATION CODE', ?, ?, ?, 'AVAILABLE', ?, NULL)`
       )
-      .run(FREE_ACCESS_REF_KEY, rawCode, norm, hash, tg, expiresAt);
+      .run(FREE_ACCESS_REF_KEY, rawCode, norm, hash, tg);
     const codeId = Number(codeInfo.lastInsertRowid);
 
     const appInfo = db
@@ -998,7 +1700,7 @@ export function issueFreeAppRegistrationCode(
       FREE_ACCESS_REF_KEY,
       tg,
       input.adminUsername || input.source,
-      `Issued single-use Telegram-bound code (${input.source}, expires ${expiresAt}).`
+      `Issued single-use Telegram-bound code (${input.source}, non-expiring).`
     );
 
     const record = db
@@ -1013,6 +1715,134 @@ export function issueFreeAppRegistrationCode(
 }
 
 /**
+ * Strictly issues at most ONE Free Store registration code per Telegram User ID from the shared
+ * FREE_ACCESS inventory pool. Repeated requests from the same Telegram User ID return the exact
+ * previously assigned code (and never issue a second code).
+ */
+export function issueFreeStoreRegistrationCodeForTelegramUser(
+  telegramUserIdInput: string,
+  explicitDb?: Database.Database
+):
+  | {
+      ok: true;
+      alreadyIssued: boolean;
+      code: string;
+      status: string;
+      telegramUserId: string;
+    }
+  | {
+      ok: false;
+      reason: 'INVALID_TELEGRAM_USER_ID' | 'NO_CODES_AVAILABLE';
+      message: string;
+    } {
+  const db = getPkgDb(explicitDb);
+  const tg = validateNumericTelegramUserId(telegramUserIdInput);
+  if (!tg) {
+    return {
+      ok: false,
+      reason: 'INVALID_TELEGRAM_USER_ID',
+      message: 'A valid numeric Telegram User ID is required.',
+    };
+  }
+
+  return db.transaction(() => {
+    // 1. Strict 1-code-per-Telegram-ID check: return exact existing code if already issued (even if already redeemed)
+    const existingPkg = db
+      .prepare(
+        `SELECT id, code, status
+         FROM package_codes
+         WHERE section = 'FREE_ACCESS' AND telegram_user_id = ?
+         ORDER BY id ASC
+         LIMIT 1`
+      )
+      .get(tg) as { id: number; code: string; status: string } | undefined;
+
+    if (existingPkg) {
+      return {
+        ok: true as const,
+        alreadyIssued: true,
+        code: existingPkg.code,
+        status: existingPkg.status,
+        telegramUserId: tg,
+      };
+    }
+
+    // 2. Claim the earliest unassigned AVAILABLE code from the shared FREE_ACCESS pool
+    const candidate = db
+      .prepare(
+        `SELECT * FROM package_codes
+         WHERE section = 'FREE_ACCESS'
+           AND status = 'AVAILABLE'
+           AND (telegram_user_id = '' OR telegram_user_id IS NULL)
+         ORDER BY id ASC
+         LIMIT 1`
+      )
+      .get() as PackageCodeRow | undefined;
+
+    if (!candidate) {
+      return {
+        ok: false as const,
+        reason: 'NO_CODES_AVAILABLE' as const,
+        message: 'No Free Store registration codes are currently available. Please try again later.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const upd = db
+      .prepare(
+        `UPDATE package_codes
+         SET telegram_user_id = ?,
+             delivered_at = COALESCE(delivered_at, ?),
+             expires_at = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status = 'AVAILABLE' AND (telegram_user_id = '' OR telegram_user_id IS NULL)`
+      )
+      .run(tg, nowIso, candidate.id);
+
+    if (upd.changes !== 1) {
+      throw new PackageCodesError('Concurrent Free Store code claim conflict.', 409, 'CLAIM_CONFLICT');
+    }
+
+    const existingAppRow = db
+      .prepare('SELECT id FROM free_app_registration_codes WHERE code_id = ?')
+      .get(candidate.id) as { id: number } | undefined;
+    if (existingAppRow) {
+      db.prepare(
+        `UPDATE free_app_registration_codes
+         SET telegram_user_id = ?, expires_at = ''
+         WHERE id = ?`
+      ).run(tg, existingAppRow.id);
+    } else {
+      db.prepare(
+        `INSERT INTO free_app_registration_codes
+         (code_id, code_hash, code_hint, code_source, telegram_user_id, status, expires_at, note)
+         VALUES (?, ?, ?, 'ADMIN_BATCH', ?, 'AVAILABLE', '', 'Bot pool issuance')`
+      ).run(candidate.id, candidate.code_hash, maskSecretHint(candidate.code), tg);
+    }
+
+    db.prepare(
+      `INSERT INTO package_code_delivery_history
+       (code_id, section, package_ref_key, batch_id, action, telegram_user_id, admin_username, details)
+       VALUES (?, 'FREE_ACCESS', ?, ?, 'BOT_FREE_CODE_ISSUED', ?, 'TELEGRAM_BOT', ?)`
+    ).run(
+      candidate.id,
+      FREE_ACCESS_REF_KEY,
+      candidate.batch_id,
+      tg,
+      `Bot assigned single-use Free Store registration code to Telegram user ${tg}.`
+    );
+
+    return {
+      ok: true as const,
+      alreadyIssued: false,
+      code: candidate.code,
+      status: 'AVAILABLE',
+      telegramUserId: tg,
+    };
+  }).immediate();
+}
+
+/**
  * Atomically verifies and consumes a single-use Telegram-bound FREE STORE app verification code
  * inside an active transaction (called directly within registerFreeStoreUser).
  */
@@ -1020,40 +1850,56 @@ export function consumeFreeAppRegistrationCodeTx(
   db: Database.Database,
   params: {
     rawCode: string;
-    telegramUserId: string;
+    telegramUserId?: string;
     freeUserId: number;
     freeUserCode: string;
   }
-): { codeId: number | null; appCodeRecordId: number } {
+): { codeId: number | null; appCodeRecordId: number; telegramUserId: string } {
   ensurePackageCodesTables(db);
-  expireStaleFreeAppCodesInternal(db);
-
-  const tg = validateNumericTelegramUserId(params.telegramUserId);
-  if (!tg) {
-    throw new PackageCodesError(
-      'Please enter your valid numeric Telegram User ID to verify registration.',
-      400,
-      'INVALID_TELEGRAM_USER_ID'
-    );
-  }
 
   const cleanCode = sanitizeCodeInput(params.rawCode, 4, 128);
   if (!cleanCode) {
     throw new PackageCodesError(
-      'Please enter the single-use verification code.',
+      'Please enter your Free Store registration code.',
       400,
       'MISSING_APP_VERIFICATION_CODE'
     );
   }
 
   const codeHash = hashCodeValue(cleanCode);
-  const row = db
+  let row = db
     .prepare('SELECT * FROM free_app_registration_codes WHERE code_hash = ?')
     .get(codeHash) as FreeAppRegistrationCodeRow | undefined;
 
   if (!row) {
+    const pkgRow = db
+      .prepare(
+        `SELECT * FROM package_codes WHERE section = 'FREE_ACCESS' AND code_hash = ?`
+      )
+      .get(codeHash) as PackageCodeRow | undefined;
+    if (pkgRow) {
+      const ins = db
+        .prepare(
+          `INSERT INTO free_app_registration_codes
+           (code_id, code_hash, code_hint, code_source, telegram_user_id, status, expires_at, note)
+           VALUES (?, ?, ?, 'ADMIN_BATCH', ?, ?, '', 'Synced from pool')`
+        )
+        .run(
+          pkgRow.id,
+          pkgRow.code_hash,
+          maskSecretHint(pkgRow.code),
+          pkgRow.telegram_user_id || '',
+          pkgRow.status === 'REDEEMED' ? 'REDEEMED' : pkgRow.status === 'DISABLED' ? 'DISABLED' : 'AVAILABLE'
+        );
+      row = db
+        .prepare('SELECT * FROM free_app_registration_codes WHERE id = ?')
+        .get(Number(ins.lastInsertRowid)) as FreeAppRegistrationCodeRow;
+    }
+  }
+
+  if (!row) {
     throw new PackageCodesError(
-      'Invalid FREE STORE verification code.',
+      'Invalid FREE STORE registration code.',
       400,
       'INVALID_APP_VERIFICATION_CODE'
     );
@@ -1073,20 +1919,6 @@ export function consumeFreeAppRegistrationCodeTx(
       'APP_VERIFICATION_CODE_DISABLED'
     );
   }
-
-  const nowIso = new Date().toISOString();
-  if (row.status === 'EXPIRED' || Date.parse(row.expires_at) <= Date.now()) {
-    db.prepare(`UPDATE free_app_registration_codes SET status = 'EXPIRED' WHERE id = ? AND status = 'AVAILABLE'`).run(row.id);
-    if (row.code_id) {
-      db.prepare(`UPDATE package_codes SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'AVAILABLE'`).run(row.code_id);
-    }
-    throw new PackageCodesError(
-      'This verification code has expired. Please request a fresh verification code.',
-      400,
-      'APP_VERIFICATION_CODE_EXPIRED'
-    );
-  }
-
   if (row.status !== 'AVAILABLE') {
     throw new PackageCodesError(
       'This verification code is no longer available.',
@@ -1095,17 +1927,39 @@ export function consumeFreeAppRegistrationCodeTx(
     );
   }
 
-  // Constant-time binding verification against the customer's Telegram User ID
-  const expectedBuf = Buffer.from(row.telegram_user_id, 'utf8');
-  const providedBuf = Buffer.from(tg, 'utf8');
-  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+  // Must have been issued by Telegram bot (or Future App / explicit TG binding) before signup redemption
+  const issuedTg = validateNumericTelegramUserId(row.telegram_user_id);
+  if (!issuedTg) {
     throw new PackageCodesError(
-      'This verification code does not match the provided Telegram User ID.',
+      'This registration code has not been issued via the Telegram bot yet. Please click GET FREE REGISTRATION CODE first.',
       403,
-      'TELEGRAM_USER_ID_MISMATCH'
+      'APP_VERIFICATION_CODE_NOT_ISSUED'
     );
   }
 
+  // If caller explicitly supplied telegramUserId (legacy clients/API), verify constant-time match
+  const optionalTgRaw = String(params.telegramUserId || '').trim();
+  if (optionalTgRaw) {
+    const providedTg = validateNumericTelegramUserId(optionalTgRaw);
+    if (!providedTg) {
+      throw new PackageCodesError(
+        'If provided, Telegram User ID must be numeric (3-20 digits).',
+        400,
+        'INVALID_TELEGRAM_USER_ID'
+      );
+    }
+    const expectedBuf = Buffer.from(issuedTg, 'utf8');
+    const providedBuf = Buffer.from(providedTg, 'utf8');
+    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      throw new PackageCodesError(
+        'This verification code does not match the provided Telegram User ID.',
+        403,
+        'TELEGRAM_USER_ID_MISMATCH'
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
   const updateInfo = db
     .prepare(
       `UPDATE free_app_registration_codes
@@ -1146,13 +2000,14 @@ export function consumeFreeAppRegistrationCodeTx(
     FREE_ACCESS_REF_KEY,
     params.freeUserId,
     params.freeUserCode,
-    tg,
-    `Consumed single-use Telegram-bound verification code to create brand-new FREE STORE account ${params.freeUserCode} (0 points).`
+    issuedTg,
+    `Consumed single-use bot-issued verification code to create FREE STORE account ${params.freeUserCode} (0 points).`
   );
 
   return {
     codeId: row.code_id,
     appCodeRecordId: row.id,
+    telegramUserId: issuedTg,
   };
 }
 
@@ -1304,6 +2159,15 @@ export function togglePackageCodeDisabledStatus(
       `Changed code status from ${existing.status} to ${nextStatus}.`
     );
 
+    if (nextStatus === 'DISABLED') {
+      replenishPackageCodesIfNeededTx(
+        db,
+        existing.section,
+        existing.package_ref_key,
+        'ADMIN_CODE_DISABLED'
+      );
+    }
+
     return db.prepare('SELECT * FROM package_codes WHERE id = ?').get(codeId) as PackageCodeRow;
   }).immediate();
 }
@@ -1440,6 +2304,8 @@ export function assignVerifiedVipAccessCode(
         ? `Assigned VIP code to ${customer.user_code}: ${input.note.trim().slice(0, 140)}`
         : `Assigned VIP code to ${customer.user_code} (${opt.label}).`
     );
+
+    replenishPackageCodesIfNeededTx(db, 'VIP_ACCESS', opt.key, 'ADMIN_VIP_DELIVERED');
 
     const updated = db
       .prepare('SELECT * FROM package_codes WHERE id = ?')
@@ -1620,6 +2486,8 @@ export function deliverVerifiedPackageCode(
         ? `Delivered & credited ${creditedStars} Website Stars to ${customer.user_code}.`
         : `Delivered code for ${target.label} to ${customer.user_code}.`
     );
+
+    replenishPackageCodesIfNeededTx(db, input.section, target.refKey, 'ADMIN_VERIFIED_DELIVERY');
 
     const updated = db.prepare('SELECT * FROM package_codes WHERE id = ?').get(candidate.id) as PackageCodeRow;
     return {
@@ -1857,6 +2725,13 @@ export function reservePackageCodeForChannelTx(
     `Reserved code #${candidate.id} for ${params.channel} order ${params.orderUid} until ${params.expiresAtIso}.`
   );
 
+  replenishPackageCodesIfNeededTx(
+    db,
+    params.section,
+    params.packageRefKey,
+    `${params.channel}_RESERVATION`
+  );
+
   return db.prepare('SELECT * FROM package_codes WHERE id = ?').get(candidate.id) as PackageCodeRow;
 }
 
@@ -1982,6 +2857,13 @@ export function completeReservedPackageCodeTx(
     (params.details || `Delivered code for order ${params.orderUid}.`).slice(0, 240)
   );
 
+  replenishPackageCodesIfNeededTx(
+    db,
+    delivered.section,
+    delivered.package_ref_key,
+    'BOT_ORDER_DELIVERED'
+  );
+
   return delivered;
 }
 
@@ -2066,6 +2948,13 @@ export function deliverAvailablePackageCodeDirectTx(
     params.paymentReference,
     params.adminUsername || 'BOT_ADMIN_RESOLVE',
     (params.details || `Delivered code directly for order ${params.orderUid}.`).slice(0, 240)
+  );
+
+  replenishPackageCodesIfNeededTx(
+    db,
+    delivered.section,
+    delivered.package_ref_key,
+    'BOT_DIRECT_DELIVERY'
   );
 
   return delivered;

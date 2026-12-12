@@ -41,6 +41,30 @@ import {
   verifyCryptoOrderPayment,
   type CryptoPaymentMethod,
 } from '../cryptoPaymentsDb.ts';
+import { getBotPurchaseSettingsPublic } from '../botPurchaseDb.ts';
+import { getPackageCodeSettings, replenishPackageCodesIfNeeded } from '../packageCodesDb.ts';
+
+function buildPublicBotStatus(db = getDb()) {
+  const botCfg = getBotPurchaseSettingsPublic(db);
+  const rawUsername = String(botCfg.bot_username || '').trim().replace(/^@+/, '');
+  const validUsername = /^[A-Za-z0-9_]{3,64}$/.test(rawUsername) ? rawUsername : '';
+  return {
+    enabled: Boolean(botCfg.bot_enabled),
+    username: validUsername,
+    botUrl: validUsername ? `https://t.me/${validUsername}` : '',
+  };
+}
+
+function computeStarsUsdEquivalent(
+  starsAmount: number,
+  starsUnitAmount: number,
+  usdPerStarsUnit: number
+): number {
+  if (!Number.isFinite(starsAmount) || starsAmount <= 0) return 0;
+  if (!Number.isFinite(starsUnitAmount) || starsUnitAmount <= 0) return 0;
+  if (!Number.isFinite(usdPerStarsUnit) || usdPerStarsUnit <= 0) return 0;
+  return Math.round(((starsAmount / starsUnitAmount) * usdPerStarsUnit + Number.EPSILON) * 100) / 100;
+}
 
 function parsePositiveId(raw: string): number | null {
   const num = Number(raw);
@@ -114,12 +138,22 @@ balanceUserRouter.use(requireUser);
 balanceUserRouter.get('/summary', (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
     const userId = req.user!.id;
     const balance = getUserBalance(userId);
-    const packages = listActiveTopupPackages();
+    const pkgSettings = getPackageCodeSettings(db);
+    const packages = listActiveTopupPackages().map((pkg) => ({
+      ...pkg,
+      usd_equivalent: computeStarsUsdEquivalent(
+        pkg.stars_amount,
+        pkgSettings.stars_unit_amount,
+        pkgSettings.usd_per_stars_unit
+      ),
+    }));
     const orders = listCustomerTopupOrders(userId);
     const purchases = listCustomerPurchases(userId);
     const transactions = listCustomerTransactions(userId);
+    const telegramPurchaseBot = buildPublicBotStatus(db);
 
     res.json({
       ok: true,
@@ -128,6 +162,12 @@ balanceUserRouter.get('/summary', (req, res) => {
       orders,
       purchases,
       transactions,
+      conversionRule: {
+        stars_unit_amount: pkgSettings.stars_unit_amount,
+        usd_per_stars_unit: pkgSettings.usd_per_stars_unit,
+        usdt_rounding_mode: pkgSettings.usdt_rounding_mode,
+      },
+      telegramPurchaseBot,
     });
   } catch (err) {
     handleDomainError(res, err, 'Failed to load balance summary.');
@@ -137,16 +177,44 @@ balanceUserRouter.get('/summary', (req, res) => {
 // Active top-up packages
 balanceUserRouter.get('/packages', (_req, res) => {
   try {
-    const packages = listActiveTopupPackages();
-    res.json({ ok: true, packages });
+    const db = getDb();
+    const pkgSettings = getPackageCodeSettings(db);
+    const packages = listActiveTopupPackages().map((pkg) => ({
+      ...pkg,
+      usd_equivalent: computeStarsUsdEquivalent(
+        pkg.stars_amount,
+        pkgSettings.stars_unit_amount,
+        pkgSettings.usd_per_stars_unit
+      ),
+    }));
+    res.json({
+      ok: true,
+      packages,
+      conversionRule: {
+        stars_unit_amount: pkgSettings.stars_unit_amount,
+        usd_per_stars_unit: pkgSettings.usd_per_stars_unit,
+        usdt_rounding_mode: pkgSettings.usdt_rounding_mode,
+      },
+    });
   } catch (err) {
     handleDomainError(res, err, 'Failed to load top-up packages.');
   }
 });
 
-// Submit a new customer top-up request (PENDING — never auto-generates payment links!)
+// Submit a new customer top-up request (PENDING — suppressed when Telegram Purchase Bot is enabled)
 balanceUserRouter.post('/topup-requests', topupRequestLimiter, (req, res) => {
   try {
+    const botStatus = buildPublicBotStatus(getDb());
+    if (botStatus.enabled) {
+      res.status(409).json({
+        ok: false,
+        code: 'BOT_PURCHASE_ACTIVE',
+        error:
+          'Telegram Stars balance top-ups are handled via our Telegram Purchase Bot. Please open the bot to purchase your recharge code, then redeem it here.',
+      });
+      return;
+    }
+
     const packageId = Number(req.body?.packageId);
     if (!Number.isInteger(packageId) || packageId <= 0) {
       res.status(400).json({ ok: false, error: 'Please select a valid top-up package.' });
@@ -488,6 +556,9 @@ balanceAdminRouter.patch('/packages/:id/toggle', (req, res) => {
       return;
     }
     const pkg = toggleTopupPackage(id);
+    if (pkg.is_active === 1) {
+      replenishPackageCodesIfNeeded('STARS', String(id), 'STARS_PACKAGE_ENABLED', getDb());
+    }
     res.json({ ok: true, package: pkg });
   } catch (err) {
     handleDomainError(res, err, 'Failed to toggle package status.');
