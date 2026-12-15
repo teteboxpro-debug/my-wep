@@ -119,6 +119,14 @@ function validateCodeText(raw: unknown): string | null {
   return trimmed;
 }
 
+function validateOptionalArchivePassword(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length > 128) return null;
+  if (/[\r\n\t\x00-\x1f]/.test(trimmed)) return null;
+  return trimmed;
+}
+
 function getSampleProtectionFlags(settings: GetFreeSettingsRow) {
   const sampleCodeConfigured = Boolean(settings.sample_access_password_hash);
   const sampleAccessRequired =
@@ -270,6 +278,7 @@ getFreePublicRouter.get('/public', (_req, res) => {
   const displayCode =
     rawDisplayCode && rawDisplayCode === activeAccessCode ? rawDisplayCode : '';
 
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.json({
     ok: true,
     display_code: displayCode,
@@ -279,6 +288,7 @@ getFreePublicRouter.get('/public', (_req, res) => {
     sample_code_configured: sampleCodeConfigured,
     sample_access_required: sampleAccessRequired,
     screen_protection: screenProtection,
+    free_videos_archive_password: (settings.free_videos_archive_password ?? '').trim(),
     app_verification_required: getFreeStoreAppVerificationRequired(getDb()),
   });
 });
@@ -769,27 +779,10 @@ getFreePublicRouter.get('/cloud-buttons', (req, res) => {
 });
 
 /**
- * Verifies a specific Free Video code against the database.
- * Requires a valid signed GET FREE access token from /verify-access.
+ * Verifies a specific Free Video code against the database from the homepage.
  * Never returns any unrelated or default URL when a code is invalid or inactive.
  */
 getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
-  const settings = getGetFreeSettings();
-  const tokenFromBody = typeof req.body?.token === 'string' ? req.body.token : '';
-  const tokenFromHeader =
-    typeof req.headers['x-get-free-token'] === 'string'
-      ? req.headers['x-get-free-token']
-      : '';
-  const token = tokenFromBody || tokenFromHeader;
-
-  if (!verifyGetFreeToken(token, (settings.access_code || '').trim())) {
-    res.status(401).json({
-      ok: false,
-      error: 'Your GET FREE access session has expired. Please enter the access code again.',
-    });
-    return;
-  }
-
   const videoCode = validateCodeText(req.body?.videoCode);
   if (!videoCode) {
     res.status(400).json({
@@ -815,12 +808,12 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
         actorType: 'anonymous',
         ipAddress: clientIp,
         path: req.originalUrl,
-        details: `Repeated invalid FREE STORE video code guesses (${spike.count} in 10m).`,
+        details: `Repeated invalid FREE VIDEOS download code guesses (${spike.count} in 10m).`,
       });
     }
     res.status(404).json({
       ok: false,
-      error: 'Invalid or inactive video code. Please check the code and try again.',
+      error: 'Invalid or expired code.',
     });
     return;
   }
@@ -1031,6 +1024,20 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
     return;
   }
 
+  let nextArchivePassword: string | undefined;
+  if (req.body?.free_videos_archive_password !== undefined) {
+    const validatedArchivePw = validateOptionalArchivePassword(
+      req.body.free_videos_archive_password
+    );
+    if (validatedArchivePw === null) {
+      res.status(400).json({
+        error: 'FREE VIDEOS Archive Password must be 128 characters or fewer.',
+      });
+      return;
+    }
+    nextArchivePassword = validatedArchivePw;
+  }
+
   const updated = updateGetFreeSettings({
     access_code: finalAccessCode,
     access_display_code: nextAccessDisplayCode,
@@ -1046,6 +1053,7 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
     screen_watermark_enabled: screenWatermarkEnabled,
     screen_capture_detection_enabled: screenCaptureDetectionEnabled,
     screen_protected_media_enabled: screenProtectedMediaEnabled,
+    free_videos_archive_password: nextArchivePassword,
   });
 
   logAdminAudit(getDb(), {
@@ -1062,6 +1070,44 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
     ok: true,
     settings: toAdminGetFreeSettings(updated),
     counters: getFreeStoreDashboardCounters(),
+  });
+});
+
+getFreeAdminRouter.put('/archive-password', (req, res) => {
+  const validatedArchivePw = validateOptionalArchivePassword(
+    req.body?.free_videos_archive_password ?? ''
+  );
+  if (validatedArchivePw === null) {
+    res.status(400).json({
+      error: 'FREE VIDEOS Archive Password must be 128 characters or fewer.',
+    });
+    return;
+  }
+
+  const current = getGetFreeSettings();
+  const updated = updateGetFreeSettings({
+    access_code: current.access_code,
+    telegram_channel_url: current.telegram_channel_url,
+    free_storage_url: current.free_storage_url,
+    free_videos_archive_password: validatedArchivePw,
+  });
+
+  logAdminAudit(getDb(), {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'GET_FREE_ARCHIVE_PASSWORD_UPDATED',
+    targetType: 'get_free_settings',
+    targetId: 1,
+    details: validatedArchivePw
+      ? 'Updated FREE VIDEOS archive password.'
+      : 'Deleted/cleared FREE VIDEOS archive password.',
+    req,
+  });
+
+  res.json({
+    ok: true,
+    free_videos_archive_password: updated.free_videos_archive_password ?? '',
+    settings: toAdminGetFreeSettings(updated),
   });
 });
 

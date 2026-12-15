@@ -11,7 +11,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Film,
   Images,
   Lock,
   RefreshCw,
@@ -90,16 +89,7 @@ export function GetFreeContentPage({
     () => session.cloudButtons || []
   );
   const [loadingCloudButtons, setLoadingCloudButtons] = useState(false);
-
-  // Free video download code state
-  const [videoCode, setVideoCode] = useState('');
-  const [verifying, setVerifying] = useState(false);
-  const [videoError, setVideoError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [verifiedVideo, setVerifiedVideo] = useState<{
-    code: string;
-    downloadUrl: string;
-  } | null>(null);
 
   // Points Shop state (synced with server + GetFreeRewardsSection)
   const [pointsProducts, setPointsProducts] = useState<PointsStoreProduct[]>([]);
@@ -681,62 +671,6 @@ export function GetFreeContentPage({
       return;
     }
     await verifyPointsStoreSamplesCode(trimmed);
-  }
-
-  async function handleVerifyVideoCode(e: React.FormEvent) {
-    e.preventDefault();
-    setVideoError(null);
-    setSessionExpired(false);
-    setVerifiedVideo(null);
-
-    const trimmed = videoCode.trim();
-    if (!trimmed) {
-      setVideoError(
-        lang === 'ar'
-          ? 'يرجى إدخال رمز الفيديو.'
-          : lang === 'ru'
-          ? 'Пожалуйста, введите код видео.'
-          : 'Please enter a video code.'
-      );
-      return;
-    }
-
-    setVerifying(true);
-    try {
-      const res = await apiRequest<{
-        ok: boolean;
-        code: string;
-        downloadUrl: string;
-      }>('/api/get-free/verify-video', {
-        method: 'POST',
-        body: {
-          token: session.token,
-          videoCode: trimmed,
-        },
-      });
-
-      const safeUrl = getSafeHttpUrl(res.downloadUrl);
-      if (!safeUrl) {
-        setVideoError('This video link is currently unavailable.');
-        return;
-      }
-
-      setVerifiedVideo({
-        code: res.code,
-        downloadUrl: safeUrl,
-      });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 401) {
-          setSessionExpired(true);
-        }
-        setVideoError(err.message);
-      } else {
-        setVideoError('Invalid or inactive video code.');
-      }
-    } finally {
-      setVerifying(false);
-    }
   }
 
   async function handleConfirmPointsPurchase() {
@@ -1439,6 +1373,27 @@ export function GetFreeContentPage({
             </div>
           )}
 
+          {sessionExpired && (
+            <div className="p-3 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {lang === 'ar'
+                  ? 'انتهت جلسة المتجر المجاني. يرجى العودة وإعادة إدخال رمز الدخول.'
+                  : lang === 'ru'
+                  ? 'Сессия FREE STORE истекла. Пожалуйста, вернитесь и введите код доступа снова.'
+                  : 'Your FREE STORE access session has expired. Please return and re-enter your access code.'}
+              </span>
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] text-xs font-bold cursor-pointer"
+              >
+                <span>
+                  {lang === 'ar' ? 'العودة وإعادة إدخال الرمز' : 'Return & Re-enter Access Code'}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Area 1 & 2: Channel + Cloud Storage (SAMPLES card removed cleanly) */}
           <section
             className={`grid gap-2.5 sm:gap-3 ${
@@ -1489,116 +1444,6 @@ export function GetFreeContentPage({
                 </span>
               </button>
             </div>
-          </section>
-
-          {/* Area 3: Free Videos · Download Access Code */}
-          <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-5 shadow-sm space-y-3">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
-                <Film className="w-4 h-4 text-[#C69316]" />
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#5F4509]">
-                  {lang === 'ar'
-                    ? 'الفيديوهات المجانية · رمز التنزيل'
-                    : lang === 'ru'
-                    ? 'Бесплатные видео · Код загрузки'
-                    : 'Free Videos · Download Access Code'}
-                </h2>
-                <p className="text-xs text-[#8C6D1F] leading-relaxed">
-                  {lang === 'ar'
-                    ? 'أدخل رمز الفيديو للتحقق وكشف رابط التنزيل المباشر.'
-                    : lang === 'ru'
-                    ? 'Введите уникальный код видео для получения ссылки на скачивание.'
-                    : 'Enter your video download code below to reveal your direct download link.'}
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleVerifyVideoCode} className="space-y-2.5">
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  required
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={videoCode}
-                  onChange={(e) => {
-                    setVideoCode(e.target.value);
-                    if (videoError) setVideoError(null);
-                  }}
-                  placeholder={
-                    lang === 'ar'
-                      ? 'أدخل رمز الفيديو هنا'
-                      : lang === 'ru'
-                      ? 'Введите код видео'
-                      : 'Enter video code here'
-                  }
-                  className="flex-1 px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                />
-                <button
-                  type="submit"
-                  disabled={verifying}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer shrink-0"
-                >
-                  {verifying
-                    ? lang === 'ar'
-                      ? 'جارٍ التحقق...'
-                      : 'CHECKING...'
-                    : lang === 'ar'
-                    ? 'دخول'
-                    : 'ENTER'}
-                </button>
-              </div>
-            </form>
-
-            {videoError && (
-              <div className="p-3 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs font-medium space-y-2">
-                <p>{videoError}</p>
-                {sessionExpired && (
-                  <button
-                    type="button"
-                    onClick={onBack}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] text-xs font-bold cursor-pointer"
-                  >
-                    <span>
-                      {lang === 'ar' ? 'العودة وإعادة إدخال الرمز' : 'Return & Re-enter Access Code'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {verifiedVideo && (
-              <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-white space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#5F4509]">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    {lang === 'ar' ? (
-                      <>
-                        تم التحقق من الرمز <span className="font-mono-tabular">{verifiedVideo.code}</span> بنجاح.
-                      </>
-                    ) : (
-                      <>
-                        Code <span className="font-mono-tabular">{verifiedVideo.code}</span> verified! Ready to download.
-                      </>
-                    )}
-                  </span>
-                </div>
-                <a
-                  href={verifiedVideo.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase shadow-sm transition-all"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>{lang === 'ar' ? 'تنزيل' : 'DOWNLOAD'}</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                </a>
-              </div>
-            )}
           </section>
 
           {/* Area 5 & 6: Points & Rewards + ONE LARGE PROMINENT GOLD POINTS SHOP BUTTON */}

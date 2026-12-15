@@ -153,6 +153,63 @@ html[lang='ar'] .font-display {
   will-change: transform, opacity;
 }
 
+@keyframes family-float-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes family-float-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translate3d(0, 9px, 0);
+    opacity: 0.98;
+  }
+}
+
+@keyframes heart-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(4px, -11px, 0) scale(1.14);
+    opacity: 1;
+  }
+}
+
+.ambient-word-pink {
+  color: #db2777;
+  text-shadow: 0 0 12px rgba(236, 72, 153, 0.35), 0 0 22px rgba(244, 114, 182, 0.25);
+  animation: family-float-a 4.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-word-gold {
+  color: #b8860b;
+  text-shadow: 0 0 12px rgba(212, 175, 55, 0.42), 0 0 22px rgba(229, 184, 59, 0.28);
+  animation: family-float-b 5.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-heart {
+  display: inline-block;
+  filter: drop-shadow(0 0 8px rgba(236, 72, 153, 0.45));
+  animation: heart-drift 3.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

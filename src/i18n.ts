@@ -191,6 +191,22 @@ export interface Translations {
   twitterLink: string;
   youtubeLink: string;
   storeContactInfo: string;
+  // Homepage Free Videos Download Box & Archive Password
+  freeVideosTitle: string;
+  freeVideosSubtitle: string;
+  freeVideosPlaceholder: string;
+  freeVideosEnter: string;
+  freeVideosChecking: string;
+  freeVideosEmptyError: string;
+  freeVideosInvalidCode: string;
+  freeVideosUnavailable: string;
+  freeVideosVerifiedPrefix: string;
+  freeVideosVerifiedSuffix: string;
+  freeVideosDownloadBtn: string;
+  freeVideosArchivePasswordLabel: string;
+  freeVideosCopyPasswordBtn: string;
+  freeVideosArchivePasswordCopied: string;
+  freeVideosArchivePasswordDesc: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -384,6 +400,22 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     twitterLink: 'X / Twitter Link',
     youtubeLink: 'YouTube Link',
     storeContactInfo: 'Store Contact Information',
+    freeVideosTitle: 'FREE VIDEOS DOWNLOAD CODE',
+    freeVideosSubtitle: 'Enter your video download code to reveal your direct download link.',
+    freeVideosPlaceholder: 'Enter video code here',
+    freeVideosEnter: 'ENTER',
+    freeVideosChecking: 'CHECKING...',
+    freeVideosEmptyError: 'Please enter a video code.',
+    freeVideosInvalidCode: 'Invalid or expired code.',
+    freeVideosUnavailable: 'This video link is currently unavailable.',
+    freeVideosVerifiedPrefix: 'Code',
+    freeVideosVerifiedSuffix: 'verified! Ready to download.',
+    freeVideosDownloadBtn: 'DOWNLOAD',
+    freeVideosArchivePasswordLabel: 'ARCHIVE PASSWORD',
+    freeVideosCopyPasswordBtn: 'COPY PASSWORD',
+    freeVideosArchivePasswordCopied: 'Password copied successfully.',
+    freeVideosArchivePasswordDesc:
+      'This is the password to extract the downloaded compressed file.',
   },
   ar: {
     storeName: 'ETEBOX VIP FOR MOVIES',
@@ -575,6 +607,21 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     twitterLink: 'رابط إكس / تويتر',
     youtubeLink: 'رابط يوتيوب',
     storeContactInfo: 'معلومات التواصل للمتجر',
+    freeVideosTitle: 'رمز تحميل الفيديوهات المجانية',
+    freeVideosSubtitle: 'أدخل رمز تحميل الفيديو للحصول على رابط التنزيل المباشر.',
+    freeVideosPlaceholder: 'أدخل رمز الفيديو هنا',
+    freeVideosEnter: 'دخول',
+    freeVideosChecking: 'جارٍ التحقق...',
+    freeVideosEmptyError: 'يرجى إدخال رمز الفيديو.',
+    freeVideosInvalidCode: 'رمز غير صحيح أو منتهي الصلاحية.',
+    freeVideosUnavailable: 'رابط الفيديو غير متاح حالياً.',
+    freeVideosVerifiedPrefix: 'تم التحقق من الرمز',
+    freeVideosVerifiedSuffix: 'بنجاح.',
+    freeVideosDownloadBtn: 'تنزيل',
+    freeVideosArchivePasswordLabel: 'كلمة سر فك الضغط',
+    freeVideosCopyPasswordBtn: 'نسخ كلمة السر',
+    freeVideosArchivePasswordCopied: 'تم نسخ كلمة السر بنجاح.',
+    freeVideosArchivePasswordDesc: 'هذه كلمة السر لفك ضغط الملف المضغوط بعد تحميله.',
   },
   ru: {
     storeName: 'ETEBOX VIP FOR MOVIES',
@@ -766,6 +813,22 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     twitterLink: 'Ссылка X / Twitter',
     youtubeLink: 'Ссылка YouTube',
     storeContactInfo: 'Контактная информация магазина',
+    freeVideosTitle: 'КОД СКАЧИВАНИЯ БЕСПЛАТНЫХ ВИДЕО',
+    freeVideosSubtitle: 'Введите код скачивания видео, чтобы получить прямую ссылку.',
+    freeVideosPlaceholder: 'Введите код видео здесь',
+    freeVideosEnter: 'ВОЙТИ',
+    freeVideosChecking: 'ПРОВЕРКА...',
+    freeVideosEmptyError: 'Пожалуйста, введите код видео.',
+    freeVideosInvalidCode: 'Неверный или просроченный код.',
+    freeVideosUnavailable: 'Эта ссылка на видео временно недоступна.',
+    freeVideosVerifiedPrefix: 'Код',
+    freeVideosVerifiedSuffix: 'подтверждён! Готово к скачиванию.',
+    freeVideosDownloadBtn: 'СКАЧАТЬ',
+    freeVideosArchivePasswordLabel: 'ПАРОЛЬ АРХИВА',
+    freeVideosCopyPasswordBtn: 'КОПИРОВАТЬ ПАРОЛЬ',
+    freeVideosArchivePasswordCopied: 'Пароль успешно скопирован.',
+    freeVideosArchivePasswordDesc:
+      'Этот пароль необходим для распаковки загруженного архива.',
   },
 };
 

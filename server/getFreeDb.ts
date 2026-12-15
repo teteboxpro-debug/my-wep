@@ -23,6 +23,7 @@ export interface GetFreeSettingsRow {
   screen_watermark_enabled: number;
   screen_capture_detection_enabled: number;
   screen_protected_media_enabled: number;
+  free_videos_archive_password: string;
   updated_at: string;
 }
 
@@ -42,6 +43,7 @@ export interface GetFreeSettingsAdminView {
   screen_watermark_enabled: number;
   screen_capture_detection_enabled: number;
   screen_protected_media_enabled: number;
+  free_videos_archive_password: string;
   updated_at: string;
 }
 
@@ -187,6 +189,12 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_settings', 'screen_capture_detection_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_protected_media_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'access_display_code', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(
+    db,
+    'get_free_settings',
+    'free_videos_archive_password',
+    "TEXT NOT NULL DEFAULT 'TikTok#ETEBOXVIP'"
+  );
   ensureColumn(db, 'get_free_sample_sessions', 'scope', "TEXT NOT NULL DEFAULT 'SAMPLE_15S'");
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
@@ -257,7 +265,7 @@ export function getGetFreeSettings(): GetFreeSettingsRow {
           entry_get_code_enabled, entry_get_code_url,
           channel_enabled, sample_access_enabled, sample_access_password_hash,
           screen_watermark_enabled, screen_capture_detection_enabled,
-          screen_protected_media_enabled, updated_at
+          screen_protected_media_enabled, free_videos_archive_password, updated_at
    FROM get_free_settings
    WHERE id = 1`;
   const row = db.prepare(selectSql).get() as GetFreeSettingsRow | undefined;
@@ -290,6 +298,7 @@ export function toAdminGetFreeSettings(row: GetFreeSettingsRow): GetFreeSettings
     screen_watermark_enabled: row.screen_watermark_enabled === 1 ? 1 : 0,
     screen_capture_detection_enabled: row.screen_capture_detection_enabled === 1 ? 1 : 0,
     screen_protected_media_enabled: row.screen_protected_media_enabled === 1 ? 1 : 0,
+    free_videos_archive_password: row.free_videos_archive_password ?? '',
     updated_at: row.updated_at,
   };
 }
@@ -309,6 +318,7 @@ export function updateGetFreeSettings(input: {
   screen_watermark_enabled?: number;
   screen_capture_detection_enabled?: number;
   screen_protected_media_enabled?: number;
+  free_videos_archive_password?: string;
 }): GetFreeSettingsRow {
   const db = getGetFreeDb();
   const current = getGetFreeSettings();
@@ -370,6 +380,10 @@ export function updateGetFreeSettings(input: {
         ? 1
         : 0
       : current.screen_protected_media_enabled;
+  const nextFreeVideosArchivePassword =
+    input.free_videos_archive_password !== undefined
+      ? input.free_videos_archive_password
+      : current.free_videos_archive_password ?? '';
 
   db.prepare(
     `UPDATE get_free_settings
@@ -387,6 +401,7 @@ export function updateGetFreeSettings(input: {
          screen_watermark_enabled = ?,
          screen_capture_detection_enabled = ?,
          screen_protected_media_enabled = ?,
+         free_videos_archive_password = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = 1`
   ).run(
@@ -403,7 +418,8 @@ export function updateGetFreeSettings(input: {
     nextSampleAccessHash,
     nextWatermarkEnabled,
     nextCaptureDetectionEnabled,
-    nextProtectedMediaEnabled
+    nextProtectedMediaEnabled,
+    nextFreeVideosArchivePassword
   );
 
   return getGetFreeSettings();

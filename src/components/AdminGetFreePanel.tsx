@@ -41,6 +41,7 @@ interface GetFreeSettings {
   screen_watermark_enabled?: number;
   screen_capture_detection_enabled?: number;
   screen_protected_media_enabled?: number;
+  free_videos_archive_password?: string;
   updated_at: string;
 }
 
@@ -165,6 +166,8 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const [screenWatermarkEnabled, setScreenWatermarkEnabled] = useState(true);
   const [screenCaptureDetectionEnabled, setScreenCaptureDetectionEnabled] = useState(true);
   const [screenProtectedMediaEnabled, setScreenProtectedMediaEnabled] = useState(true);
+  const [freeVideosArchivePassword, setFreeVideosArchivePassword] = useState('');
+  const [savingArchivePassword, setSavingArchivePassword] = useState(false);
 
   // Section A2: 5 Cloud Storage Buttons
   const [cloudButtons, setCloudButtons] =
@@ -209,6 +212,9 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
       setScreenWatermarkEnabled(s.screen_watermark_enabled !== 0);
       setScreenCaptureDetectionEnabled(s.screen_capture_detection_enabled !== 0);
       setScreenProtectedMediaEnabled(s.screen_protected_media_enabled !== 0);
+      setFreeVideosArchivePassword(
+        typeof s.free_videos_archive_password === 'string' ? s.free_videos_archive_password : ''
+      );
       if (nextCounters) {
         setCounters(nextCounters);
       }
@@ -287,6 +293,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
         screen_watermark_enabled: screenWatermarkEnabled ? 1 : 0,
         screen_capture_detection_enabled: screenCaptureDetectionEnabled ? 1 : 0,
         screen_protected_media_enabled: screenProtectedMediaEnabled ? 1 : 0,
+        free_videos_archive_password: freeVideosArchivePassword.trim(),
       };
       if (sampleAccessPassword.trim()) {
         payload.sample_access_password = sampleAccessPassword.trim();
@@ -314,6 +321,41 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
       );
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function handleSaveArchivePassword(nextValue: string) {
+    setSavingArchivePassword(true);
+    setBanner(null);
+    try {
+      const cleaned = nextValue.trim();
+      const res = await apiRequest<{
+        ok: boolean;
+        free_videos_archive_password: string;
+        settings: GetFreeSettings;
+      }>('/api/admin/get-free/archive-password', {
+        method: 'PUT',
+        body: { free_videos_archive_password: cleaned },
+      });
+      setFreeVideosArchivePassword(res.free_videos_archive_password || '');
+      notify(
+        'ok',
+        cleaned
+          ? tr('FREE VIDEOS archive password saved successfully.', 'تم حفظ كلمة سر فك الضغط بنجاح.')
+          : tr(
+              'FREE VIDEOS archive password deleted. It is now hidden from the homepage.',
+              'تم حذف كلمة سر فك الضغط ولن تظهر في الصفحة الرئيسية.'
+            )
+      );
+    } catch (err) {
+      notify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to save archive password.', 'فشل حفظ كلمة سر الأرشيف.')
+      );
+    } finally {
+      setSavingArchivePassword(false);
     }
   }
 
@@ -1241,6 +1283,82 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                 {tr('Total Codes:', 'إجمالي الأكواد:')}{' '}
                 <span className="font-mono-tabular font-bold">{videoCodes.length}</span>
               </div>
+            </div>
+
+            {/* FREE VIDEOS ARCHIVE PASSWORD */}
+            <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="gf-archive-password"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#7A5B11]"
+                >
+                  <Lock className="w-3.5 h-3.5 text-[#C69316]" />
+                  <span>
+                    {tr(
+                      'FREE VIDEOS ARCHIVE PASSWORD',
+                      'كلمة سر أرشيف الفيديوهات المجانية (FREE VIDEOS ARCHIVE PASSWORD)'
+                    )}
+                  </span>
+                </label>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    freeVideosArchivePassword.trim()
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-neutral-100 text-neutral-600'
+                  }`}
+                >
+                  {freeVideosArchivePassword.trim()
+                    ? tr('Active on Homepage', 'مفعلة في الصفحة الرئيسية')
+                    : tr('Empty / Hidden', 'فارغة / مخفية')}
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="gf-archive-password"
+                  type="text"
+                  maxLength={128}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={freeVideosArchivePassword}
+                  onChange={(e) => setFreeVideosArchivePassword(e.target.value)}
+                  placeholder={tr(
+                    'Enter archive password or leave empty to hide',
+                    'أدخل كلمة سر فك الضغط أو اتركها فارغة للإخفاء'
+                  )}
+                  className="flex-1 px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <button
+                  type="button"
+                  disabled={savingArchivePassword}
+                  onClick={() => void handleSaveArchivePassword(freeVideosArchivePassword)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase tracking-wide cursor-pointer shrink-0"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {savingArchivePassword
+                      ? tr('SAVING...', 'جارٍ الحفظ...')
+                      : tr('SAVE PASSWORD', 'حفظ كلمة السر')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingArchivePassword}
+                  onClick={() => void handleSaveArchivePassword('')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-bold uppercase tracking-wide cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{tr('DELETE', 'حذف')}</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-[#9A7B2C]">
+                {tr(
+                  'Displayed inside the FREE VIDEOS box on the homepage for extracting compressed archives. Clear or click DELETE to leave it empty and hide it from visitors.',
+                  'تُعرض داخل مربع الفيديوهات المجانية في الصفحة الرئيسية لفك ضغط الملفات. اضغط حذف أو اترك الحقل فارغاً لإخفائها عن الزوار.'
+                )}
+              </p>
             </div>
 
             {/* Add Video Code Form */}

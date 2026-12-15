@@ -17,6 +17,7 @@ import {
 import { ApiError, apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
 import type { ContactType, Language, PublicSettings, User } from '../types';
+import { FreeVideosDownloadBox } from './FreeVideosDownloadBox';
 import { GetFreeEntrySection, type GetFreeSession } from './GetFreeEntrySection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
@@ -389,11 +390,80 @@ export function AuthView({
   }
 
   return (
-    <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col">
+    <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col relative overflow-x-clip">
+      {/* Ambient Animated Text & Floating Hearts in Empty Desktop Side Areas */}
+      <div
+        aria-hidden="true"
+        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 left-4 xl:left-10 w-44 xl:w-60 z-0 flex-col justify-evenly items-center"
+      >
+        <div className="flex items-center gap-2 ambient-word-pink font-display text-xs xl:text-sm font-bold tracking-[0.18em]">
+          <span className="ambient-heart">💖</span>
+          <span>FAMILY</span>
+          <span className="ambient-heart" style={{ animationDelay: '0.6s' }}>💗</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-gold font-display text-xs xl:text-sm font-bold tracking-[0.16em]"
+          style={{ animationDelay: '0.9s' }}
+        >
+          <span className="ambient-heart" style={{ animationDelay: '1.1s' }}>❤️</span>
+          <span>MOTHER</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-pink font-display text-xs xl:text-sm font-bold tracking-[0.14em]"
+          style={{ animationDelay: '1.5s' }}
+        >
+          <span>I LOVE MOM</span>
+          <span className="ambient-heart" style={{ animationDelay: '0.4s' }}>💘</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-gold font-display text-xs xl:text-sm font-bold tracking-[0.18em]"
+          style={{ animationDelay: '2.1s' }}
+        >
+          <span className="ambient-heart" style={{ animationDelay: '1.4s' }}>💗</span>
+          <span>SISTER</span>
+          <span className="ambient-heart" style={{ animationDelay: '2s' }}>💖</span>
+        </div>
+      </div>
+
+      <div
+        aria-hidden="true"
+        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 right-4 xl:right-10 w-44 xl:w-60 z-0 flex-col justify-evenly items-center"
+      >
+        <div
+          className="flex items-center gap-2 ambient-word-gold font-display text-xs xl:text-sm font-bold tracking-[0.18em]"
+          style={{ animationDelay: '0.5s' }}
+        >
+          <span className="ambient-heart" style={{ animationDelay: '0.3s' }}>❤️</span>
+          <span>FATHER</span>
+          <span className="ambient-heart" style={{ animationDelay: '1.2s' }}>💘</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-pink font-display text-xs xl:text-sm font-bold tracking-[0.16em]"
+          style={{ animationDelay: '1.2s' }}
+        >
+          <span>BROTHER</span>
+          <span className="ambient-heart" style={{ animationDelay: '1.7s' }}>💖</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-gold font-display text-xs xl:text-sm font-bold tracking-[0.14em]"
+          style={{ animationDelay: '1.8s' }}
+        >
+          <span className="ambient-heart" style={{ animationDelay: '0.8s' }}>💗</span>
+          <span>I LOVE SISTER</span>
+        </div>
+        <div
+          className="flex items-center gap-2 ambient-word-pink font-display text-xs xl:text-sm font-bold tracking-[0.14em]"
+          style={{ animationDelay: '2.3s' }}
+        >
+          <span>I LOVE BROTHER</span>
+          <span className="ambient-heart" style={{ animationDelay: '1.5s' }}>❤️</span>
+        </div>
+      </div>
+
       {/* Top Bar — Language selector on the left, Admin Dashboard button on the right */}
       <header
         dir="ltr"
-        className="w-full border-b border-[#E8DFC8] bg-white px-3 sm:px-8 py-3 sm:py-4"
+        className="relative z-10 w-full border-b border-[#E8DFC8] bg-white px-3 sm:px-8 py-3 sm:py-4"
       >
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="shrink-0">
@@ -412,8 +482,23 @@ export function AuthView({
       </header>
 
       {/* Main Centered VIP Login Portal */}
-      <main className="flex-1 flex items-center justify-center px-4 py-12 sm:py-16">
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
         <div className="w-full max-w-md">
+          {/* Ambient Animated Ribbon in Empty Mobile/Tablet Top Space */}
+          <div
+            aria-hidden="true"
+            dir="ltr"
+            className="flex lg:hidden pointer-events-none select-none flex-wrap items-center justify-center gap-x-3 gap-y-1.5 mb-4 text-[10px] sm:text-[11px] font-display font-bold tracking-[0.14em]"
+          >
+            <span className="ambient-word-pink">FAMILY</span>
+            <span className="ambient-heart">💘</span>
+            <span className="ambient-word-gold" style={{ animationDelay: '0.6s' }}>FATHER</span>
+            <span className="ambient-heart" style={{ animationDelay: '0.9s' }}>❤️</span>
+            <span className="ambient-word-pink" style={{ animationDelay: '1.1s' }}>MOTHER</span>
+            <span className="ambient-heart" style={{ animationDelay: '1.4s' }}>💗</span>
+            <span className="ambient-word-gold" style={{ animationDelay: '1.6s' }}>I LOVE MOM</span>
+          </div>
+
           <div className="text-center mb-6">
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#7A5B11]">
               {t.storeName}
@@ -673,13 +758,18 @@ export function AuthView({
               />
             </section>
           )}
+
+          {/* Relocated FREE VIDEOS Box (below VIP STORE & FREE STORE buttons, above black announcement box) */}
+          <div className="mt-5">
+            <FreeVideosDownloadBox lang={lang} />
+          </div>
         </div>
       </main>
 
       {/* Bottom Backup Platform Notice & Gold App Download Buttons (slightly above footer) */}
       <section
         aria-label="Backup Platform Notice"
-        className="w-full px-4 pt-2 pb-8"
+        className="relative z-10 w-full px-4 pt-2 pb-8"
       >
         <div className="max-w-md mx-auto flex flex-col items-center gap-4">
           <div className="w-full max-w-[300px] sm:max-w-[320px] rounded-xl bg-gradient-to-b from-[#12151C] via-[#0B0D12] to-[#08090C] border border-[#D4AF37]/70 shadow-[0_14px_34px_rgba(212,175,55,0.18)] px-5 py-7 text-center">
@@ -754,11 +844,26 @@ export function AuthView({
               )}
             </div>
           )}
+
+          {/* Ambient Animated Ribbon in Empty Mobile/Tablet Bottom Space */}
+          <div
+            aria-hidden="true"
+            dir="ltr"
+            className="flex lg:hidden pointer-events-none select-none flex-wrap items-center justify-center gap-x-3 gap-y-1.5 pt-2 text-[10px] sm:text-[11px] font-display font-bold tracking-[0.14em]"
+          >
+            <span className="ambient-word-gold">SISTER</span>
+            <span className="ambient-heart">💖</span>
+            <span className="ambient-word-pink" style={{ animationDelay: '0.7s' }}>BROTHER</span>
+            <span className="ambient-heart" style={{ animationDelay: '1.1s' }}>💘</span>
+            <span className="ambient-word-gold" style={{ animationDelay: '1.3s' }}>I LOVE SISTER</span>
+            <span className="ambient-heart" style={{ animationDelay: '1.7s' }}>💗</span>
+            <span className="ambient-word-pink" style={{ animationDelay: '1.9s' }}>I LOVE BROTHER</span>
+          </div>
         </div>
       </section>
 
       {/* Footer Contact Info */}
-      <footer className="border-t border-[#E8DFC8] bg-white px-4 sm:px-8 py-5">
+      <footer className="relative z-10 border-t border-[#E8DFC8] bg-white px-4 sm:px-8 py-5">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9A7B2C]">
           <span>{settings.store_contact_info || t.storeName}</span>
           <div className="flex flex-wrap items-center gap-4">
