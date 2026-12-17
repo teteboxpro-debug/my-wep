@@ -240,7 +240,6 @@ export function AdminDashboard({
     price: string;
     downloadCode: string;
     downloadLink: string;
-    buyLink: string;
     existingSlots: number[];
     pendingSlotFiles: Partial<Record<1 | 2 | 3, File>>;
     pendingSlotPreviews: Partial<Record<1 | 2 | 3, string>>;
@@ -935,7 +934,6 @@ export function AdminDashboard({
             price: fileModal.price,
             downloadCode: fileModal.downloadCode,
             downloadLink: fileModal.downloadLink,
-            buyLink: fileModal.buyLink,
           },
         });
         targetFileId = created.id;
@@ -949,7 +947,6 @@ export function AdminDashboard({
             price: fileModal.price,
             downloadCode: fileModal.downloadCode || undefined,
             downloadLink: fileModal.downloadLink,
-            buyLink: fileModal.buyLink,
           },
         });
       }
@@ -2467,7 +2464,6 @@ export function AdminDashboard({
                       price: '',
                       downloadCode: '',
                       downloadLink: '',
-                      buyLink: settingsForm.payment_url || '',
                       existingSlots: [],
                       pendingSlotFiles: {},
                       pendingSlotPreviews: {},
@@ -2549,7 +2545,6 @@ export function AdminDashboard({
                                     price: f.price,
                                     downloadCode: '',
                                     downloadLink: f.download_link,
-                                    buyLink: f.buy_link,
                                     existingSlots:
                                       f.sample_slots && f.sample_slots.length > 0
                                         ? f.sample_slots
@@ -4290,21 +4285,6 @@ export function AdminDashboard({
                     'يقبل مرجعاً مختصراً من /addlink أو أي رابط https://.'
                   )}
                 </p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {t.purchaseLink}
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={fileModal.buyLink}
-                  onChange={(e) =>
-                    setFileModal((p) => (p ? { ...p, buyLink: e.target.value } : null))
-                  }
-                  placeholder="https://..."
-                  className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-                />
               </div>
 
               {/* Extended Sample Images Field: Upload up to 3 Sample Images (3rd optional) */}

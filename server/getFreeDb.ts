@@ -20,6 +20,7 @@ export interface GetFreeSettingsRow {
   channel_enabled: number;
   sample_access_enabled: number;
   sample_access_password_hash: string;
+  sample_access_password_display: string;
   screen_watermark_enabled: number;
   screen_capture_detection_enabled: number;
   screen_protected_media_enabled: number;
@@ -185,6 +186,7 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_settings', 'channel_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'sample_access_enabled', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'get_free_settings', 'sample_access_password_hash', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'get_free_settings', 'sample_access_password_display', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'get_free_settings', 'screen_watermark_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_capture_detection_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'get_free_settings', 'screen_protected_media_enabled', 'INTEGER NOT NULL DEFAULT 1');
@@ -264,6 +266,7 @@ export function getGetFreeSettings(): GetFreeSettingsRow {
           support_contact_url, request_access_enabled,
           entry_get_code_enabled, entry_get_code_url,
           channel_enabled, sample_access_enabled, sample_access_password_hash,
+          sample_access_password_display,
           screen_watermark_enabled, screen_capture_detection_enabled,
           screen_protected_media_enabled, free_videos_archive_password, updated_at
    FROM get_free_settings
@@ -315,6 +318,7 @@ export function updateGetFreeSettings(input: {
   channel_enabled?: number;
   sample_access_enabled?: number;
   sample_access_password_hash?: string;
+  sample_access_password_display?: string;
   screen_watermark_enabled?: number;
   screen_capture_detection_enabled?: number;
   screen_protected_media_enabled?: number;
@@ -362,6 +366,10 @@ export function updateGetFreeSettings(input: {
     input.sample_access_password_hash !== undefined
       ? input.sample_access_password_hash
       : current.sample_access_password_hash;
+  const nextSampleAccessDisplay =
+    input.sample_access_password_display !== undefined
+      ? input.sample_access_password_display
+      : current.sample_access_password_display || '';
   const nextWatermarkEnabled =
     input.screen_watermark_enabled !== undefined
       ? input.screen_watermark_enabled
@@ -398,6 +406,7 @@ export function updateGetFreeSettings(input: {
          channel_enabled = ?,
          sample_access_enabled = ?,
          sample_access_password_hash = ?,
+         sample_access_password_display = ?,
          screen_watermark_enabled = ?,
          screen_capture_detection_enabled = ?,
          screen_protected_media_enabled = ?,
@@ -416,6 +425,7 @@ export function updateGetFreeSettings(input: {
     nextChannelEnabled,
     nextSampleAccessEnabled,
     nextSampleAccessHash,
+    nextSampleAccessDisplay,
     nextWatermarkEnabled,
     nextCaptureDetectionEnabled,
     nextProtectedMediaEnabled,

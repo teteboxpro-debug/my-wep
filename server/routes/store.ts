@@ -124,7 +124,7 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
 
   const rawFiles = db
     .prepare(
-      `SELECT id, category_id, name, price, buy_link,
+      `SELECT id, category_id, name, price, '' AS buy_link,
               CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END AS has_sample_image,
               created_at
        FROM files

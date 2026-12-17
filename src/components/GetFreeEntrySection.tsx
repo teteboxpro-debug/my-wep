@@ -19,6 +19,7 @@ export interface GetFreeSession {
   requestAccessEnabled?: boolean;
   sampleAccessRequired: boolean;
   sampleCodeConfigured?: boolean;
+  sampleAccessPasswordDisplay?: string;
   screenProtection: ScreenProtectionConfig;
   cloudButtons: CloudStorageButtonItem[];
 }
@@ -206,6 +207,7 @@ export function GetFreeEntrySection({
           request_access_enabled?: number;
           sample_code_configured?: number;
           sample_access_required?: number;
+          sample_access_password_display?: string;
           screen_protection?: ScreenProtectionConfig;
           cloud_buttons?: CloudStorageButtonItem[];
         };
@@ -250,6 +252,10 @@ export function GetFreeEntrySection({
         requestAccessEnabled: res.content?.request_access_enabled === 1,
         sampleCodeConfigured: res.content?.sample_code_configured === 1,
         sampleAccessRequired: res.content?.sample_access_required === 1,
+        sampleAccessPasswordDisplay:
+          typeof res.content?.sample_access_password_display === 'string'
+            ? res.content.sample_access_password_display.trim()
+            : '',
         screenProtection,
         cloudButtons: verifiedCloudButtons,
       });

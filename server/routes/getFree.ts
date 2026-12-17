@@ -25,7 +25,7 @@ import {
   validatePointsStoreSampleSession,
   type GetFreeSettingsRow,
 } from '../getFreeDb.ts';
-import { hashSignal, listPointsProducts } from '../getFreeRewardsDb.ts';
+import { getPointsProductById, hashSignal, listPointsProducts } from '../getFreeRewardsDb.ts';
 import { getFreeStoreAppVerificationRequired } from '../packageCodesDb.ts';
 import { getDb } from '../db.ts';
 import { FREE_STORE_COOKIE_NAME, requireAdmin } from '../middleware.ts';
@@ -204,6 +204,7 @@ function buildPointsStoreSampleUrls(params: {
   sampleSessionId: number;
   remainingMs: number;
   sampleAccessRequired: boolean;
+  productId?: number;
 }): Record<string, string> {
   const ttlMs = Math.max(
     1000,
@@ -214,8 +215,12 @@ function buildPointsStoreSampleUrls(params: {
     ? sha256Hex(params.settings.sample_access_password_hash || '')
     : '';
   const products = listPointsProducts(false);
+  const scopedProducts =
+    typeof params.productId === 'number' && Number.isInteger(params.productId) && params.productId > 0
+      ? products.filter((p) => p.id === params.productId)
+      : products;
   const signedUrls: Record<string, string> = {};
-  for (const product of products) {
+  for (const product of scopedProducts) {
     for (const slot of product.sample_slots) {
       const mt = signServerPayload(
         {
@@ -353,6 +358,7 @@ getFreePublicRouter.post('/verify-access', verifyAccessLimiter, (req, res) => {
       request_access_enabled: settings.request_access_enabled === 1 ? 1 : 0,
       sample_code_configured: sampleCodeConfigured ? 1 : 0,
       sample_access_required: sampleAccessRequired ? 1 : 0,
+      sample_access_password_display: (settings.sample_access_password_display || '').trim(),
       screen_protection: screenProtection,
       cloud_buttons: cloudButtons,
     },
@@ -431,8 +437,36 @@ getFreePublicRouter.post('/verify-sample-access', verifyAccessLimiter, async (re
 });
 
 /**
- * Global Samples Access Code verification inside FREE STORE -> POINTS STORE.
- * Unlocks sample image thumbnails for all products inside the current Points Store session.
+ * Returns the configured shared Sample Access Password ONLY for an authenticated FREE STORE session.
+ */
+getFreePublicRouter.get('/points-store/sample-info', (req, res) => {
+  const settings = getGetFreeSettings();
+  const token =
+    typeof req.headers['x-get-free-token'] === 'string'
+      ? req.headers['x-get-free-token']
+      : '';
+  if (!verifyGetFreeToken(token, (settings.access_code || '').trim())) {
+    res.status(401).json({
+      ok: false,
+      code: 'ENTRY_SESSION_EXPIRED',
+      error: 'Your FREE STORE access session has expired. Please enter the access code again.',
+    });
+    return;
+  }
+
+  const { sampleCodeConfigured, sampleAccessRequired } = getSampleProtectionFlags(settings);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json({
+    ok: true,
+    sample_access_password_display: (settings.sample_access_password_display || '').trim(),
+    sample_code_configured: sampleCodeConfigured,
+    sample_access_required: sampleAccessRequired,
+  });
+});
+
+/**
+ * Shared Sample Access Code verification inside FREE STORE POINTS SHOP.
+ * When productId is supplied, verifies the password and returns signed sample URLs ONLY for that product.
  */
 getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimiter, async (req, res) => {
   const settings = getGetFreeSettings();
@@ -450,6 +484,27 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
       error: 'Your FREE STORE access session has expired. Please enter the access code again.',
     });
     return;
+  }
+
+  let scopedProductId: number | undefined;
+  if (req.body?.productId !== undefined && req.body?.productId !== null && req.body?.productId !== '') {
+    const parsedProductId = parsePositiveId(String(req.body.productId));
+    if (!parsedProductId) {
+      res.status(400).json({
+        ok: false,
+        error: 'Invalid product ID.',
+      });
+      return;
+    }
+    const targetProduct = getPointsProductById(parsedProductId);
+    if (!targetProduct || targetProduct.is_enabled !== 1) {
+      res.status(404).json({
+        ok: false,
+        error: 'Product not found.',
+      });
+      return;
+    }
+    scopedProductId = parsedProductId;
   }
 
   const { sampleCodeConfigured, sampleAccessRequired } = getSampleProtectionFlags(settings);
@@ -513,6 +568,7 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
     sampleSessionId: storeSampleSession.sessionId,
     remainingMs: storeSampleSession.remainingMs,
     sampleAccessRequired,
+    productId: scopedProductId,
   });
 
   const samplesGuard = signServerPayload(
@@ -528,6 +584,7 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
 
   res.json({
     ok: true,
+    productId: scopedProductId ?? null,
     sampleRequired: sampleAccessRequired,
     samplesToken: storeSampleSession.samplesToken,
     samplesGuard,
@@ -998,6 +1055,7 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
   }
 
   let nextSamplePasswordHash: string | undefined;
+  let nextSamplePasswordDisplay: string | undefined;
   if (typeof req.body?.sample_access_password === 'string' && req.body.sample_access_password.trim() !== '') {
     const validatedSamplePw = validateCodeText(req.body.sample_access_password);
     if (!validatedSamplePw) {
@@ -1007,6 +1065,7 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
       return;
     }
     nextSamplePasswordHash = await bcrypt.hash(validatedSamplePw, 10);
+    nextSamplePasswordDisplay = validatedSamplePw;
   }
 
   const finalSampleEnabled =
@@ -1050,6 +1109,7 @@ getFreeAdminRouter.put('/settings', async (req, res) => {
     channel_enabled: channelEnabled,
     sample_access_enabled: sampleAccessEnabled,
     sample_access_password_hash: nextSamplePasswordHash,
+    sample_access_password_display: nextSamplePasswordDisplay,
     screen_watermark_enabled: screenWatermarkEnabled,
     screen_capture_detection_enabled: screenCaptureDetectionEnabled,
     screen_protected_media_enabled: screenProtectedMediaEnabled,

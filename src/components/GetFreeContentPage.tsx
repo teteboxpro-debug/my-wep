@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Images,
+  KeyRound,
   Lock,
   RefreshCw,
   Send,
@@ -43,7 +44,6 @@ interface GetFreeContentPageProps {
 }
 
 const SAMPLE_SESSION_STORAGE_KEY = 'etebox_fs_sample_session_v1';
-const POINTS_STORE_SAMPLES_STORAGE_KEY = 'etebox_fs_points_samples_v1';
 
 function getSafeHttpUrl(raw?: string | null): string {
   const trimmed = (raw || '').trim();
@@ -113,13 +113,26 @@ export function GetFreeContentPage({
   const [successDlError, setSuccessDlError] = useState<string | null>(null);
   const [successVerifiedUrl, setSuccessVerifiedUrl] = useState('');
 
-  // Global Samples Access Code state inside Points Shop
-  const [storeSamplesCodeInput, setStoreSamplesCodeInput] = useState('');
-  const [showStoreSamplesPwd, setShowStoreSamplesPwd] = useState(false);
-  const [storeSamplesUnlocked, setStoreSamplesUnlocked] = useState(false);
-  const [storeSampleSignedUrls, setStoreSampleSignedUrls] = useState<Record<string, string>>({});
-  const [verifyingStoreSamples, setVerifyingStoreSamples] = useState(false);
-  const [storeSamplesError, setStoreSamplesError] = useState<string | null>(null);
+  // Shared Sample Access Password & Per-Product Sample Modal state inside Points Shop
+  const [sharedSamplePassword, setSharedSamplePassword] = useState(
+    () => (session.sampleAccessPasswordDisplay || '').trim()
+  );
+  const [sampleCodeConfigured, setSampleCodeConfigured] = useState(
+    () => Boolean(session.sampleCodeConfigured)
+  );
+  const [copiedSharedSamplePwd, setCopiedSharedSamplePwd] = useState(false);
+  const sharedCopyTimerRef = useRef<number | null>(null);
+
+  const [activeSampleProduct, setActiveSampleProduct] = useState<PointsStoreProduct | null>(null);
+  const [productSamplePassword, setProductSamplePassword] = useState('');
+  const [showProductSamplePwd, setShowProductSamplePwd] = useState(false);
+  const [productSampleVerifying, setProductSampleVerifying] = useState(false);
+  const [productSampleError, setProductSampleError] = useState<string | null>(null);
+  const [productSampleUnlocked, setProductSampleUnlocked] = useState(false);
+  const [productSampleSignedUrls, setProductSampleSignedUrls] = useState<Record<string, string>>(
+    {}
+  );
+  const [productSampleActiveSlotIdx, setProductSampleActiveSlotIdx] = useState(0);
 
   // Separate Temporary 15-Second Sample Viewing Session state (kept compatible if triggered)
   const [sampleModalOpen, setSampleModalOpen] = useState(false);
@@ -211,9 +224,38 @@ export function GetFreeContentPage({
     }
   }, [currentFreeUser]);
 
+  const fetchSharedSampleInfo = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        sample_access_password_display?: string;
+        sample_code_configured?: boolean;
+      }>('/api/get-free/points-store/sample-info', {
+        headers: {
+          'X-Get-Free-Token': session.token,
+        },
+      });
+      if (typeof res.sample_access_password_display === 'string') {
+        setSharedSamplePassword(res.sample_access_password_display.trim());
+      }
+      if (typeof res.sample_code_configured === 'boolean') {
+        setSampleCodeConfigured(res.sample_code_configured);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSessionExpired(true);
+      }
+    }
+  }, [session.token]);
+
   useEffect(() => {
     setCloudButtons(session.cloudButtons || []);
   }, [session.cloudButtons]);
+
+  useEffect(() => {
+    setSharedSamplePassword((session.sampleAccessPasswordDisplay || '').trim());
+    setSampleCodeConfigured(Boolean(session.sampleCodeConfigured));
+  }, [session.sampleAccessPasswordDisplay, session.sampleCodeConfigured]);
 
   useEffect(() => {
     setShopBalance(currentFreeUser?.points_balance ?? null);
@@ -222,6 +264,14 @@ export function GetFreeContentPage({
   useEffect(() => {
     void fetchShopCatalogAndBalance();
   }, [fetchShopCatalogAndBalance]);
+
+  useEffect(() => {
+    return () => {
+      if (sharedCopyTimerRef.current !== null) {
+        window.clearTimeout(sharedCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   const clearLocalSampleState = useCallback(() => {
     setSampleSessionToken('');
@@ -375,16 +425,6 @@ export function GetFreeContentPage({
     return () => window.removeEventListener('pagehide', onPageHide);
   }, []);
 
-  const clearPointsStoreSamplesSession = useCallback(() => {
-    setStoreSamplesUnlocked(false);
-    setStoreSampleSignedUrls({});
-    try {
-      window.sessionStorage.removeItem(POINTS_STORE_SAMPLES_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
   const translatePointsStoreSampleError = useCallback(
     (err: unknown): string => {
       if (err instanceof ApiError) {
@@ -402,17 +442,17 @@ export function GetFreeContentPage({
         }
         if (code === 'SAMPLE_CODE_NOT_CONFIGURED' || err.data?.notConfigured) {
           return lang === 'ar'
-            ? 'لم يتم ضبط كود فتح العينات من الإدارة بعد.'
+            ? 'لم يتم ضبط كلمة مرور العينات من الإدارة بعد.'
             : lang === 'ru'
-            ? 'Код доступа к образцам ещё не настроен администратором.'
-            : 'Sample Access Code has not been configured yet.';
+            ? 'Пароль доступа к образцам ещё не настроен администратором.'
+            : 'Sample access password has not been configured by the administrator yet.';
         }
         if (code === 'SAMPLE_CODE_REQUIRED') {
           return lang === 'ar'
-            ? 'يرجى إدخال كود فتح العينات.'
+            ? 'يرجى إدخال كلمة مرور العينات.'
             : lang === 'ru'
-            ? 'Пожалуйста, введите код доступа к образцам.'
-            : 'Please enter the Sample Access Code.';
+            ? 'Пожалуйста, введите пароль доступа к образцам.'
+            : 'Please enter the Sample Access Password.';
         }
         if (err.status === 429) {
           return lang === 'ar'
@@ -423,141 +463,138 @@ export function GetFreeContentPage({
         }
         if (code === 'INVALID_SAMPLE_CODE' || err.status === 401) {
           return lang === 'ar'
-            ? 'كود فتح العينات غير صحيح. يرجى التحقق والمحاولة مرة أخرى.'
+            ? 'كلمة مرور العينات غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.'
             : lang === 'ru'
-            ? 'Неверный код доступа к образцам. Проверьте и попробуйте снова.'
-            : 'Incorrect Sample Access Code. Please check and try again.';
+            ? 'Неверный пароль доступа к образцам. Проверьте и попробуйте снова.'
+            : 'Incorrect sample access password. Please check and try again.';
         }
       }
       return lang === 'ar'
-        ? 'كود فتح العينات غير صحيح.'
+        ? 'كلمة مرور العينات غير صحيحة.'
         : lang === 'ru'
-        ? 'Неверный код доступа к образцам.'
-        : 'Incorrect Sample Access Code.';
+        ? 'Неверный пароль доступа к образцам.'
+        : 'Incorrect sample access password.';
     },
     [lang]
   );
 
-  const restorePointsStoreSamplesSession = useCallback(async (): Promise<boolean> => {
-    let raw = '';
+  async function handleCopySharedSamplePassword() {
+    if (!sharedSamplePassword) return;
+    let didCopy = false;
     try {
-      raw = window.sessionStorage.getItem(POINTS_STORE_SAMPLES_STORAGE_KEY) || '';
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(sharedSamplePassword);
+        didCopy = true;
+      }
     } catch {
-      raw = '';
-    }
-    if (!raw) {
-      setStoreSamplesUnlocked(false);
-      setStoreSampleSignedUrls({});
-      return false;
+      didCopy = false;
     }
 
-    let parsed: {
-      samplesToken?: string;
-      samplesGuard?: string;
-      expiresAtMs?: number;
-      freeUserId?: number | null;
-    } = {};
+    if (!didCopy) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = sharedSamplePassword;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        didCopy = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        didCopy = false;
+      }
+    }
+
+    if (didCopy) {
+      setCopiedSharedSamplePwd(true);
+      if (sharedCopyTimerRef.current !== null) {
+        window.clearTimeout(sharedCopyTimerRef.current);
+      }
+      sharedCopyTimerRef.current = window.setTimeout(() => {
+        setCopiedSharedSamplePwd(false);
+        sharedCopyTimerRef.current = null;
+      }, 2800);
+    }
+  }
+
+  function openProductSampleModal(product: PointsStoreProduct) {
+    setActiveSampleProduct(product);
+    setProductSamplePassword('');
+    setShowProductSamplePwd(false);
+    setProductSampleError(null);
+    setProductSampleUnlocked(false);
+    setProductSampleSignedUrls({});
+    setProductSampleActiveSlotIdx(0);
+    setSampleLightbox(null);
+  }
+
+  function closeProductSampleModal() {
+    setActiveSampleProduct(null);
+    setProductSamplePassword('');
+    setShowProductSamplePwd(false);
+    setProductSampleError(null);
+    setProductSampleUnlocked(false);
+    setProductSampleSignedUrls({});
+    setProductSampleActiveSlotIdx(0);
+    setSampleLightbox(null);
+  }
+
+  async function handleSubmitProductSamplePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSampleProduct || productSampleVerifying) return;
+    const trimmed = productSamplePassword.trim();
+    if (!trimmed) {
+      setProductSampleError(
+        lang === 'ar'
+          ? 'يرجى إدخال كلمة مرور العينات.'
+          : lang === 'ru'
+          ? 'Пожалуйста, введите пароль доступа к образцам.'
+          : 'Please enter the Sample Access Password.'
+      );
+      return;
+    }
+
+    setProductSampleVerifying(true);
+    setProductSampleError(null);
     try {
-      parsed = JSON.parse(raw) as typeof parsed;
-    } catch {
-      clearPointsStoreSamplesSession();
-      return false;
-    }
-
-    const activeUserId = currentFreeUser?.id ?? null;
-    if (
-      !parsed.samplesToken ||
-      !parsed.samplesGuard ||
-      !parsed.expiresAtMs ||
-      parsed.expiresAtMs <= Date.now() ||
-      (parsed.freeUserId ?? null) !== activeUserId
-    ) {
-      clearPointsStoreSamplesSession();
-      return false;
-    }
-
-    try {
-      const statusRes = await apiRequest<{
+      const targetId = activeSampleProduct.id;
+      const res = await apiRequest<{
         ok: boolean;
-        valid: boolean;
-        expiresAtMs?: number;
+        productId?: number | null;
         signedUrls?: Record<string, string>;
-      }>('/api/get-free/points-store/samples-session/status', {
+      }>('/api/get-free/points-store/verify-samples-code', {
         method: 'POST',
         headers: {
           'X-Get-Free-Token': session.token,
         },
         body: {
           token: session.token,
-          samplesToken: parsed.samplesToken,
-          samplesGuard: parsed.samplesGuard,
+          productId: targetId,
+          samplePassword: trimmed,
         },
       });
-      if (statusRes.valid) {
-        setStoreSampleSignedUrls(statusRes.signedUrls || {});
-        setStoreSamplesUnlocked(true);
-        return true;
-      }
-      clearPointsStoreSamplesSession();
-      return false;
-    } catch {
-      clearPointsStoreSamplesSession();
-      return false;
-    }
-  }, [clearPointsStoreSamplesSession, currentFreeUser?.id, session.token]);
 
-  useEffect(() => {
-    void restorePointsStoreSamplesSession();
-  }, [restorePointsStoreSamplesSession]);
-
-  const verifyPointsStoreSamplesCode = useCallback(
-    async (codeToVerify: string) => {
-      setVerifyingStoreSamples(true);
-      setStoreSamplesError(null);
-      try {
-        const res = await apiRequest<{
-          ok: boolean;
-          sampleRequired: boolean;
-          samplesToken?: string;
-          samplesGuard?: string;
-          expiresAtMs?: number;
-          signedUrls?: Record<string, string>;
-        }>('/api/get-free/points-store/verify-samples-code', {
-          method: 'POST',
-          headers: {
-            'X-Get-Free-Token': session.token,
-          },
-          body: {
-            token: session.token,
-            ...(codeToVerify ? { samplePassword: codeToVerify } : {}),
-          },
-        });
-        setStoreSampleSignedUrls(res.signedUrls || {});
-        setStoreSamplesUnlocked(true);
-        setStoreSamplesCodeInput('');
-        if (res.samplesToken && res.samplesGuard && res.expiresAtMs) {
-          try {
-            window.sessionStorage.setItem(
-              POINTS_STORE_SAMPLES_STORAGE_KEY,
-              JSON.stringify({
-                samplesToken: res.samplesToken,
-                samplesGuard: res.samplesGuard,
-                expiresAtMs: res.expiresAtMs,
-                freeUserId: currentFreeUser?.id ?? null,
-              })
-            );
-          } catch {
-            // ignore storage errors
-          }
+      const scopedUrls: Record<string, string> = {};
+      for (const slot of activeSampleProduct.sample_slots) {
+        const key = `${targetId}:${slot}`;
+        if (res.signedUrls?.[key]) {
+          scopedUrls[key] = res.signedUrls[key];
         }
-      } catch (err) {
-        setStoreSamplesError(translatePointsStoreSampleError(err));
-      } finally {
-        setVerifyingStoreSamples(false);
       }
-    },
-    [currentFreeUser?.id, session.token, translatePointsStoreSampleError]
-  );
+
+      setProductSampleSignedUrls(scopedUrls);
+      setProductSampleUnlocked(true);
+      setProductSamplePassword('');
+      setProductSampleActiveSlotIdx(0);
+    } catch (err) {
+      setProductSampleUnlocked(false);
+      setProductSampleSignedUrls({});
+      setProductSampleError(translatePointsStoreSampleError(err));
+    } finally {
+      setProductSampleVerifying(false);
+    }
+  }
 
   async function handleOpenCloudStoragePage() {
     setSubView('cloud-storage');
@@ -566,12 +603,8 @@ export function GetFreeContentPage({
 
   async function handleOpenPointsShopPage() {
     setSubView('points-shop');
-    setStoreSamplesError(null);
-    await fetchShopCatalogAndBalance();
-    const restored = await restorePointsStoreSamplesSession();
-    if (!restored && session.sampleCodeConfigured && !session.sampleAccessRequired) {
-      await verifyPointsStoreSamplesCode('');
-    }
+    closeProductSampleModal();
+    await Promise.all([fetchShopCatalogAndBalance(), fetchSharedSampleInfo()]);
   }
 
   async function startServerSampleSession(
@@ -655,22 +688,6 @@ export function GetFreeContentPage({
       return;
     }
     await startServerSampleSession(trimmed, returnViewFromSamples);
-  }
-
-  async function handleSubmitStoreSamplesCode(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = storeSamplesCodeInput.trim();
-    if (!trimmed) {
-      setStoreSamplesError(
-        lang === 'ar'
-          ? 'يرجى إدخال كود فتح العينات.'
-          : lang === 'ru'
-          ? 'Пожалуйста, введите код доступа к образцам.'
-          : 'Please enter the Sample Access Code.'
-      );
-      return;
-    }
-    await verifyPointsStoreSamplesCode(trimmed);
   }
 
   async function handleConfirmPointsPurchase() {
@@ -970,9 +987,7 @@ export function GetFreeContentPage({
                     type="button"
                     onClick={() => {
                       void fetchShopCatalogAndBalance();
-                      if (storeSamplesUnlocked) {
-                        void restorePointsStoreSamplesSession();
-                      }
+                      void fetchSharedSampleInfo();
                     }}
                     disabled={loadingShopProducts}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#7A5B11] text-xs font-bold cursor-pointer disabled:opacity-60"
@@ -980,96 +995,81 @@ export function GetFreeContentPage({
                     <RefreshCw
                       className={`w-3.5 h-3.5 ${loadingShopProducts ? 'animate-spin' : ''}`}
                     />
-                    <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
+                    <span>{lang === 'ar' ? 'تحديث' : lang === 'ru' ? 'Обновить' : 'Refresh'}</span>
                   </button>
                 </div>
               </div>
 
-              {/* Compact Sample Access Code Input + Unlock Button directly below Refresh & Points Balance, above divider */}
-              <div className="flex flex-col items-stretch sm:items-end gap-2">
-                {storeSamplesUnlocked ? (
-                  <div className="inline-flex items-center gap-1.5 self-start sm:self-end px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-bold">
+              {/* Global Shared Sample Access Password + Copy Bar at Top of FREE STORE POINTS SHOP */}
+              <div className="rounded-xl bg-white/95 border border-[#D4AF37]/80 px-3.5 py-2.5 shadow-xs flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <KeyRound className="w-4 h-4 text-[#C69316] shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
+                      {lang === 'ar'
+                        ? 'كلمة مرور العينات · SAMPLE ACCESS PASSWORD'
+                        : lang === 'ru'
+                        ? 'ПАРОЛЬ ДОСТУПА К ОБРАЗЦАМ'
+                        : 'SAMPLE ACCESS PASSWORD'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto justify-between sm:justify-end">
+                    <div
+                      dir="ltr"
+                      aria-label="Sample Access Password"
+                      className={`flex-1 sm:flex-initial min-w-[140px] px-3 py-1.5 rounded-lg border font-mono-tabular text-xs sm:text-sm font-bold text-center select-all ${
+                        sharedSamplePassword
+                          ? 'bg-[#FFF8FB] border-[#D4AF37]/70 text-[#5F4509]'
+                          : 'bg-[#FAF7F0] border-[#D4AF37]/40 text-[#9A7B2C]'
+                      }`}
+                    >
+                      {sharedSamplePassword
+                        ? sharedSamplePassword
+                        : sampleCodeConfigured
+                        ? lang === 'ar'
+                          ? 'مضبوط من الإدارة'
+                          : lang === 'ru'
+                          ? 'Задан администратором'
+                          : 'Configured by Admin'
+                        : lang === 'ar'
+                        ? 'لم يتم الضبط بعد'
+                        : lang === 'ru'
+                        ? 'Не настроен'
+                        : 'Not configured yet'}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!sharedSamplePassword}
+                      onClick={() => void handleCopySharedSamplePassword()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] shadow-xs transition-all cursor-pointer shrink-0"
+                    >
+                      {copiedSharedSamplePwd ? (
+                        <Check className="w-3.5 h-3.5 text-[#1A1200] shrink-0" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[#1A1200] shrink-0" />
+                      )}
+                      <span>
+                        {lang === 'ar' ? 'نسخ' : lang === 'ru' ? 'КОПИРОВАТЬ' : 'COPY'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {copiedSharedSamplePwd && (
+                  <div
+                    role="status"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 self-start sm:self-end"
+                  >
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {lang === 'ar'
-                        ? 'العينات مفتوحة'
+                        ? 'تم نسخ كلمة المرور بنجاح'
                         : lang === 'ru'
-                        ? 'Образцы открыты'
-                        : 'Samples Unlocked'}
+                        ? 'Пароль успешно скопирован'
+                        : 'Password copied successfully'}
                     </span>
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={handleSubmitStoreSamplesCode}
-                    className="w-full sm:w-auto sm:min-w-[360px] md:min-w-[420px] flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-                  >
-                    <div className="relative flex-1 min-w-0">
-                      <input
-                        type={showStoreSamplesPwd ? 'text' : 'password'}
-                        maxLength={64}
-                        autoComplete="off"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        value={storeSamplesCodeInput}
-                        onChange={(e) => {
-                          setStoreSamplesCodeInput(e.target.value);
-                          if (storeSamplesError) setStoreSamplesError(null);
-                        }}
-                        aria-label={
-                          lang === 'ar'
-                            ? 'أدخل كود فتح العينات'
-                            : lang === 'ru'
-                            ? 'Введите код доступа к образцам'
-                            : 'Enter Sample Access Code'
-                        }
-                        placeholder={
-                          lang === 'ar'
-                            ? 'أدخل كود فتح العينات'
-                            : lang === 'ru'
-                            ? 'Введите код доступа к образцам'
-                            : 'Enter Sample Access Code'
-                        }
-                        className="w-full ps-3 pe-9 py-2 text-xs font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowStoreSamplesPwd((v) => !v)}
-                        aria-label="Toggle samples access code"
-                        className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[#9A7B2C] hover:text-[#5F4509] cursor-pointer"
-                      >
-                        {showStoreSamplesPwd ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={verifyingStoreSamples}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-55 text-[#1A1200] font-display text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      <Lock className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {verifyingStoreSamples
-                          ? '...'
-                          : lang === 'ar'
-                          ? 'فتح العينات'
-                          : lang === 'ru'
-                          ? 'ОТКРЫТЬ ОБРАЗЦЫ'
-                          : 'UNLOCK SAMPLES'}
-                      </span>
-                    </button>
-                  </form>
-                )}
-
-                {storeSamplesError && (
-                  <div
-                    role="alert"
-                    className="w-full sm:w-auto sm:max-w-md px-3 py-1.5 rounded-lg border border-red-300 bg-red-50 text-red-700 text-xs font-medium"
-                  >
-                    {storeSamplesError}
                   </div>
                 )}
               </div>
@@ -1112,7 +1112,6 @@ export function GetFreeContentPage({
                   const isAvailable = product.is_available === 1;
                   const canAfford =
                     Boolean(currentFreeUser) && currentPointsBalance >= product.points_price;
-                  const hasSamples = product.sample_slots.length > 0;
 
                   return (
                     <article
@@ -1150,90 +1149,85 @@ export function GetFreeContentPage({
                             {product.description}
                           </p>
                         )}
-
-                        {hasSamples &&
-                          (storeSamplesUnlocked ? (
-                            <div className="grid grid-cols-3 gap-1.5 pt-1">
-                              {product.sample_slots.map((slot) => {
-                                const signedUrl = storeSampleSignedUrls[`${product.id}:${slot}`];
-                                if (!signedUrl) return null;
-                                return (
-                                  <ProtectedFreeMedia
-                                    key={`${product.id}:${slot}`}
-                                    src={signedUrl}
-                                    alt={`${product.name} ${slot}`}
-                                    mediaType={detectMediaType(signedUrl)}
-                                    watermarkText={watermarkText}
-                                    screenProtection={session.screenProtection}
-                                    lang={lang}
-                                    onClick={() =>
-                                      setSampleLightbox({
-                                        url: signedUrl,
-                                        title: product.name,
-                                      })
-                                    }
-                                    className="aspect-square rounded-lg border border-[#D4AF37]/70 bg-[#FDF2F7]"
-                                  />
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="w-full py-2 px-3 rounded-xl border border-dashed border-[#D4AF37]/70 bg-[#FFF7FA] flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[#8C6D1F]">
-                              <Lock className="w-3.5 h-3.5 text-[#C69316] shrink-0" />
-                              <span>
-                                {lang === 'ar'
-                                  ? `عينات محمية (${product.sample_slots.length}) · أدخل الرمز في الأعلى`
-                                  : lang === 'ru'
-                                  ? `Образцы закрыты (${product.sample_slots.length}) · введите код выше`
-                                  : `Protected Samples (${product.sample_slots.length}) · Unlock above`}
-                              </span>
-                            </div>
-                          ))}
                       </div>
 
-                      <div className="pt-3 border-t border-[#D4AF37]/30 flex items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-1.5 text-sm font-bold font-mono-tabular text-[#7A5B11]">
-                          <Coins className="w-4 h-4 text-[#C69316] shrink-0" />
-                          <span>
-                            {product.points_price}{' '}
-                            {lang === 'ar' ? 'نقطة' : lang === 'ru' ? 'б.' : 'PTS'}
-                          </span>
+                      <div className="pt-3 border-t border-[#D4AF37]/30 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1.5 text-sm font-bold font-mono-tabular text-[#7A5B11]">
+                            <Coins className="w-4 h-4 text-[#C69316] shrink-0" />
+                            <span>
+                              {product.points_price}{' '}
+                              {lang === 'ar' ? 'نقطة' : lang === 'ru' ? 'б.' : 'PTS'}
+                            </span>
+                          </div>
+                          {product.sample_slots.length > 0 && (
+                            <span className="text-[10px] font-semibold text-[#9A7B2C]">
+                              {lang === 'ar'
+                                ? `${product.sample_slots.length} عينات`
+                                : lang === 'ru'
+                                ? `${product.sample_slots.length} образ.`
+                                : `${product.sample_slots.length} sample${
+                                    product.sample_slots.length > 1 ? 's' : ''
+                                  }`}
+                            </span>
+                          )}
                         </div>
 
-                        {currentFreeUser ? (
+                        <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            disabled={!isAvailable || !canAfford}
-                            onClick={() => {
-                              setPurchaseError(null);
-                              setConfirmProduct({
-                                product,
-                                clientRequestId: makeClientRequestId(),
-                              });
-                            }}
-                            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
+                            onClick={() => openProductSampleModal(product)}
+                            className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl border border-[#D4AF37] bg-[#FFF8FB] hover:bg-[#FCE7F1] text-[#5F4509] text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
                           >
-                            {!isAvailable
-                              ? lang === 'ar'
-                                ? 'غير متوفر'
-                                : 'Out of Stock'
-                              : !canAfford
-                              ? lang === 'ar'
-                                ? 'نقاط غير كافية'
-                                : 'Insufficient Points'
-                              : lang === 'ar'
-                              ? 'شراء بالنقاط'
-                              : 'Buy with Points'}
+                            <Eye className="w-3.5 h-3.5 text-[#C69316] shrink-0" />
+                            <span>SAMPLE</span>
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setSubView('portal')}
-                            className="px-3.5 py-2 rounded-xl border border-[#D4AF37] bg-[#FFF7FA] hover:bg-[#FFF0F6] text-[#7A5B11] text-xs font-bold cursor-pointer"
-                          >
-                            {lang === 'ar' ? 'سجّل الدخول' : 'Sign In'}
-                          </button>
-                        )}
+
+                          {currentFreeUser ? (
+                            <button
+                              type="button"
+                              disabled={!isAvailable || !canAfford}
+                              onClick={() => {
+                                setPurchaseError(null);
+                                setConfirmProduct({
+                                  product,
+                                  clientRequestId: makeClientRequestId(),
+                                });
+                              }}
+                              className="w-full min-w-0 py-2 px-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-[11px] sm:text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer truncate"
+                            >
+                              {!isAvailable
+                                ? lang === 'ar'
+                                  ? 'غير متوفر'
+                                  : lang === 'ru'
+                                  ? 'Нет'
+                                  : 'Out of Stock'
+                                : !canAfford
+                                ? lang === 'ar'
+                                  ? 'نقاط غير كافية'
+                                  : lang === 'ru'
+                                  ? 'Мало баллов'
+                                  : 'Insufficient Points'
+                                : lang === 'ar'
+                                ? 'شراء بالنقاط'
+                                : lang === 'ru'
+                                ? 'Купить за баллы'
+                                : 'BUY WITH POINTS'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSubView('portal')}
+                              className="w-full min-w-0 py-2 px-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] text-[11px] sm:text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer truncate"
+                            >
+                              {lang === 'ar'
+                                ? 'تسجيل الدخول'
+                                : lang === 'ru'
+                                ? 'Войти'
+                                : 'BUY WITH POINTS'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </article>
                   );
@@ -1781,12 +1775,242 @@ export function GetFreeContentPage({
         </div>
       )}
 
+      {/* ==================== PER-PRODUCT SAMPLE ACCESS & VIEWER MODAL (POINTS SHOP) ==================== */}
+      {activeSampleProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
+          onClick={closeProductSampleModal}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full ${
+              productSampleUnlocked ? 'max-w-lg' : 'max-w-md'
+            } rounded-2xl bg-[#FFF0F6] border-2 border-[#D4AF37] p-4 sm:p-5 shadow-2xl space-y-4 text-[#5F4509]`}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#D4AF37]/30 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white border border-[#D4AF37] flex items-center justify-center shrink-0">
+                  <Images className="w-4 h-4 text-[#C69316]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7B2C]">
+                    {lang === 'ar'
+                      ? 'عينة المنتج · SAMPLE'
+                      : lang === 'ru'
+                      ? 'ОБРАЗЕЦ ТОВАРА · SAMPLE'
+                      : 'PRODUCT SAMPLE'}
+                  </div>
+                  <h2 className="font-display text-sm sm:text-base font-bold text-[#5F4509] truncate">
+                    {activeSampleProduct.name}
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeProductSampleModal}
+                aria-label="Close"
+                className="p-1.5 rounded-lg text-[#8C6D1F] hover:bg-[#FCE7F1] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!productSampleUnlocked ? (
+              <form onSubmit={handleSubmitProductSamplePassword} className="space-y-3">
+                <p className="text-xs text-[#8C6D1F] leading-relaxed">
+                  {lang === 'ar'
+                    ? 'أدخل كلمة مرور العينات المشتركة المعروضة في أعلى المتجر لعرض عينات هذا المنتج فقط.'
+                    : lang === 'ru'
+                    ? 'Введите общий пароль доступа к образцам (указан вверху магазина), чтобы открыть образец этого товара.'
+                    : 'Enter the shared Sample Access Password shown at the top of the store to view samples for this product.'}
+                </p>
+
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#9A7B2C] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type={showProductSamplePwd ? 'text' : 'password'}
+                    autoFocus
+                    maxLength={64}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={productSamplePassword}
+                    onChange={(e) => {
+                      setProductSamplePassword(e.target.value);
+                      if (productSampleError) setProductSampleError(null);
+                    }}
+                    placeholder={
+                      lang === 'ar'
+                        ? 'أدخل كلمة مرور العينات'
+                        : lang === 'ru'
+                        ? 'Введите пароль образцов'
+                        : 'Enter Sample Access Password'
+                    }
+                    className="w-full ps-9 pe-9 py-2.5 text-sm font-mono-tabular bg-white border border-[#D4AF37] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowProductSamplePwd((v) => !v)}
+                    aria-label="Toggle sample password"
+                    className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[#9A7B2C] hover:text-[#5F4509] cursor-pointer"
+                  >
+                    {showProductSamplePwd ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                {productSampleError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-xl border border-red-300 bg-red-50 text-red-700 text-xs font-medium"
+                  >
+                    {productSampleError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={closeProductSampleModal}
+                    className="px-3.5 py-2 rounded-xl border border-[#D4AF37] bg-white text-[#7A5B11] text-xs font-semibold hover:bg-[#FDF2F7] cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : lang === 'ru' ? 'Отмена' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={productSampleVerifying}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {productSampleVerifying
+                        ? '...'
+                        : lang === 'ar'
+                        ? 'عرض العينة'
+                        : lang === 'ru'
+                        ? 'ОТКРЫТЬ ОБРАЗЕЦ'
+                        : 'VIEW SAMPLE'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              (() => {
+                const mediaEntries = activeSampleProduct.sample_slots
+                  .map((slot) => ({
+                    slot,
+                    url: productSampleSignedUrls[`${activeSampleProduct.id}:${slot}`] || '',
+                  }))
+                  .filter((item) => Boolean(item.url));
+
+                if (mediaEntries.length === 0) {
+                  return (
+                    <div className="space-y-3">
+                      <div className="p-5 rounded-xl bg-white border border-[#D4AF37]/50 text-center text-xs text-[#8C6D1F]">
+                        {lang === 'ar'
+                          ? 'لا توجد ملفات عينات مرفوعة لهذا المنتج حالياً.'
+                          : lang === 'ru'
+                          ? 'Для этого товара пока не загружены файлы образцов.'
+                          : 'No sample files have been uploaded for this product yet.'}
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={closeProductSampleModal}
+                          className="px-4 py-2 rounded-xl border border-[#D4AF37] bg-white text-[#5F4509] text-xs font-bold cursor-pointer"
+                        >
+                          {lang === 'ar' ? 'إغلاق' : lang === 'ru' ? 'Закрыть' : 'Close'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const safeIdx = Math.min(productSampleActiveSlotIdx, mediaEntries.length - 1);
+                const activeMedia = mediaEntries[safeIdx];
+
+                return (
+                  <div className="space-y-3">
+                    <ProtectedFreeMedia
+                      src={activeMedia.url}
+                      alt={`${activeSampleProduct.name} ${activeMedia.slot}`}
+                      mediaType={detectMediaType(activeMedia.url)}
+                      watermarkText={watermarkText}
+                      screenProtection={session.screenProtection}
+                      lang={lang}
+                      onClick={() =>
+                        setSampleLightbox({
+                          url: activeMedia.url,
+                          title: activeSampleProduct.name,
+                        })
+                      }
+                      className="rounded-xl border border-[#D4AF37] bg-white"
+                      imgClassName="w-full max-h-[55vh] object-contain"
+                    />
+
+                    {mediaEntries.length > 1 && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {mediaEntries.map((entry, idx) => (
+                          <button
+                            key={`${activeSampleProduct.id}:${entry.slot}`}
+                            type="button"
+                            onClick={() => setProductSampleActiveSlotIdx(idx)}
+                            className={`rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                              idx === safeIdx
+                                ? 'border-[#C69316] ring-2 ring-[#D4AF37]/50'
+                                : 'border-[#D4AF37]/40 opacity-80 hover:opacity-100'
+                            }`}
+                          >
+                            <ProtectedFreeMedia
+                              src={entry.url}
+                              alt={`${activeSampleProduct.name} ${entry.slot}`}
+                              mediaType={detectMediaType(entry.url)}
+                              watermarkText={watermarkText}
+                              screenProtection={session.screenProtection}
+                              lang={lang}
+                              className="aspect-video bg-[#FDF2F7]"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-[#8C6D1F]">
+                        {detectMediaType(activeMedia.url) === 'image'
+                          ? lang === 'ar'
+                            ? 'اضغط على الصورة للتكبير'
+                            : lang === 'ru'
+                            ? 'Нажмите на изображение для увеличения'
+                            : 'Click image to enlarge'
+                          : activeSampleProduct.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={closeProductSampleModal}
+                        className="px-4 py-2 rounded-xl border border-[#D4AF37] bg-white hover:bg-[#FDF2F7] text-[#5F4509] text-xs font-bold cursor-pointer"
+                      >
+                        {lang === 'ar' ? 'إغلاق' : lang === 'ru' ? 'Закрыть' : 'Close'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ==================== PROTECTED SAMPLE LIGHTBOX ==================== */}
       {sampleLightbox &&
         ((subView === 'samples' && sampleSessionToken) ||
-          (subView === 'points-shop' && storeSamplesUnlocked)) && (
+          (subView === 'points-shop' && productSampleUnlocked && activeSampleProduct)) && (
           <div
-            className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
             onClick={() => setSampleLightbox(null)}
           >
             <div className="relative max-w-2xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>

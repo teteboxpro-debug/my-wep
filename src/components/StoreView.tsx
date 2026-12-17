@@ -625,10 +625,16 @@ export function StoreView({
                             <button
                               type="button"
                               onClick={() => setBuyFile(file)}
-                              className="inline-flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] sm:text-xs font-bold tracking-wide transition-colors whitespace-nowrap cursor-pointer"
+                              className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 py-2 px-1.5 sm:px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[10px] sm:text-xs font-bold tracking-wide text-center leading-tight transition-colors cursor-pointer"
                             >
                               <ShoppingBag className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-                              <span>{t.buy}</span>
+                              <span>
+                                {lang === 'ar'
+                                  ? 'اشترِ بالرصيد'
+                                  : lang === 'ru'
+                                  ? 'КУПИТЬ С БАЛАНСА'
+                                  : 'BUY WITH BALANCE'}
+                              </span>
                             </button>
                           </div>
 
@@ -775,18 +781,13 @@ export function StoreView({
         />
       )}
 
-      {/* Product Purchase Payment Selection Modal (Balance or Telegram Stars) */}
+      {/* Product Purchase Modal (Account Balance Only) */}
       {buyFile && (
         <BuyProductModal
           file={buyFile}
-          telegramBuyUrl={
-            buyFile.buy_link || settings.payment_url || settings.telegram_link || ''
-          }
+          lang={lang}
           onClose={() => setBuyFile(null)}
-          onGoToTopUp={() => {
-            setBalanceSubTab('topup');
-            setActiveTab('topup');
-          }}
+          onGoToTopUp={() => handleBalanceCardAction('topup')}
           onOpenDownload={(purchasedFile) => {
             setBuyFile(null);
             setDownloadFile(purchasedFile);

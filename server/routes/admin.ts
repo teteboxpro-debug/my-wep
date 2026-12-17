@@ -1641,7 +1641,6 @@ router.post('/files', async (req, res) => {
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
     const downloadLink = validateDownloadLinkOrRef(req.body?.downloadLink);
-    const buyLink = validateSafeUrl(req.body?.buyLink);
 
     if (!Number.isInteger(categoryId) || categoryId <= 0) {
       res.status(400).json({ error: 'Valid category is required.' });
@@ -1666,10 +1665,6 @@ router.post('/files', async (req, res) => {
       });
       return;
     }
-    if (!buyLink) {
-      res.status(400).json({ error: 'Valid http/https purchase link is required.' });
-      return;
-    }
 
     const db = getDb();
     const cat = db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId);
@@ -1682,9 +1677,9 @@ router.post('/files', async (req, res) => {
     const inserted = db
       .prepare(
         `INSERT INTO files (category_id, name, price, download_code_hash, download_link, buy_link)
-         VALUES (?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, '')`
       )
-      .run(categoryId, name, price, downloadCodeHash, downloadLink, buyLink);
+      .run(categoryId, name, price, downloadCodeHash, downloadLink);
 
     const newFileId = Number(inserted.lastInsertRowid);
     // Store exact admin-entered product access code encrypted at rest for verified balance purchases
@@ -1709,7 +1704,7 @@ router.put('/files/:id', async (req, res) => {
     const db = getDb();
     const existing = db
       .prepare(
-        'SELECT id, category_id, name, price, download_link, buy_link FROM files WHERE id = ?'
+        'SELECT id, category_id, name, price, download_link FROM files WHERE id = ?'
       )
       .get(id) as
       | {
@@ -1718,7 +1713,6 @@ router.put('/files/:id', async (req, res) => {
           name: string;
           price: string;
           download_link: string;
-          buy_link: string;
         }
       | undefined;
 
@@ -1741,21 +1735,23 @@ router.put('/files/:id', async (req, res) => {
       req.body?.downloadLink !== undefined
         ? validateDownloadLinkOrRef(req.body.downloadLink)
         : existing.download_link;
-    const buyLink =
-      req.body?.buyLink !== undefined
-        ? validateSafeUrl(req.body.buyLink)
-        : existing.buy_link;
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
+
+    if (!Number.isInteger(categoryId) || categoryId <= 0) {
+      res.status(400).json({ error: 'Valid category is required.' });
+      return;
+    }
+    const cat = db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId);
+    if (!cat) {
+      res.status(404).json({ error: 'Selected category does not exist.' });
+      return;
+    }
 
     if (!downloadLink) {
       res.status(400).json({
         error: 'Download link must be a valid http/https URL or delivery reference.',
       });
-      return;
-    }
-    if (!buyLink) {
-      res.status(400).json({ error: 'Purchase link must be a valid http/https URL.' });
       return;
     }
 
@@ -1767,16 +1763,16 @@ router.put('/files/:id', async (req, res) => {
       const codeHash = await bcrypt.hash(downloadCode, 12);
       db.prepare(
         `UPDATE files
-         SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?, buy_link = ?
+         SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?
          WHERE id = ?`
-      ).run(categoryId, name, price, codeHash, downloadLink, buyLink, id);
+      ).run(categoryId, name, price, codeHash, downloadLink, id);
       saveProductAdminAccessCode(db, id, downloadCode);
     } else {
       db.prepare(
         `UPDATE files
-         SET category_id = ?, name = ?, price = ?, download_link = ?, buy_link = ?
+         SET category_id = ?, name = ?, price = ?, download_link = ?
          WHERE id = ?`
-      ).run(categoryId, name, price, downloadLink, buyLink, id);
+      ).run(categoryId, name, price, downloadLink, id);
     }
 
     syncProductDeliveryReference(id, downloadLink);
