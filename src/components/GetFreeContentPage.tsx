@@ -808,8 +808,8 @@ export function GetFreeContentPage({
         dir="ltr"
         className="w-full border-b border-[#D4AF37]/40 bg-white/95 backdrop-blur px-3 sm:px-6 py-2.5 sticky top-0 z-30"
       >
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -821,16 +821,16 @@ export function GetFreeContentPage({
                   onBack();
                 }
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D4AF37] bg-[#FFF0F6] hover:bg-[#FCE7F1] text-[#5F4509] text-xs font-bold transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-[#D4AF37] bg-[#FFF0F6] hover:bg-[#FCE7F1] text-[#5F4509] text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
               <span>{backLabel}</span>
             </button>
             <div className="min-w-0">
-              <div className="font-display text-xs sm:text-base font-bold tracking-wider text-[#5F4509] truncate">
+              <div className="font-display text-[11px] sm:text-base font-bold tracking-wider text-[#5F4509] truncate">
                 ETEBOX VIP FOR MOVIES
               </div>
-              <div className="text-[10px] font-semibold tracking-widest uppercase text-[#9A7B2C]">
+              <div className="text-[9px] sm:text-[10px] font-semibold tracking-widest uppercase text-[#9A7B2C] truncate">
                 {headerSubLabel}
               </div>
             </div>
@@ -850,7 +850,7 @@ export function GetFreeContentPage({
 
       {/* ==================== SUB-VIEW: CLOUD STORAGE PAGE ==================== */}
       {subView === 'cloud-storage' && (
-        <main className="flex-1 w-full max-w-4xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-4">
+        <main className="flex-1 w-full max-w-4xl mx-auto px-3 sm:px-6 pt-5 pb-20 sm:py-8 space-y-4">
           <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-6 shadow-md space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4AF37]/30 pb-3.5">
               <div className="flex items-center gap-2.5">
@@ -930,7 +930,7 @@ export function GetFreeContentPage({
 
       {/* ==================== SUB-VIEW: DEDICATED FREE STORE POINTS SHOP PAGE ==================== */}
       {subView === 'points-shop' && (
-        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-5 sm:py-7 space-y-4">
+        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-5 pb-20 sm:py-7 space-y-4">
           <section className="rounded-2xl bg-[#FFF0F6] border border-[#D4AF37] p-4 sm:p-6 shadow-md space-y-4">
             <div className="border-b border-[#D4AF37]/30 pb-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1018,7 +1018,7 @@ export function GetFreeContentPage({
                     <div
                       dir="ltr"
                       aria-label="Sample Access Password"
-                      className={`flex-1 sm:flex-initial min-w-[140px] px-3 py-1.5 rounded-lg border font-mono-tabular text-xs sm:text-sm font-bold text-center select-all ${
+                      className={`flex-1 sm:flex-initial min-w-[120px] px-3 py-1.5 rounded-lg border font-mono-tabular text-xs sm:text-sm font-bold text-center select-all break-all ${
                         sharedSamplePassword
                           ? 'bg-[#FFF8FB] border-[#D4AF37]/70 text-[#5F4509]'
                           : 'bg-[#FAF7F0] border-[#D4AF37]/40 text-[#9A7B2C]'
@@ -1173,7 +1173,7 @@ export function GetFreeContentPage({
                           )}
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() => openProductSampleModal(product)}
@@ -1194,7 +1194,7 @@ export function GetFreeContentPage({
                                   clientRequestId: makeClientRequestId(),
                                 });
                               }}
-                              className="w-full min-w-0 py-2 px-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-[11px] sm:text-xs font-bold uppercase border border-[#D4AF37] cursor-pointer truncate"
+                              className="w-full min-w-0 py-2 px-2.5 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-45 text-[#1A1200] text-[11px] sm:text-xs font-bold uppercase leading-tight border border-[#D4AF37] cursor-pointer"
                             >
                               {!isAvailable
                                 ? lang === 'ar'
@@ -1350,7 +1350,7 @@ export function GetFreeContentPage({
 
       {/* ==================== SUB-VIEW: COMPACT ORGANIZED FREE STORE PORTAL ==================== */}
       {subView === 'portal' && (
-        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 pb-20 sm:py-6 space-y-4">
           {sampleExpiredNotice && (
             <div className="p-3 rounded-xl bg-amber-50 border border-[#D4AF37] text-xs font-bold text-[#7A5B11] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

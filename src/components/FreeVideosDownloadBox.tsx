@@ -241,10 +241,10 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
             <span>{t.freeVideosArchivePasswordLabel}</span>
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-white border border-[#D4AF37]/80 px-3 py-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl bg-white border border-[#D4AF37]/80 px-3 py-2">
             <span
               dir="ltr"
-              className="font-mono-tabular text-xs sm:text-sm font-bold text-[#5F4509] select-all truncate"
+              className="min-w-0 font-mono-tabular text-xs sm:text-sm font-bold text-[#5F4509] select-all break-all"
             >
               {archivePassword}
             </span>

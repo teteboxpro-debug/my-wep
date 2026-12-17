@@ -31,6 +31,7 @@
     background-color: var(--bg-main);
     color: var(--gold-on-white);
     min-height: 100vh;
+    overflow-x: clip;
   }
 }
 

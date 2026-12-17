@@ -1060,7 +1060,7 @@ export function GetFreeRewardsSection({
                     if (!enabled || !href) return null;
 
                     return (
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
                         <a
                           href={href}
                           target="_blank"
@@ -1166,11 +1166,11 @@ export function GetFreeRewardsSection({
         <button
           type="button"
           onClick={onOpenPointsShop}
-          className="w-full rounded-2xl bg-gradient-to-r from-[#B8860B] via-[#E5B83B] to-[#C69316] hover:from-[#9F7308] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] border-2 border-[#D4AF37] shadow-md hover:shadow-lg px-5 py-4 sm:py-5 transition-all cursor-pointer flex items-center justify-center gap-3 text-center"
+          className="w-full rounded-2xl bg-gradient-to-r from-[#B8860B] via-[#E5B83B] to-[#C69316] hover:from-[#9F7308] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] border-2 border-[#D4AF37] shadow-md hover:shadow-lg px-4 sm:px-5 py-3.5 sm:py-5 transition-all cursor-pointer flex items-center justify-center gap-2.5 sm:gap-3 text-center"
         >
-          <ShoppingBag className="w-6 h-6 shrink-0" />
+          <ShoppingBag className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" />
           <div className="min-w-0">
-            <div className="font-display text-base sm:text-xl font-bold tracking-wide leading-tight">
+            <div className="font-display text-sm sm:text-xl font-bold tracking-wide leading-tight">
               {t.payWithPointsLarge}
             </div>
             <div className="text-[11px] sm:text-xs font-semibold text-[#3D2C00] mt-0.5">

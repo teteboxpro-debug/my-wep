@@ -4,7 +4,7 @@ import multer from 'multer';
 import path from 'path';
 import { Router } from 'express';
 import { getDb, getSettingsMap } from '../db.ts';
-import { getTotalAdminUnreadSupportCount } from '../supportDb.ts';
+import { getAdminSupportUnreadCounts } from '../supportDb.ts';
 import { syncProductDeliveryReference } from '../deliveryDb.ts';
 import {
   ADMIN_COOKIE_NAME,
@@ -928,7 +928,8 @@ router.get('/stats', (_req, res) => {
       c: number;
     }
   ).c;
-  const unreadSupportMessages = getTotalAdminUnreadSupportCount(db);
+  const supportCounts = getAdminSupportUnreadCounts(db);
+  const unreadSupportMessages = supportCounts.totalUnread;
   const totalCategories = (
     db.prepare('SELECT COUNT(*) as c FROM categories').get() as { c: number }
   ).c;
@@ -946,6 +947,8 @@ router.get('/stats', (_req, res) => {
       pendingRecovery,
       unreadNotifications,
       unreadSupportMessages,
+      unreadVipSupportMessages: supportCounts.vipUnread,
+      unreadFreeSupportMessages: supportCounts.freeUnread,
       totalCategories,
       totalFiles,
     },
@@ -978,6 +981,77 @@ router.post('/notifications/:id/read', (req, res) => {
 router.post('/notifications/read-all', (_req, res) => {
   const db = getDb();
   db.prepare('UPDATE notifications SET is_read = 1 WHERE is_read = 0').run();
+  res.json({ ok: true });
+});
+
+router.post('/notifications/delete-selected', (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = Array.from(
+    new Set(rawIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0))
+  ).slice(0, 500);
+
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Please select at least one notification to delete.' });
+    return;
+  }
+
+  const db = getDb();
+  const placeholders = ids.map(() => '?').join(',');
+  const result = db
+    .prepare(`DELETE FROM notifications WHERE id IN (${placeholders})`)
+    .run(...ids);
+
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'NOTIFICATIONS_BULK_DELETED',
+    targetType: 'notification',
+    details: `Deleted ${result.changes} notification(s).`,
+    req,
+  });
+
+  res.json({ ok: true, deletedCount: result.changes });
+});
+
+router.post('/notifications/delete-read', (req, res) => {
+  const db = getDb();
+  const result = db.prepare('DELETE FROM notifications WHERE is_read = 1').run();
+
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'NOTIFICATIONS_READ_DELETED',
+    targetType: 'notification',
+    details: `Deleted ${result.changes} read notification(s).`,
+    req,
+  });
+
+  res.json({ ok: true, deletedCount: result.changes });
+});
+
+router.delete('/notifications/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid notification ID.' });
+    return;
+  }
+  const db = getDb();
+  const result = db.prepare('DELETE FROM notifications WHERE id = ?').run(id);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Notification not found.' });
+    return;
+  }
+
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'NOTIFICATION_DELETED',
+    targetType: 'notification',
+    targetId: id,
+    details: `Deleted notification #${id}.`,
+    req,
+  });
+
   res.json({ ok: true });
 });
 

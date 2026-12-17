@@ -245,51 +245,43 @@ export default function App() {
     );
   }
 
-  if (getFreeSession) {
-    return (
-      <GetFreeContentPage
-        lang={lang}
-        onLangChange={setLang}
-        session={getFreeSession}
-        currentFreeUser={freeStoreUser}
-        pendingReferralCode={pendingReferralCode}
-        onFreeUserAuthenticated={(loggedFreeUser) => {
-          handleClearPendingReferral();
-          setFreeStoreUser(loggedFreeUser);
-        }}
-        onFreeUserLogout={handleFreeUserLogout}
-        onBack={() => setGetFreeSession(null)}
-      />
-    );
-  }
-
-  if (!user) {
-    return (
-      <AuthView
-        lang={lang}
-        onLangChange={setLang}
-        settings={settings}
-        pendingReferralCode={pendingReferralCode}
-        blockedNotice={blockedNotice}
-        onClearBlockedNotice={() => setBlockedNotice(null)}
-        sessionNotice={sessionNotice}
-        onClearSessionNotice={() => setSessionNotice(null)}
-        onLoginSuccess={(loggedUser) => {
-          setBlockedNotice(null);
-          setSessionNotice(null);
-          setGetFreeSession(null);
-          handleClearPendingReferral();
-          setUser(loggedUser);
-        }}
-        onOpenAdmin={() => setMode('admin')}
-        onOpenGetFree={(session) => setGetFreeSession(session)}
-      />
-    );
-  }
-
-  if (user.account_stage !== 'active') {
-    return (
-      <>
+  return (
+    <>
+      {getFreeSession ? (
+        <GetFreeContentPage
+          lang={lang}
+          onLangChange={setLang}
+          session={getFreeSession}
+          currentFreeUser={freeStoreUser}
+          pendingReferralCode={pendingReferralCode}
+          onFreeUserAuthenticated={(loggedFreeUser) => {
+            handleClearPendingReferral();
+            setFreeStoreUser(loggedFreeUser);
+          }}
+          onFreeUserLogout={handleFreeUserLogout}
+          onBack={() => setGetFreeSession(null)}
+        />
+      ) : !user ? (
+        <AuthView
+          lang={lang}
+          onLangChange={setLang}
+          settings={settings}
+          pendingReferralCode={pendingReferralCode}
+          blockedNotice={blockedNotice}
+          onClearBlockedNotice={() => setBlockedNotice(null)}
+          sessionNotice={sessionNotice}
+          onClearSessionNotice={() => setSessionNotice(null)}
+          onLoginSuccess={(loggedUser) => {
+            setBlockedNotice(null);
+            setSessionNotice(null);
+            setGetFreeSession(null);
+            handleClearPendingReferral();
+            setUser(loggedUser);
+          }}
+          onOpenAdmin={() => setMode('admin')}
+          onOpenGetFree={(session) => setGetFreeSession(session)}
+        />
+      ) : user.account_stage !== 'active' ? (
         <ActivationView
           user={user}
           lang={lang}
@@ -298,23 +290,18 @@ export default function App() {
           onActivated={(updatedUser) => setUser(updatedUser)}
           onLogout={handleUserLogout}
         />
-        <SupportChatWidget user={user} lang={lang} />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <StoreView
-        user={user}
-        lang={lang}
-        onLangChange={setLang}
-        settings={settings}
-        onLogout={handleUserLogout}
-        onAccountBlocked={handleAccountBlocked}
-        onSessionExpired={handleSessionExpired}
-      />
-      <SupportChatWidget user={user} lang={lang} />
+      ) : (
+        <StoreView
+          user={user}
+          lang={lang}
+          onLangChange={setLang}
+          settings={settings}
+          onLogout={handleUserLogout}
+          onAccountBlocked={handleAccountBlocked}
+          onSessionExpired={handleSessionExpired}
+        />
+      )}
+      <SupportChatWidget user={user} freeStoreUser={freeStoreUser} lang={lang} />
     </>
   );
 }

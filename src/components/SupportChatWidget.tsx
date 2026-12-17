@@ -1,331 +1,847 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MessageCircle, RefreshCw, Send, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  CheckSquare,
+  Crown,
+  Loader2,
+  MessageSquare,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../api';
-import type { Language, SupportMessageItem, User } from '../types';
+import type {
+  FreeStoreUser,
+  Language,
+  SupportConversationSummary,
+  SupportMessageItem,
+  SupportStoreType,
+  User,
+} from '../types';
 
 interface SupportChatWidgetProps {
-  user: User;
+  user: User | null;
+  freeStoreUser?: FreeStoreUser | null;
   lang: Language;
 }
 
-export function SupportChatWidget({ user, lang }: SupportChatWidgetProps) {
+interface ThreadPayload {
+  ok: boolean;
+  storeType?: SupportStoreType;
+  conversation: SupportConversationSummary | null;
+  messages: SupportMessageItem[];
+  unreadCount: number;
+}
+
+const COPY: Record<
+  Language,
+  {
+    floatingBtn: string;
+    inboxTitle: string;
+    inboxSubtitle: string;
+    vipSectionTitle: string;
+    vipSectionDesc: string;
+    freeSectionTitle: string;
+    freeSectionDesc: string;
+    signInVipHint: string;
+    signInFreeHint: string;
+    openSection: string;
+    backToSections: string;
+    subtitleVip: string;
+    subtitleFree: string;
+    emptyVip: string;
+    emptyFree: string;
+    placeholder: string;
+    send: string;
+    sending: string;
+    youLabel: string;
+    adminLabel: string;
+    select: string;
+    cancelSelect: string;
+    selectAll: string;
+    deselectAll: string;
+    deleteSelected: string;
+    deleteConversation: string;
+    confirmMessagesText: string;
+    confirmConversationText: string;
+    confirmDeleteBtn: string;
+    confirmCancelBtn: string;
+    unreadLabel: string;
+    noMessagesYet: string;
+  }
+> = {
+  en: {
+    floatingBtn: 'Messages',
+    inboxTitle: 'Messages',
+    inboxSubtitle: 'Choose a store inbox below',
+    vipSectionTitle: 'VIP STORE MESSAGES',
+    vipSectionDesc: 'Support & messages for your VIP Store account',
+    freeSectionTitle: 'FREE STORE MESSAGES',
+    freeSectionDesc: 'Support & messages for your FREE Store account',
+    signInVipHint: 'Sign in to VIP STORE to view and send VIP messages.',
+    signInFreeHint: 'Sign in to FREE STORE Rewards to view and send FREE STORE messages.',
+    openSection: 'Open',
+    backToSections: 'Inboxes',
+    subtitleVip: 'VIP Store Support · Instant translation',
+    subtitleFree: 'FREE Store Support · Instant translation',
+    emptyVip: 'Start a conversation with VIP Store support.',
+    emptyFree: 'Start a conversation with FREE Store support.',
+    placeholder: 'Write your message...',
+    send: 'Send',
+    sending: 'Sending...',
+    youLabel: 'You',
+    adminLabel: 'Support',
+    select: 'Select',
+    cancelSelect: 'Done',
+    selectAll: 'Select All',
+    deselectAll: 'Deselect All',
+    deleteSelected: 'Delete Selected',
+    deleteConversation: 'Delete Conversation',
+    confirmMessagesText: 'Are you sure you want to delete the selected messages?',
+    confirmConversationText: 'Are you sure you want to delete this conversation from your inbox?',
+    confirmDeleteBtn: 'DELETE',
+    confirmCancelBtn: 'CANCEL',
+    unreadLabel: 'unread',
+    noMessagesYet: 'No messages yet',
+  },
+  ar: {
+    floatingBtn: 'الرسائل',
+    inboxTitle: 'الرسائل',
+    inboxSubtitle: 'اختر صندوق رسائل المتجر أدناه',
+    vipSectionTitle: 'رسائل متجر VIP',
+    vipSectionDesc: 'الدعم والرسائل الخاصة بحساب متجر VIP',
+    freeSectionTitle: 'رسائل المتجر المجاني',
+    freeSectionDesc: 'الدعم والرسائل الخاصة بحساب المتجر المجاني',
+    signInVipHint: 'سجّل الدخول إلى متجر VIP لعرض رسائل VIP وإرسالها.',
+    signInFreeHint: 'سجّل الدخول إلى مكافآت المتجر المجاني لعرض الرسائل وإرسالها.',
+    openSection: 'فتح',
+    backToSections: 'الأقسام',
+    subtitleVip: 'دعم متجر VIP · ترجمة فورية',
+    subtitleFree: 'دعم المتجر المجاني · ترجمة فورية',
+    emptyVip: 'ابدأ محادثة مع دعم متجر VIP.',
+    emptyFree: 'ابدأ محادثة مع دعم المتجر المجاني.',
+    placeholder: 'اكتب رسالتك هنا...',
+    send: 'إرسال',
+    sending: 'جارٍ الإرسال...',
+    youLabel: 'أنت',
+    adminLabel: 'الدعم',
+    select: 'تحديد',
+    cancelSelect: 'تم',
+    selectAll: 'تحديد الكل',
+    deselectAll: 'إلغاء التحديد',
+    deleteSelected: 'حذف المحدد',
+    deleteConversation: 'حذف المحادثة',
+    confirmMessagesText: 'هل أنت متأكد من حذف الرسائل المحددة؟',
+    confirmConversationText: 'هل أنت متأكد من حذف هذه المحادثة من صندوق الوارد الخاص بك؟',
+    confirmDeleteBtn: 'حذف',
+    confirmCancelBtn: 'إلغاء',
+    unreadLabel: 'غير مقروءة',
+    noMessagesYet: 'لا توجد رسائل بعد',
+  },
+  ru: {
+    floatingBtn: 'Сообщения',
+    inboxTitle: 'Сообщения',
+    inboxSubtitle: 'Выберите раздел сообщений ниже',
+    vipSectionTitle: 'СООБЩЕНИЯ VIP STORE',
+    vipSectionDesc: 'Поддержка и сообщения аккаунта VIP Store',
+    freeSectionTitle: 'СООБЩЕНИЯ FREE STORE',
+    freeSectionDesc: 'Поддержка и сообщения аккаунта FREE Store',
+    signInVipHint: 'Войдите в VIP STORE для просмотра и отправки сообщений VIP.',
+    signInFreeHint: 'Войдите в FREE STORE Rewards для просмотра и отправки сообщений FREE STORE.',
+    openSection: 'Открыть',
+    backToSections: 'Разделы',
+    subtitleVip: 'Поддержка VIP Store · Автоперевод',
+    subtitleFree: 'Поддержка FREE Store · Автоперевод',
+    emptyVip: 'Начните переписку со службой поддержки VIP Store.',
+    emptyFree: 'Начните переписку со службой поддержки FREE Store.',
+    placeholder: 'Напишите сообщение...',
+    send: 'Отправить',
+    sending: 'Отправка...',
+    youLabel: 'Вы',
+    adminLabel: 'Поддержка',
+    select: 'Выбрать',
+    cancelSelect: 'Готово',
+    selectAll: 'Выбрать все',
+    deselectAll: 'Снять выбор',
+    deleteSelected: 'Удалить выбранные',
+    deleteConversation: 'Удалить чат',
+    confirmMessagesText: 'Вы уверены, что хотите удалить выбранные сообщения?',
+    confirmConversationText: 'Вы уверены, что хотите удалить этот чат из вашего списка?',
+    confirmDeleteBtn: 'УДАЛИТЬ',
+    confirmCancelBtn: 'ОТМЕНА',
+    unreadLabel: 'непрочит.',
+    noMessagesYet: 'Сообщений пока нет',
+  },
+};
+
+export function SupportChatWidget({ user, freeStoreUser = null, lang }: SupportChatWidgetProps) {
+  const c = COPY[lang];
   const isRtl = lang === 'ar';
+
   const [open, setOpen] = useState(false);
-  const [messages, setMessages] = useState<SupportMessageItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [activeStore, setActiveStore] = useState<SupportStoreType | null>(null);
+
+  const [vipMessages, setVipMessages] = useState<SupportMessageItem[]>([]);
+  const [vipUnread, setVipUnread] = useState(0);
+  const [freeMessages, setFreeMessages] = useState<SupportMessageItem[]>([]);
+  const [freeUnread, setFreeUnread] = useState(0);
+
+  const [loadingThread, setLoadingThread] = useState(false);
   const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [showOriginalIds, setShowOriginalIds] = useState<Record<number, boolean>>({});
+  const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const sendInFlightRef = useRef(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [confirmAction, setConfirmAction] = useState<'messages' | 'conversation' | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const labels = {
-    buttonTitle:
-      lang === 'ar'
-        ? 'الدعم الفني المباشر'
-        : lang === 'ru'
-        ? 'Служба поддержки'
-        : 'Customer Support',
-    headerTitle:
-      lang === 'ar'
-        ? 'رسائل الدعم الفني'
-        : lang === 'ru'
-        ? 'Чат поддержки'
-        : 'Customer Support',
-    headerSubtitle:
-      lang === 'ar'
-        ? `معرّف VIP: ${user.user_code}`
-        : lang === 'ru'
-        ? `VIP ID: ${user.user_code}`
-        : `VIP ID: ${user.user_code}`,
-    emptyState:
-      lang === 'ar'
-        ? 'أرسل رسالتك مباشرة إلى الإدارة وسنرد عليك هنا تلقائياً بلغتك.'
-        : lang === 'ru'
-        ? 'Напишите ваше сообщение напрямую администратору — ответ придёт прямо сюда.'
-        : 'Send a direct message to our support team. Replies appear right here in your language.',
-    placeholder:
-      lang === 'ar'
-        ? 'اكتب رسالتك هنا...'
-        : lang === 'ru'
-        ? 'Введите сообщение...'
-        : 'Type your message here...',
-    send: lang === 'ar' ? 'إرسال' : lang === 'ru' ? 'Отправить' : 'Send',
-    sending: lang === 'ar' ? 'جارٍ الإرسال...' : lang === 'ru' ? 'Отправка...' : 'Sending...',
-    adminTag: lang === 'ar' ? 'الإدارة' : lang === 'ru' ? 'Администратор' : 'Support',
-    youTag: lang === 'ar' ? 'أنت' : lang === 'ru' ? 'Вы' : 'You',
-    showOriginal:
-      lang === 'ar'
-        ? 'عرض النص الأصلي'
-        : lang === 'ru'
-        ? 'Показать оригинал'
-        : 'View original',
-    hideOriginal:
-      lang === 'ar'
-        ? 'إخفاء النص الأصلي'
-        : lang === 'ru'
-        ? 'Скрыть оригинал'
-        : 'Hide original',
-    close: lang === 'ar' ? 'إغلاق' : lang === 'ru' ? 'Закрыть' : 'Close',
-  };
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const loadThread = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
+  const markStoreRead = useCallback(async (store: SupportStoreType) => {
+    try {
+      const endpoint =
+        store === 'free' ? '/api/support/free/messages/read' : '/api/support/messages/read';
+      await apiRequest(endpoint, { method: 'POST' });
+      if (store === 'free') {
+        setFreeUnread(0);
+      } else {
+        setVipUnread(0);
+      }
+    } catch {
+      // ignore non-fatal read sync errors
+    }
+  }, []);
+
+  const fetchVipThread = useCallback(
+    async (markAsReadIfOpen: boolean) => {
+      if (!user) {
+        setVipMessages([]);
+        setVipUnread(0);
+        return;
+      }
       try {
-        const res = await apiRequest<{
-          messages: SupportMessageItem[];
-          unreadCount: number;
-        }>(`/api/support/messages?lang=${encodeURIComponent(lang)}`);
-        setMessages(res.messages || []);
-        setUnreadCount(res.unreadCount || 0);
-        if (open && (res.unreadCount || 0) > 0) {
-          void apiRequest('/api/support/messages/read', { method: 'POST' })
-            .then(() => setUnreadCount(0))
-            .catch(() => undefined);
+        const res = await apiRequest<ThreadPayload>(
+          `/api/support/messages?lang=${encodeURIComponent(lang)}`
+        );
+        const list = res.messages || [];
+        setVipMessages(list);
+        const unread = res.unreadCount || 0;
+        if (markAsReadIfOpen && open && activeStore === 'vip' && unread > 0) {
+          await markStoreRead('vip');
+        } else {
+          setVipUnread(unread);
         }
       } catch {
-        // Keep existing state quietly on transient poll error
-      } finally {
-        if (!silent) setLoading(false);
+        // ignore background polling error
       }
     },
-    [lang, open]
+    [user, lang, open, activeStore, markStoreRead]
   );
 
-  useEffect(() => {
-    void loadThread(false);
-  }, [loadThread]);
-
-  useEffect(() => {
-    const intervalMs = open ? 8000 : 22000;
-    const id = window.setInterval(() => {
-      void loadThread(true);
-    }, intervalMs);
-    return () => window.clearInterval(id);
-  }, [open, loadThread]);
-
-  useEffect(() => {
-    if (open) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-      if (unreadCount > 0) {
-        void apiRequest('/api/support/messages/read', { method: 'POST' })
-          .then(() => setUnreadCount(0))
-          .catch(() => undefined);
+  const fetchFreeThread = useCallback(
+    async (markAsReadIfOpen: boolean) => {
+      if (!freeStoreUser) {
+        setFreeMessages([]);
+        setFreeUnread(0);
+        return;
       }
-    }
-  }, [open, messages.length, unreadCount]);
-
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
-    if (sendInFlightRef.current || sending) return;
-    const text = draft.trim();
-    if (!text) return;
-
-    sendInFlightRef.current = true;
-    setSending(true);
-    setError(null);
-    try {
-      const res = await apiRequest<{ ok: boolean; message: SupportMessageItem }>(
-        '/api/support/messages',
-        {
-          method: 'POST',
-          body: {
-            supportMessageText: text,
-            lang,
-          },
+      try {
+        const res = await apiRequest<ThreadPayload>(
+          `/api/support/free/messages?lang=${encodeURIComponent(lang)}`
+        );
+        const list = res.messages || [];
+        setFreeMessages(list);
+        const unread = res.unreadCount || 0;
+        if (markAsReadIfOpen && open && activeStore === 'free' && unread > 0) {
+          await markStoreRead('free');
+        } else {
+          setFreeUnread(unread);
         }
-      );
-      setMessages((prev) => [...prev, res.message]);
-      setDraft('');
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : lang === 'ar'
-          ? 'تعذر إرسال الرسالة. يرجى المحاولة مرة أخرى.'
-          : lang === 'ru'
-          ? 'Не удалось отправить сообщение.'
-          : 'Failed to send message.'
-      );
+      } catch {
+        // ignore background polling error
+      }
+    },
+    [freeStoreUser, lang, open, activeStore, markStoreRead]
+  );
+
+  // Sync threads & independent unread counts
+  useEffect(() => {
+    void fetchVipThread(false);
+    void fetchFreeThread(false);
+    const interval = window.setInterval(() => {
+      void fetchVipThread(open && activeStore === 'vip');
+      void fetchFreeThread(open && activeStore === 'free');
+    }, open ? 5000 : 12000);
+    return () => window.clearInterval(interval);
+  }, [fetchVipThread, fetchFreeThread, open, activeStore]);
+
+  // Reset selection state when switching store sections or closing
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setConfirmAction(null);
+    setErrorMsg(null);
+  }, [activeStore, open]);
+
+  // Scroll to bottom when active store messages change
+  const currentMessages = activeStore === 'free' ? freeMessages : activeStore === 'vip' ? vipMessages : [];
+  useEffect(() => {
+    if (open && activeStore && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [open, activeStore, currentMessages.length]);
+
+  async function handleOpenWidget() {
+    setOpen(true);
+    setErrorMsg(null);
+    setLoadingThread(true);
+    try {
+      await Promise.all([fetchVipThread(false), fetchFreeThread(false)]);
     } finally {
-      setSending(false);
-      sendInFlightRef.current = false;
+      setLoadingThread(false);
     }
   }
 
+  async function handleEnterStoreSection(store: SupportStoreType) {
+    setActiveStore(store);
+    setErrorMsg(null);
+    setLoadingThread(true);
+    try {
+      if (store === 'vip') {
+        await fetchVipThread(false);
+        if (user) {
+          await markStoreRead('vip');
+        }
+      } else {
+        await fetchFreeThread(false);
+        if (freeStoreUser) {
+          await markStoreRead('free');
+        }
+      }
+    } finally {
+      setLoadingThread(false);
+    }
+  }
+
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeStore) return;
+    const isSignedIn = activeStore === 'free' ? Boolean(freeStoreUser) : Boolean(user);
+    if (!isSignedIn) return;
+
+    const clean = draft.trim();
+    if (!clean || sending) return;
+
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      const endpoint =
+        activeStore === 'free' ? '/api/support/free/messages' : '/api/support/messages';
+      const res = await apiRequest<{ ok: boolean; message: SupportMessageItem }>(endpoint, {
+        method: 'POST',
+        body: { supportMessageText: clean, lang },
+      });
+      if (res.message) {
+        if (activeStore === 'free') {
+          setFreeMessages((prev) => [...prev, res.message]);
+        } else {
+          setVipMessages((prev) => [...prev, res.message]);
+        }
+      }
+      setDraft('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send message.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function toggleSelectMessage(id: number) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAll() {
+    if (selectedIds.length === currentMessages.length && currentMessages.length > 0) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(currentMessages.map((m) => m.id));
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!activeStore || !confirmAction || deleting) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    try {
+      if (confirmAction === 'messages') {
+        const endpoint =
+          activeStore === 'free'
+            ? '/api/support/free/messages/delete'
+            : '/api/support/messages/delete';
+        const res = await apiRequest<{
+          ok: boolean;
+          messages: SupportMessageItem[];
+          unreadCount: number;
+        }>(endpoint, {
+          method: 'POST',
+          body: { messageIds: selectedIds },
+        });
+        if (activeStore === 'free') {
+          setFreeMessages(res.messages || []);
+          setFreeUnread(res.unreadCount || 0);
+        } else {
+          setVipMessages(res.messages || []);
+          setVipUnread(res.unreadCount || 0);
+        }
+        setSelectedIds([]);
+        setSelectionMode(false);
+      } else {
+        const endpoint =
+          activeStore === 'free' ? '/api/support/free/conversation' : '/api/support/conversation';
+        await apiRequest(endpoint, { method: 'DELETE' });
+        if (activeStore === 'free') {
+          setFreeMessages([]);
+          setFreeUnread(0);
+        } else {
+          setVipMessages([]);
+          setVipUnread(0);
+        }
+        setSelectedIds([]);
+        setSelectionMode(false);
+      }
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete messages.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const combinedUnread = (user ? vipUnread : 0) + (freeStoreUser ? freeUnread : 0);
+  const canSendInActiveStore =
+    activeStore === 'vip' ? Boolean(user) : activeStore === 'free' ? Boolean(freeStoreUser) : false;
+
+  const vipLastMessage =
+    vipMessages.length > 0
+      ? vipMessages[vipMessages.length - 1].sender_role === 'admin'
+        ? vipMessages[vipMessages.length - 1].translated_text ||
+          vipMessages[vipMessages.length - 1].original_text
+        : vipMessages[vipMessages.length - 1].original_text
+      : '';
+
+  const freeLastMessage =
+    freeMessages.length > 0
+      ? freeMessages[freeMessages.length - 1].sender_role === 'admin'
+        ? freeMessages[freeMessages.length - 1].translated_text ||
+          freeMessages[freeMessages.length - 1].original_text
+        : freeMessages[freeMessages.length - 1].original_text
+      : '';
+
   return (
-    <div dir={isRtl ? 'rtl' : 'ltr'} className="fixed bottom-5 end-5 z-40">
-      {open && (
-        <div className="mb-3 w-[calc(100vw-2.25rem)] sm:w-96 max-h-[76vh] bg-white border border-[#D4AF37] rounded-2xl shadow-[0_18px_45px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden">
+    <div
+      dir={isRtl ? 'rtl' : 'ltr'}
+      className="fixed bottom-[max(0.85rem,env(safe-area-inset-bottom))] end-[max(0.85rem,env(safe-area-inset-right))] z-40"
+    >
+      {!open ? (
+        <button
+          type="button"
+          onClick={handleOpenWidget}
+          aria-label={c.floatingBtn}
+          className="relative inline-flex items-center gap-2 min-h-[46px] px-4 py-2.5 rounded-full bg-[#000000] hover:bg-[#141414] border border-[#D4AF37] text-white font-semibold text-xs sm:text-sm shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition-transform hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
+        >
+          <MessageSquare className="w-4 h-4 text-[#D4AF37] shrink-0" />
+          <span className="whitespace-nowrap">{c.floatingBtn}</span>
+          {combinedUnread > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#DC2626] text-white text-[11px] font-bold font-mono-tabular">
+              {combinedUnread > 99 ? '99+' : combinedUnread}
+            </span>
+          )}
+        </button>
+      ) : (
+        <div
+          role="dialog"
+          aria-label={c.inboxTitle}
+          className="w-[calc(100vw-1.5rem)] max-w-[390px] sm:w-96 h-[78dvh] max-h-[540px] bg-white border border-[#D4AF37] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        >
           {/* Header */}
-          <div className="bg-black text-[#ECD06F] px-4 py-3.5 border-b border-[#292317] flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <MessageCircle className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                <h3 className="text-sm font-bold truncate">{labels.headerTitle}</h3>
+          <div className="bg-[#000000] border-b border-[#D4AF37]/60 px-3.5 py-3 flex items-center justify-between gap-2 text-white shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              {activeStore ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveStore(null)}
+                  className="p-1.5 rounded-lg bg-[#1A1A1A] hover:bg-[#2A2A2A] text-[#D4AF37] transition-colors shrink-0 cursor-pointer"
+                  aria-label={c.backToSections}
+                >
+                  <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-[#171717] border border-[#D4AF37] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4 text-[#D4AF37]" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="text-sm font-bold text-white truncate">
+                    {activeStore === 'vip'
+                      ? c.vipSectionTitle
+                      : activeStore === 'free'
+                      ? c.freeSectionTitle
+                      : c.inboxTitle}
+                  </p>
+                  {!activeStore && combinedUnread > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#DC2626] text-white text-[10px] font-bold font-mono-tabular">
+                      {combinedUnread}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#E5C97B] truncate">
+                  {activeStore === 'vip'
+                    ? c.subtitleVip
+                    : activeStore === 'free'
+                    ? c.subtitleFree
+                    : c.inboxSubtitle}
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-[#BFA043] font-mono-tabular truncate">
-                {labels.headerSubtitle} · {user.username}
-              </p>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => void loadThread(false)}
-                aria-label="Refresh"
-                className="p-1.5 rounded-lg text-[#D4AF37] hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label={labels.close}
-                className="p-1.5 rounded-lg text-[#D4AF37] hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#FCFBF7] min-h-[240px] max-h-[48vh]">
-            {loading && messages.length === 0 ? (
-              <div className="h-40 flex items-center justify-center">
-                <div className="w-6 h-6 rounded-full border-2 border-[#E8DFC8] border-t-[#1D4ED8] animate-spin" />
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="p-4 rounded-xl border border-[#E8DFC8] bg-white text-xs text-[#8C6D1F] leading-relaxed text-center my-6">
-                {labels.emptyState}
-              </div>
-            ) : (
-              messages.map((msg) => {
-                const isUser = msg.sender_role === 'user';
-                const displayText = isUser
-                  ? msg.original_text
-                  : msg.translated_text || msg.original_text;
-                const hasDistinctOriginal =
-                  !isUser &&
-                  Boolean(msg.translated_text) &&
-                  msg.translated_text!.trim() !== msg.original_text.trim();
-                const originalVisible = Boolean(showOriginalIds[msg.id]);
+          {/* Hub View: Separated VIP STORE & FREE STORE Sections */}
+          {!activeStore ? (
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#FCFBF7]">
+              {loadingThread && (
+                <div className="flex items-center justify-center py-2 text-xs text-[#8C6D1F]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin me-1.5" />
+                  <span>...</span>
+                </div>
+              )}
 
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-[13px] leading-relaxed shadow-xs ${
-                        isUser
-                          ? 'bg-[#1D4ED8] text-white rounded-ee-sm'
-                          : 'bg-white border border-[#DFD2B2] text-[#5F4509] rounded-es-sm'
-                      }`}
-                    >
-                      <div
-                        className={`text-[10px] font-bold mb-1 ${
-                          isUser ? 'text-blue-100' : 'text-[#A68942]'
-                        }`}
-                      >
-                        {isUser ? labels.youTag : labels.adminTag}
-                      </div>
-                      <p className="whitespace-pre-wrap break-words">{displayText}</p>
+              {/* SECTION A: VIP STORE MESSAGES */}
+              <button
+                type="button"
+                onClick={() => void handleEnterStoreSection('vip')}
+                className="w-full text-start p-3.5 rounded-xl bg-white border border-[#D4AF37] hover:bg-[#FAF7EE] transition-colors shadow-sm cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-lg bg-[#000000] border border-[#D4AF37] flex items-center justify-center shrink-0">
+                      <Crown className="w-4 h-4 text-[#D4AF37]" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold tracking-wide text-[#5F4509]">
+                        {c.vipSectionTitle}
+                      </p>
+                      <p className="text-[11px] text-[#8C6D1F] mt-0.5 line-clamp-1">
+                        {c.vipSectionDesc}
+                      </p>
+                    </div>
+                  </div>
+                  {user && vipUnread > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-[#DC2626] text-white text-[11px] font-bold font-mono-tabular shrink-0">
+                      {vipUnread > 99 ? '99+' : vipUnread}
+                    </span>
+                  )}
+                </div>
 
-                      {hasDistinctOriginal && (
-                        <div className="mt-2 pt-1.5 border-t border-[#EFE7D4]">
+                <div className="mt-2.5 pt-2.5 border-t border-[#EFE7D4] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#7A5B11] truncate min-w-0">
+                    {!user
+                      ? c.signInVipHint
+                      : vipLastMessage
+                      ? vipLastMessage
+                      : c.noMessagesYet}
+                  </span>
+                  <span className="font-bold text-[#1D4ED8] shrink-0">{c.openSection}</span>
+                </div>
+              </button>
+
+              {/* SECTION B: FREE STORE MESSAGES */}
+              <button
+                type="button"
+                onClick={() => void handleEnterStoreSection('free')}
+                className="w-full text-start p-3.5 rounded-xl bg-white border border-[#E2D6B8] hover:border-[#D4AF37] hover:bg-[#FAF7EE] transition-colors shadow-sm cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-lg bg-[#1E3A8A] border border-[#93C5FD] flex items-center justify-center shrink-0">
+                      <Sparkles className="w-4 h-4 text-[#FDE047]" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold tracking-wide text-[#1E3A8A]">
+                        {c.freeSectionTitle}
+                      </p>
+                      <p className="text-[11px] text-[#64748B] mt-0.5 line-clamp-1">
+                        {c.freeSectionDesc}
+                      </p>
+                    </div>
+                  </div>
+                  {freeStoreUser && freeUnread > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-[#DC2626] text-white text-[11px] font-bold font-mono-tabular shrink-0">
+                      {freeUnread > 99 ? '99+' : freeUnread}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-2.5 pt-2.5 border-t border-[#EFE7D4] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#475569] truncate min-w-0">
+                    {!freeStoreUser
+                      ? c.signInFreeHint
+                      : freeLastMessage
+                      ? freeLastMessage
+                      : c.noMessagesYet}
+                  </span>
+                  <span className="font-bold text-[#1D4ED8] shrink-0">{c.openSection}</span>
+                </div>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Action Toolbar inside Store Thread */}
+              {canSendInActiveStore && currentMessages.length > 0 && (
+                <div className="px-3 py-2 bg-[#FAF7EE] border-b border-[#EFE7D4] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  {selectionMode ? (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={toggleSelectAll}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E2D6B8] bg-white text-[11px] font-semibold text-[#5F4509] hover:bg-[#F5EFE0] cursor-pointer"
+                        >
+                          {selectedIds.length === currentMessages.length ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-[#8C6D1F]" />
+                          )}
+                          <span>
+                            {selectedIds.length === currentMessages.length
+                              ? c.deselectAll
+                              : c.selectAll}
+                          </span>
+                        </button>
+
+                        {selectedIds.length > 0 && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setShowOriginalIds((prev) => ({
-                                ...prev,
-                                [msg.id]: !prev[msg.id],
-                              }))
-                            }
-                            className="text-[10px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                            onClick={() => setConfirmAction('messages')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
                           >
-                            {originalVisible ? labels.hideOriginal : labels.showOriginal}
+                            <Trash2 className="w-3 h-3" />
+                            <span>
+                              {c.deleteSelected} ({selectedIds.length})
+                            </span>
                           </button>
-                          {originalVisible && (
-                            <p className="mt-1 text-[11px] text-[#8C6D1F] whitespace-pre-wrap break-words">
-                              {msg.original_text}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <span className="mt-1 px-1 text-[10px] text-[#A68942] font-mono-tabular">
-                      {new Date(msg.created_at).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-            <div ref={bottomRef} />
-          </div>
+                        )}
+                      </div>
 
-          {/* Input */}
-          <form
-            onSubmit={handleSend}
-            className="p-3 border-t border-[#E8DFC8] bg-white space-y-2"
-          >
-            {error && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-medium">
-                {error}
-              </div>
-            )}
-            <div className="flex items-end gap-2">
-              <textarea
-                rows={2}
-                maxLength={2000}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend(e);
-                  }
-                }}
-                placeholder={labels.placeholder}
-                className="flex-1 resize-none px-3 py-2 text-xs sm:text-sm bg-[#FCFBF7] border border-[#DFD2B2] rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-              />
-              <button
-                type="submit"
-                disabled={sending || !draft.trim()}
-                aria-label={labels.send}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectionMode(false);
+                          setSelectedIds([]);
+                        }}
+                        className="text-[11px] font-semibold text-[#8C6D1F] hover:text-[#5F4509] cursor-pointer"
+                      >
+                        {c.cancelSelect}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSelectionMode(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E2D6B8] bg-white hover:bg-[#F5EFE0] text-[11px] font-semibold text-[#5F4509] cursor-pointer"
+                      >
+                        <CheckSquare className="w-3.5 h-3.5 text-[#8C6D1F]" />
+                        <span>{c.select}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction('conversation')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{c.deleteConversation}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Messages Body */}
+              <div
+                ref={scrollRef}
+                className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#FCFBF7]"
               >
-                <Send className="w-4 h-4" />
-                <span className="hidden sm:inline">{sending ? labels.sending : labels.send}</span>
-              </button>
-            </div>
-          </form>
+                {!canSendInActiveStore ? (
+                  <div className="p-4 rounded-xl bg-white border border-[#E8DFC8] text-center space-y-2 my-6">
+                    <p className="text-xs font-semibold text-[#5F4509]">
+                      {activeStore === 'vip' ? c.signInVipHint : c.signInFreeHint}
+                    </p>
+                  </div>
+                ) : loadingThread && currentMessages.length === 0 ? (
+                  <div className="flex items-center justify-center h-full text-xs text-[#8C6D1F]">
+                    <Loader2 className="w-4 h-4 animate-spin me-2" />
+                    <span>...</span>
+                  </div>
+                ) : currentMessages.length === 0 ? (
+                  <div className="text-center py-8 px-3">
+                    <p className="text-xs text-[#8C6D1F]">
+                      {activeStore === 'free' ? c.emptyFree : c.emptyVip}
+                    </p>
+                  </div>
+                ) : (
+                  currentMessages.map((msg) => {
+                    const isUser = msg.sender_role === 'user';
+                    const displayText = isUser
+                      ? msg.original_text
+                      : msg.translated_text || msg.original_text;
+                    const isSelected = selectedIds.includes(msg.id);
+
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex items-start gap-2 ${
+                          isUser ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        {selectionMode && (
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectMessage(msg.id)}
+                            aria-label="Select message"
+                            className={`mt-2 w-5 h-5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+                                : 'bg-white border-[#C4B48B] text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <div
+                          onClick={selectionMode ? () => toggleSelectMessage(msg.id) : undefined}
+                          className={`max-w-[82%] rounded-xl px-3 py-2 text-xs shadow-sm border ${
+                            selectionMode ? 'cursor-pointer' : ''
+                          } ${
+                            isSelected
+                              ? 'ring-2 ring-[#1D4ED8]'
+                              : ''
+                          } ${
+                            isUser
+                              ? 'bg-[#1D4ED8] text-white border-[#1E40AF]'
+                              : 'bg-white text-[#4A3506] border-[#E8DFC8]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-0.5 text-[10px] opacity-80">
+                            <span className="font-semibold">
+                              {isUser ? c.youLabel : c.adminLabel}
+                            </span>
+                            <span className="font-mono-tabular">
+                              {new Date(msg.created_at).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap break-words leading-relaxed">
+                            {displayText}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {errorMsg && (
+                <div className="px-3.5 py-2 bg-red-50 border-t border-red-200 text-[11px] text-red-700 shrink-0">
+                  {errorMsg}
+                </div>
+              )}
+
+              {/* Confirmation Prompt Overlay */}
+              {confirmAction && (
+                <div className="px-3.5 py-3 bg-[#FFFBEB] border-t border-[#FDE68A] space-y-2.5 shrink-0">
+                  <p className="text-xs font-semibold text-[#78350F]">
+                    {confirmAction === 'messages'
+                      ? c.confirmMessagesText
+                      : c.confirmConversationText}
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3 py-1.5 rounded-lg border border-[#E2D6B8] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer"
+                    >
+                      {c.confirmCancelBtn}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={handleConfirmDelete}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{c.confirmDeleteBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Composer */}
+              {canSendInActiveStore && (
+                <form
+                  onSubmit={handleSend}
+                  className="p-2.5 border-t border-[#EFE7D4] bg-white flex items-end gap-2 shrink-0"
+                >
+                  <textarea
+                    rows={1}
+                    maxLength={2000}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSend(e);
+                      }
+                    }}
+                    placeholder={c.placeholder}
+                    className="flex-1 min-w-0 resize-none px-3 py-2 border border-[#E8DFC8] rounded-xl text-xs focus:border-[#1D4ED8] focus:outline-none max-h-24"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || !draft.trim()}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold disabled:opacity-50 shrink-0 cursor-pointer"
+                  >
+                    {sending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>{sending ? c.sending : c.send}</span>
+                  </button>
+                </form>
+              )}
+            </>
+          )}
         </div>
       )}
-
-      {/* Floating Trigger Button */}
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-label={labels.buttonTitle}
-        className="relative inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-2xl bg-black hover:bg-[#1A150B] text-[#ECD06F] border border-[#D4AF37] shadow-[0_10px_28px_rgba(0,0,0,0.28)] transition-all cursor-pointer"
-      >
-        <MessageCircle className="w-5 h-5 text-[#D4AF37]" />
-        <span className="hidden sm:inline text-xs font-bold tracking-wide">
-          {labels.buttonTitle}
-        </span>
-        {unreadCount > 0 && (
-          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#1D4ED8] text-white text-[11px] font-bold font-mono-tabular flex items-center justify-center">
-            {unreadCount}
-          </span>
-        )}
-      </button>
     </div>
   );
 }

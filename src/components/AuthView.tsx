@@ -431,7 +431,7 @@ export function AuthView({
               <div
                 dir="ltr"
                 aria-label="Mobile App Downloads"
-                className="mt-3.5 flex items-center justify-center gap-2 flex-nowrap"
+                className="mt-3.5 flex items-center justify-center gap-2 flex-wrap"
               >
                 {appleDownloadHref && (
                   <a
@@ -637,7 +637,7 @@ export function AuthView({
                       setRegRequestId(makeClientRequestId());
                       setActiveModal('register');
                     }}
-                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-black hover:bg-[#1E1A10] text-[#E5B83B] border border-[#D4AF37] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 sm:px-4 rounded-lg bg-black hover:bg-[#1E1A10] text-[#E5B83B] border border-[#D4AF37] text-xs sm:text-sm font-semibold text-center leading-snug transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4 shrink-0" />
                     <span>{unifiedCreateRequestLabel}</span>
@@ -654,7 +654,7 @@ export function AuthView({
                     setForgotDone(false);
                     setActiveModal('forgot');
                   }}
-                  className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold leading-snug transition-colors cursor-pointer"
                 >
                   {t.forgotPassword}
                 </button>
@@ -774,10 +774,10 @@ export function AuthView({
       </section>
 
       {/* Footer Contact Info */}
-      <footer className="relative z-10 border-t border-[#E8DFC8] bg-white/92 backdrop-blur-sm px-4 sm:px-8 py-5">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9A7B2C]">
+      <footer className="relative z-10 border-t border-[#E8DFC8] bg-white/92 backdrop-blur-sm px-4 sm:px-8 pt-5 pb-20 sm:pb-5">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9A7B2C] text-center sm:text-start">
           <span>{settings.store_contact_info || t.storeName}</span>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
             {settings.telegram_link && (
               <a
                 href={settings.telegram_link}
@@ -923,12 +923,12 @@ export function AuthView({
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
                     {t.whatsappNumber}
                   </label>
-                  <div dir="ltr" className="grid grid-cols-12 gap-2">
+                  <div dir="ltr" className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                     <select
                       aria-label="Country Calling Code"
                       value={regCountryCode}
                       onChange={(e) => setRegCountryCode(e.target.value)}
-                      className="col-span-5 px-2.5 py-2.5 text-xs sm:text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="sm:col-span-5 px-2.5 py-2.5 text-xs sm:text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     >
                       {COUNTRY_CALLING_CODES.map((c) => (
                         <option key={`${c.code}-${c.dial}`} value={c.dial}>
@@ -946,7 +946,7 @@ export function AuthView({
                       value={regWhatsappLocal}
                       onChange={(e) => setRegWhatsappLocal(e.target.value)}
                       placeholder="501234567"
-                      className="col-span-7 px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      className="sm:col-span-7 px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
                   </div>
                   <p className="mt-1.5 text-[11px] text-[#9A7B2C]">

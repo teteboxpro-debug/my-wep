@@ -721,7 +721,7 @@ export function BalancePortal({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold tracking-wide transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
                 active
                   ? 'bg-[#1D4ED8] text-white'
                   : 'bg-[#FCFBF7] border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#F5EEDB]'
@@ -1248,8 +1248,8 @@ export function BalancePortal({
                         <div className="text-[11px] font-bold uppercase text-[#9A7B2C] mb-1">
                           Receiving Wallet Address ({activeCryptoOrder.network})
                         </div>
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 px-2.5 py-1.5 rounded bg-[#FCFBF7] border border-[#DFD2B2] font-mono-tabular text-xs text-[#5F4509] break-all">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <code className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#FCFBF7] border border-[#DFD2B2] font-mono-tabular text-xs text-[#5F4509] break-all">
                             {activeCryptoOrder.receiving_wallet_address}
                           </code>
                           <button
@@ -1260,7 +1260,7 @@ export function BalancePortal({
                                 `wallet-${activeCryptoOrder.order_uid}`
                               )
                             }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold shrink-0 cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold shrink-0 cursor-pointer"
                           >
                             {copiedKey === `wallet-${activeCryptoOrder.order_uid}` ? (
                               <Check className="w-3.5 h-3.5" />
@@ -1276,8 +1276,8 @@ export function BalancePortal({
                         <div className="text-[11px] font-bold uppercase text-[#9A7B2C] mb-1">
                           Unique Memo / Reference (Include in transfer comment/memo)
                         </div>
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 px-2.5 py-1.5 rounded bg-[#FCFBF7] border border-[#DFD2B2] font-mono-tabular text-xs font-bold text-[#5F4509]">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <code className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#FCFBF7] border border-[#DFD2B2] font-mono-tabular text-xs font-bold text-[#5F4509] break-all">
                             {activeCryptoOrder.payment_memo}
                           </code>
                           <button
@@ -1288,7 +1288,7 @@ export function BalancePortal({
                                 `memo-${activeCryptoOrder.order_uid}`
                               )
                             }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-bold shrink-0 cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs font-bold shrink-0 cursor-pointer"
                           >
                             {copiedKey === `memo-${activeCryptoOrder.order_uid}` ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />

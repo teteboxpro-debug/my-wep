@@ -2,15 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CheckSquare,
+  Crown,
   Languages,
+  Loader2,
   MessageSquare,
   RefreshCw,
   Search,
   Send,
+  Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../api';
-import type { Language, SupportConversationSummary, SupportMessageItem } from '../types';
+import type {
+  Language,
+  SupportConversationSummary,
+  SupportMessageItem,
+  SupportStoreType,
+} from '../types';
 
 interface AdminMessagesPanelProps {
   lang: Language;
@@ -18,13 +28,26 @@ interface AdminMessagesPanelProps {
   onNotify: (type: 'ok' | 'err', text: string) => void;
 }
 
+type ConfirmTarget =
+  | { kind: 'single'; messageId: number }
+  | { kind: 'bulk'; messageIds: number[] }
+  | { kind: 'conversation'; convId: number };
+
 export function AdminMessagesPanel({
   lang,
   onUnreadCountChange,
   onNotify,
 }: AdminMessagesPanelProps) {
   const isAr = lang === 'ar';
-  const tr = (en: string, ar: string) => (isAr ? ar : en);
+  const isRu = lang === 'ru';
+  const tr = useCallback(
+    (en: string, ar: string, ru?: string) => (isAr ? ar : isRu && ru ? ru : en),
+    [isAr, isRu]
+  );
+
+  const [storeTab, setStoreTab] = useState<SupportStoreType>('vip');
+  const [vipUnread, setVipUnread] = useState(0);
+  const [freeUnread, setFreeUnread] = useState(0);
 
   const [conversations, setConversations] = useState<SupportConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -37,31 +60,53 @@ export function AdminMessagesPanel({
   const [replyDraft, setReplyDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [showOriginalIds, setShowOriginalIds] = useState<Record<number, boolean>>({});
-  const [confirmDeleteConv, setConfirmDeleteConv] = useState(false);
+
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<number[]>([]);
+  const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const replyLockRef = useRef(false);
+
+  const syncCounts = useCallback(
+    (totalUnread?: number, nextVip?: number, nextFree?: number) => {
+      if (typeof nextVip === 'number') setVipUnread(nextVip);
+      if (typeof nextFree === 'number') setFreeUnread(nextFree);
+      if (typeof totalUnread === 'number') onUnreadCountChange(totalUnread);
+    },
+    [onUnreadCountChange]
+  );
 
   const loadConversations = useCallback(
     async (silent = false) => {
       if (!silent) setLoadingList(true);
       try {
-        const qParam = search.trim() ? `?q=${encodeURIComponent(search.trim())}` : '';
+        const params = new URLSearchParams();
+        params.set('storeType', storeTab);
+        if (search.trim()) params.set('q', search.trim());
         const res = await apiRequest<{
           conversations: SupportConversationSummary[];
           totalUnread: number;
-        }>(`/api/admin/support/conversations${qParam}`);
+          vipUnread?: number;
+          freeUnread?: number;
+        }>(`/api/admin/support/conversations?${params.toString()}`);
         setConversations(res.conversations || []);
-        onUnreadCountChange(res.totalUnread || 0);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
       } catch (err) {
         if (!silent) {
-          onNotify('err', err instanceof Error ? err.message : tr('Failed to load messages.', 'فشل تحميل الرسائل.'));
+          onNotify(
+            'err',
+            err instanceof Error
+              ? err.message
+              : tr('Failed to load messages.', 'فشل تحميل الرسائل.', 'Не удалось загрузить сообщения.')
+          );
         }
       } finally {
         if (!silent) setLoadingList(false);
       }
     },
-    [search, onUnreadCountChange, onNotify]
+    [storeTab, search, syncCounts, onNotify, tr]
   );
 
   const loadConversationDetail = useCallback(
@@ -72,22 +117,29 @@ export function AdminMessagesPanel({
           conversation: SupportConversationSummary;
           messages: SupportMessageItem[];
           totalUnread: number;
+          vipUnread?: number;
+          freeUnread?: number;
         }>(`/api/admin/support/conversations/${convId}?markRead=${markRead ? '1' : '0'}`);
         setSelectedConv(res.conversation);
         setMessages(res.messages || []);
-        onUnreadCountChange(res.totalUnread || 0);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
         setConversations((prev) =>
           prev.map((c) => (c.id === convId ? { ...c, unread_for_admin: 0 } : c))
         );
       } catch (err) {
         if (!silent) {
-          onNotify('err', err instanceof Error ? err.message : tr('Failed to open conversation.', 'تعذر فتح المحادثة.'));
+          onNotify(
+            'err',
+            err instanceof Error
+              ? err.message
+              : tr('Failed to open conversation.', 'تعذر فتح المحادثة.', 'Не удалось открыть чат.')
+          );
         }
       } finally {
         if (!silent) setLoadingThread(false);
       }
     },
-    [onUnreadCountChange, onNotify]
+    [syncCounts, onNotify, tr]
   );
 
   useEffect(() => {
@@ -106,11 +158,16 @@ export function AdminMessagesPanel({
 
   useEffect(() => {
     if (selectedId) {
-      setConfirmDeleteConv(false);
+      setSelectionMode(false);
+      setSelectedMsgIds([]);
+      setConfirmTarget(null);
       void loadConversationDetail(selectedId, true, false);
     } else {
       setSelectedConv(null);
       setMessages([]);
+      setSelectionMode(false);
+      setSelectedMsgIds([]);
+      setConfirmTarget(null);
     }
   }, [selectedId, loadConversationDetail]);
 
@@ -118,13 +175,26 @@ export function AdminMessagesPanel({
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  function handleSwitchStoreTab(nextTab: SupportStoreType) {
+    if (nextTab === storeTab) return;
+    setStoreTab(nextTab);
+    setSelectedId(null);
+    setSelectedConv(null);
+    setMessages([]);
+    setSelectionMode(false);
+    setSelectedMsgIds([]);
+    setConfirmTarget(null);
+  }
+
   async function handleMarkRead(convId: number) {
     try {
-      const res = await apiRequest<{ ok: boolean; totalUnread: number }>(
-        `/api/admin/support/conversations/${convId}/read`,
-        { method: 'POST' }
-      );
-      onUnreadCountChange(res.totalUnread || 0);
+      const res = await apiRequest<{
+        ok: boolean;
+        totalUnread: number;
+        vipUnread?: number;
+        freeUnread?: number;
+      }>(`/api/admin/support/conversations/${convId}/read`, { method: 'POST' });
+      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
       setConversations((prev) =>
         prev.map((c) => (c.id === convId ? { ...c, unread_for_admin: 0 } : c))
       );
@@ -148,52 +218,109 @@ export function AdminMessagesPanel({
         conversation: SupportConversationSummary;
         message: SupportMessageItem;
         totalUnread: number;
+        vipUnread?: number;
+        freeUnread?: number;
       }>(`/api/admin/support/conversations/${selectedId}/reply`, {
         method: 'POST',
         body: { supportMessageText: text },
       });
       setMessages((prev) => [...prev, res.message]);
       setSelectedConv(res.conversation);
-      onUnreadCountChange(res.totalUnread || 0);
+      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
       setReplyDraft('');
       void loadConversations(true);
     } catch (err) {
-      onNotify('err', err instanceof Error ? err.message : tr('Failed to send reply.', 'فشل إرسال الرد.'));
+      onNotify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Failed to send reply.', 'فشل إرسال الرد.', 'Не удалось отправить ответ.')
+      );
     } finally {
       setSending(false);
       replyLockRef.current = false;
     }
   }
 
-  async function handleDeleteMessage(messageId: number) {
-    try {
-      const res = await apiRequest<{ ok: boolean; totalUnread: number }>(
-        `/api/admin/support/messages/${messageId}`,
-        { method: 'DELETE' }
-      );
-      onUnreadCountChange(res.totalUnread || 0);
-      setMessages((prev) => prev.filter((m) => m.id !== messageId));
-      void loadConversations(true);
-    } catch (err) {
-      onNotify('err', err instanceof Error ? err.message : 'Failed to delete message.');
+  function toggleMsgSelected(id: number) {
+    setSelectedMsgIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllMsgs() {
+    if (selectedMsgIds.length === messages.length && messages.length > 0) {
+      setSelectedMsgIds([]);
+    } else {
+      setSelectedMsgIds(messages.map((m) => m.id));
     }
   }
 
-  async function handleDeleteConversation(convId: number) {
+  async function handleExecuteConfirmedDelete() {
+    if (!confirmTarget || deleting) return;
+    setDeleting(true);
     try {
-      const res = await apiRequest<{ ok: boolean; totalUnread: number }>(
-        `/api/admin/support/conversations/${convId}`,
-        { method: 'DELETE' }
-      );
-      onUnreadCountChange(res.totalUnread || 0);
-      setSelectedId(null);
-      setSelectedConv(null);
-      setMessages([]);
-      setConfirmDeleteConv(false);
-      await loadConversations(true);
-      onNotify('ok', tr('Conversation deleted.', 'تم حذف المحادثة.'));
+      if (confirmTarget.kind === 'single') {
+        const res = await apiRequest<{
+          ok: boolean;
+          totalUnread: number;
+          vipUnread?: number;
+          freeUnread?: number;
+        }>(`/api/admin/support/messages/${confirmTarget.messageId}`, { method: 'DELETE' });
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        setMessages((prev) => prev.filter((m) => m.id !== confirmTarget.messageId));
+        setSelectedMsgIds((prev) => prev.filter((id) => id !== confirmTarget.messageId));
+        await loadConversations(true);
+        onNotify('ok', tr('Message deleted.', 'تم حذف الرسالة.', 'Сообщение удалено.'));
+      } else if (confirmTarget.kind === 'bulk') {
+        const res = await apiRequest<{
+          ok: boolean;
+          deletedCount: number;
+          totalUnread: number;
+          vipUnread?: number;
+          freeUnread?: number;
+        }>('/api/admin/support/messages/delete', {
+          method: 'POST',
+          body: { messageIds: confirmTarget.messageIds },
+        });
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        const delSet = new Set(confirmTarget.messageIds);
+        setMessages((prev) => prev.filter((m) => !delSet.has(m.id)));
+        setSelectedMsgIds([]);
+        setSelectionMode(false);
+        await loadConversations(true);
+        onNotify(
+          'ok',
+          tr('Selected messages deleted.', 'تم حذف الرسائل المحددة.', 'Выбранные сообщения удалены.')
+        );
+      } else {
+        const res = await apiRequest<{
+          ok: boolean;
+          totalUnread: number;
+          vipUnread?: number;
+          freeUnread?: number;
+        }>(`/api/admin/support/conversations/${confirmTarget.convId}`, {
+          method: 'DELETE',
+        });
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        setSelectedId(null);
+        setSelectedConv(null);
+        setMessages([]);
+        setSelectionMode(false);
+        setSelectedMsgIds([]);
+        await loadConversations(true);
+        onNotify('ok', tr('Conversation deleted.', 'تم حذف المحادثة.', 'Чат удален.'));
+      }
+      setConfirmTarget(null);
     } catch (err) {
-      onNotify('err', err instanceof Error ? err.message : 'Failed to delete conversation.');
+      onNotify(
+        'err',
+        err instanceof Error
+          ? err.message
+          : tr('Delete operation failed.', 'فشلت عملية الحذف.', 'Ошибка удаления.')
+      );
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -212,12 +339,13 @@ export function AdminMessagesPanel({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
-            {tr('CUSTOMER SUPPORT MESSAGES 💬', 'رسائل الدعم الفني 💬')}
+            {tr('CUSTOMER SUPPORT MESSAGES 💬', 'رسائل الدعم الفني 💬', 'СООБЩЕНИЯ ПОДДЕРЖКИ 💬')}
           </h1>
           <p className="text-xs text-[#9A7B2C] mt-0.5">
             {tr(
-              'Direct VIP member support conversations — separate from system notifications. Incoming messages auto-translate to Arabic; Arabic replies auto-translate to the user language.',
-              'محادثات الدعم الفني المباشرة لأعضاء VIP — منفصلة تماماً عن إشعارات النظام. تتم ترجمة رسائل الأعضاء تلقائياً إلى العربية، وتُترجم ردودك العربية تلقائياً إلى لغة المستخدم.'
+              'VIP STORE and FREE STORE support conversations are strictly separated and independent from system notifications.',
+              'محادثات الدعم الفني لمتجر VIP والمتجر المجاني مفصولة تماماً ومستقلة عن إشعارات النظام.',
+              'Чаты VIP STORE и FREE STORE полностью разделены и независимы от системных уведомлений.'
             )}
           </p>
         </div>
@@ -227,9 +355,102 @@ export function AdminMessagesPanel({
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] text-xs font-semibold cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingList ? 'animate-spin' : ''}`} />
-          <span>{tr('Refresh', 'تحديث')}</span>
+          <span>{tr('Refresh', 'تحديث', 'Обновить')}</span>
         </button>
       </div>
+
+      {/* Store Inbox Separation Tabs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => handleSwitchStoreTab('vip')}
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-start transition-colors cursor-pointer ${
+            storeTab === 'vip'
+              ? 'bg-[#000000] border-[#D4AF37] text-white shadow-sm'
+              : 'bg-white border-[#E8DFC8] text-[#5F4509] hover:bg-[#FAF7F0]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Crown
+              className={`w-4 h-4 shrink-0 ${
+                storeTab === 'vip' ? 'text-[#D4AF37]' : 'text-[#8C6D1F]'
+              }`}
+            />
+            <span className="text-xs sm:text-sm font-bold tracking-wide truncate">
+              {tr('VIP STORE MESSAGES', 'رسائل متجر VIP', 'СООБЩЕНИЯ VIP STORE')}
+            </span>
+          </div>
+          {vipUnread > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full bg-[#DC2626] text-white text-xs font-bold font-mono-tabular shrink-0">
+              {vipUnread}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSwitchStoreTab('free')}
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-start transition-colors cursor-pointer ${
+            storeTab === 'free'
+              ? 'bg-[#1E3A8A] border-[#1D4ED8] text-white shadow-sm'
+              : 'bg-white border-[#E8DFC8] text-[#1E3A8A] hover:bg-[#F5F8FF]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles
+              className={`w-4 h-4 shrink-0 ${
+                storeTab === 'free' ? 'text-[#FDE047]' : 'text-[#1D4ED8]'
+              }`}
+            />
+            <span className="text-xs sm:text-sm font-bold tracking-wide truncate">
+              {tr('FREE STORE MESSAGES', 'رسائل المتجر المجاني', 'СООБЩЕНИЯ FREE STORE')}
+            </span>
+          </div>
+          {freeUnread > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full bg-[#DC2626] text-white text-xs font-bold font-mono-tabular shrink-0">
+              {freeUnread}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Delete Confirmation Dialog */}
+      {confirmTarget && (
+        <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#F59E0B] flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm font-semibold text-[#78350F]">
+            {confirmTarget.kind === 'conversation'
+              ? tr(
+                  'Are you sure you want to delete this conversation?',
+                  'هل أنت متأكد من حذف هذه المحادثة؟',
+                  'Вы уверены, что хотите удалить этот чат?'
+                )
+              : tr(
+                  'Are you sure you want to delete the selected messages?',
+                  'هل أنت متأكد من حذف الرسائل المحددة؟',
+                  'Вы уверены, что хотите удалить выбранные сообщения?'
+                )}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmTarget(null)}
+              className="px-3 py-1.5 rounded-lg border border-[#E2D6B8] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer"
+            >
+              {tr('CANCEL', 'إلغاء', 'ОТМЕНА')}
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleExecuteConfirmedDelete()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+            >
+              {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{tr('DELETE', 'حذف', 'УДАЛИТЬ')}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Conversation List */}
@@ -246,13 +467,14 @@ export function AdminMessagesPanel({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={tr(
-                  'Search 7-digit ID, username, or contact...',
-                  'ابحث بالمعرف من 7 أرقام أو الاسم أو جهة الاتصال...'
+                  'Search ID, username, or contact...',
+                  'ابحث بالمعرف أو الاسم أو جهة الاتصال...',
+                  'Поиск по ID, имени или контакту...'
                 )}
                 className="w-full ps-9 pe-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
               />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setUnreadOnly(false)}
@@ -262,7 +484,7 @@ export function AdminMessagesPanel({
                     : 'border border-[#E8DFC8] text-[#7A5B11] bg-white'
                 }`}
               >
-                {tr('All Conversations', 'كل المحادثات')} ({conversations.length})
+                {tr('All Conversations', 'كل المحادثات', 'Все чаты')} ({conversations.length})
               </button>
               <button
                 type="button"
@@ -273,7 +495,8 @@ export function AdminMessagesPanel({
                     : 'border border-[#E8DFC8] text-[#7A5B11] bg-white'
                 }`}
               >
-                {tr('Unread', 'غير مقروءة')} ({conversations.filter((c) => c.unread_for_admin > 0).length})
+                {tr('Unread', 'غير مقروءة', 'Непрочит.')} (
+                {conversations.filter((c) => c.unread_for_admin > 0).length})
               </button>
             </div>
           </div>
@@ -281,7 +504,17 @@ export function AdminMessagesPanel({
           <div className="divide-y divide-[#EFE7D4] max-h-[600px] overflow-y-auto">
             {filteredConversations.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#9A7B2C]">
-                {tr('No support conversations yet.', 'لا توجد محادثات دعم فني حالياً.')}
+                {storeTab === 'free'
+                  ? tr(
+                      'No FREE STORE conversations yet.',
+                      'لا توجد محادثات للمتجر المجاني حالياً.',
+                      'Чатов FREE STORE пока нет.'
+                    )
+                  : tr(
+                      'No VIP STORE conversations yet.',
+                      'لا توجد محادثات لمتجر VIP حالياً.',
+                      'Чатов VIP STORE пока нет.'
+                    )}
               </div>
             ) : (
               filteredConversations.map((c) => {
@@ -303,6 +536,15 @@ export function AdminMessagesPanel({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              c.store_type === 'free'
+                                ? 'bg-[#DBEAFE] text-[#1E3A8A]'
+                                : 'bg-[#FEF3C7] text-[#92400E]'
+                            }`}
+                          >
+                            {c.store_type === 'free' ? 'FREE' : 'VIP'}
+                          </span>
                           <span className="font-mono-tabular text-xs font-bold text-[#7A5B11]">
                             #{c.user_code || '—'}
                           </span>
@@ -348,79 +590,138 @@ export function AdminMessagesPanel({
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center text-[#9A7B2C]">
               <MessageSquare className="w-10 h-10 text-[#DFD2B2] mb-3" />
               <p className="text-sm font-semibold text-[#7A5B11]">
-                {tr('Select a user conversation to view and reply', 'اختر محادثة لعرضها والرد عليها')}
+                {tr(
+                  'Select a conversation to view and reply',
+                  'اختر محادثة لعرضها والرد عليها',
+                  'Выберите чат для просмотра и ответа'
+                )}
               </p>
             </div>
           ) : (
             <>
               {/* Conversation Header */}
-              <div className="p-4 border-b border-[#E8DFC8] bg-[#FCFBF7] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(null)}
-                    className="lg:hidden p-1.5 rounded-lg border border-[#DFD2B2] text-[#7A5B11] bg-white cursor-pointer"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </button>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
-                        ID {selectedConv.user_code}
-                      </span>
-                      <span className="text-sm font-bold text-[#5F4509]">
-                        {selectedConv.username}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-black text-[#ECD06F] text-[10px] font-bold uppercase">
-                        {langLabel(selectedConv.preferred_lang)}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs font-mono-tabular text-[#8C6D1F]">
-                      {(selectedConv.contact_type || '').toUpperCase()}: {selectedConv.contact_value}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {selectedConv.unread_for_admin > 0 && (
+              <div className="p-4 border-b border-[#E8DFC8] bg-[#FCFBF7] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={() => void handleMarkRead(selectedConv.id)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                      onClick={() => setSelectedId(null)}
+                      className="lg:hidden p-1.5 rounded-lg border border-[#DFD2B2] text-[#7A5B11] bg-white cursor-pointer"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{tr('Mark Read', 'تحديد كمقروء')}</span>
+                      <ArrowLeft className="w-4 h-4" />
                     </button>
-                  )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            selectedConv.store_type === 'free'
+                              ? 'bg-[#1E3A8A] text-white'
+                              : 'bg-black text-[#D4AF37]'
+                          }`}
+                        >
+                          {selectedConv.store_type === 'free' ? 'FREE STORE' : 'VIP STORE'}
+                        </span>
+                        <span className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
+                          ID {selectedConv.user_code}
+                        </span>
+                        <span className="text-sm font-bold text-[#5F4509]">
+                          {selectedConv.username}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-black text-[#ECD06F] text-[10px] font-bold uppercase">
+                          {langLabel(selectedConv.preferred_lang)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs font-mono-tabular text-[#8C6D1F] break-all">
+                        {(selectedConv.contact_type || '').toUpperCase()}: {selectedConv.contact_value}
+                      </p>
+                    </div>
+                  </div>
 
-                  {!confirmDeleteConv ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedConv.unread_for_admin > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkRead(selectedConv.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{tr('Mark Read', 'تحديد كمقروء', 'Прочитано')}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteConv(true)}
+                      onClick={() => setConfirmTarget({ kind: 'conversation', convId: selectedConv.id })}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>{tr('Delete', 'حذف')}</span>
+                      <span>{tr('Delete Chat', 'حذف المحادثة', 'Удалить чат')}</span>
                     </button>
-                  ) : (
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteConversation(selectedConv.id)}
-                        className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {tr('Confirm Delete', 'تأكيد الحذف')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteConv(false)}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E8DFC8] text-[#7A5B11] text-xs font-semibold cursor-pointer"
-                      >
-                        {tr('Cancel', 'إلغاء')}
-                      </button>
-                    </div>
-                  )}
+                  </div>
                 </div>
+
+                {/* Selection Toolbar */}
+                {messages.length > 0 && (
+                  <div className="pt-2 border-t border-[#EFE7D4] flex flex-wrap items-center justify-between gap-2">
+                    {selectionMode ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllMsgs}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DFD2B2] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer"
+                          >
+                            {selectedMsgIds.length === messages.length ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-[#8C6D1F]" />
+                            )}
+                            <span>
+                              {selectedMsgIds.length === messages.length
+                                ? tr('Deselect All', 'إلغاء تحديد الكل', 'Снять все')
+                                : tr('Select All', 'تحديد الكل', 'Выбрать все')}
+                            </span>
+                          </button>
+
+                          {selectedMsgIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmTarget({ kind: 'bulk', messageIds: selectedMsgIds })
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>
+                                {tr('DELETE SELECTED', 'حذف المحدد', 'УДАЛИТЬ ВЫБРАННЫЕ')} (
+                                {selectedMsgIds.length})
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionMode(false);
+                            setSelectedMsgIds([]);
+                          }}
+                          className="text-xs font-semibold text-[#7A5B11] hover:underline cursor-pointer"
+                        >
+                          {tr('Cancel Selection', 'إلغاء التحديد', 'Отмена')}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectionMode(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#DFD2B2] bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#7A5B11] cursor-pointer"
+                      >
+                        <CheckSquare className="w-3.5 h-3.5" />
+                        <span>{tr('Select Messages', 'تحديد الرسائل', 'Выбрать сообщения')}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Messages Thread */}
@@ -439,83 +740,118 @@ export function AdminMessagesPanel({
                       ? m.original_text
                       : m.translated_text || m.original_text;
                     const originalOpen = Boolean(showOriginalIds[m.id]);
+                    const isChecked = selectedMsgIds.includes(m.id);
 
                     return (
                       <div
                         key={m.id}
                         className={`flex flex-col ${isAdmin ? 'items-end' : 'items-start'}`}
                       >
-                        <div
-                          className={`max-w-[88%] rounded-xl p-3.5 text-xs sm:text-sm leading-relaxed ${
-                            isAdmin
-                              ? 'bg-[#EEF4FF] border border-[#BFDBFE] text-[#1E3A8A]'
-                              : 'bg-[#FCFBF7] border border-[#DFD2B2] text-[#5F4509]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-4 mb-1.5">
-                            <span className="text-[11px] font-bold">
-                              {isAdmin
-                                ? tr('Admin Reply', 'رد الإدارة')
-                                : `${selectedConv.username || 'User'} (${selectedConv.user_code})`}
-                            </span>
+                        <div className={`flex items-start gap-2 max-w-[90%] ${isAdmin ? 'flex-row-reverse' : ''}`}>
+                          {selectionMode && (
                             <button
                               type="button"
-                              onClick={() => void handleDeleteMessage(m.id)}
-                              title={tr('Delete message', 'حذف الرسالة')}
-                              className="text-[#A68942] hover:text-red-600 cursor-pointer"
+                              onClick={() => toggleMsgSelected(m.id)}
+                              className={`mt-2 w-5 h-5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                                isChecked
+                                  ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+                                  : 'bg-white border-[#C4B48B] text-transparent'
+                              }`}
+                              aria-label="Select message"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Check className="w-3.5 h-3.5" />
                             </button>
-                          </div>
+                          )}
 
-                          <p className="whitespace-pre-wrap break-words font-medium">
-                            {primaryAdminViewText}
-                          </p>
+                          <div
+                            onClick={selectionMode ? () => toggleMsgSelected(m.id) : undefined}
+                            className={`rounded-xl p-3.5 text-xs sm:text-sm leading-relaxed ${
+                              selectionMode ? 'cursor-pointer' : ''
+                            } ${isChecked ? 'ring-2 ring-[#1D4ED8]' : ''} ${
+                              isAdmin
+                                ? 'bg-[#EEF4FF] border border-[#BFDBFE] text-[#1E3A8A]'
+                                : 'bg-[#FCFBF7] border border-[#DFD2B2] text-[#5F4509]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-4 mb-1.5">
+                              <span className="text-[11px] font-bold">
+                                {isAdmin
+                                  ? tr('Admin Reply', 'رد الإدارة', 'Ответ админа')
+                                  : `${selectedConv.username || 'User'} (${selectedConv.user_code})`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmTarget({ kind: 'single', messageId: m.id });
+                                }}
+                                title={tr('Delete message', 'حذف الرسالة', 'Удалить сообщение')}
+                                className="text-[#A68942] hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
 
-                          {!isAdmin && hasTranslation && (
-                            <div className="mt-2 pt-2 border-t border-[#E8DFC8] space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1D4ED8]">
+                            <p className="whitespace-pre-wrap break-words font-medium">
+                              {primaryAdminViewText}
+                            </p>
+
+                            {!isAdmin && hasTranslation && (
+                              <div className="mt-2 pt-2 border-t border-[#E8DFC8] space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1D4ED8]">
+                                    <Languages className="w-3 h-3" />
+                                    <span>
+                                      {tr(
+                                        'Auto-translated to Arabic',
+                                        'مترجم تلقائياً للعربية',
+                                        'Переведено на арабский'
+                                      )}
+                                    </span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShowOriginalIds((prev) => ({
+                                        ...prev,
+                                        [m.id]: !prev[m.id],
+                                      }));
+                                    }}
+                                    className="text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                                  >
+                                    {originalOpen
+                                      ? tr('Hide original', 'إخفاء الأصل', 'Скрыть оригинал')
+                                      : tr('View original message', 'عرض الرسالة الأصلية', 'Оригинал')}
+                                  </button>
+                                </div>
+                                {originalOpen && (
+                                  <p className="p-2 rounded bg-white border border-[#EFE7D4] text-xs text-[#7A5B11] whitespace-pre-wrap break-words">
+                                    {m.original_text}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {isAdmin && hasTranslation && (
+                              <div className="mt-2 pt-2 border-t border-[#BFDBFE] text-[11px] text-[#1E40AF]">
+                                <div className="font-semibold flex items-center gap-1 mb-0.5">
                                   <Languages className="w-3 h-3" />
-                                  <span>{tr('Auto-translated to Arabic', 'مترجم تلقائياً للعربية')}</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setShowOriginalIds((prev) => ({
-                                      ...prev,
-                                      [m.id]: !prev[m.id],
-                                    }))
-                                  }
-                                  className="text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
-                                >
-                                  {originalOpen
-                                    ? tr('Hide original', 'إخفاء الأصل')
-                                    : tr('View original message', 'عرض الرسالة الأصلية')}
-                                </button>
-                              </div>
-                              {originalOpen && (
-                                <p className="p-2 rounded bg-white border border-[#EFE7D4] text-xs text-[#7A5B11] whitespace-pre-wrap break-words">
-                                  {m.original_text}
+                                  <span>
+                                    {tr(
+                                      'Delivered translation',
+                                      'الترجمة المرسلة للمستخدم',
+                                      'Доставленный перевод'
+                                    )}{' '}
+                                    ({(m.translated_lang || selectedConv.preferred_lang).toUpperCase()}):
+                                  </span>
+                                </div>
+                                <p className="whitespace-pre-wrap break-words bg-white/80 rounded p-2 border border-[#DBEAFE]">
+                                  {m.translated_text}
                                 </p>
-                              )}
-                            </div>
-                          )}
-
-                          {isAdmin && hasTranslation && (
-                            <div className="mt-2 pt-2 border-t border-[#BFDBFE] text-[11px] text-[#1E40AF]">
-                              <div className="font-semibold flex items-center gap-1 mb-0.5">
-                                <Languages className="w-3 h-3" />
-                                <span>
-                                  {tr('Delivered translation', 'الترجمة المرسلة للمستخدم')} (
-                                  {(m.translated_lang || selectedConv.preferred_lang).toUpperCase()}):
-                                </span>
                               </div>
-                              <p className="whitespace-pre-wrap break-words bg-white/80 rounded p-2 border border-[#DBEAFE]">
-                                {m.translated_text}
-                              </p>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
                         <span className="mt-1 text-[10px] text-[#A68942] font-mono-tabular">
                           {new Date(m.created_at).toLocaleString()}
@@ -537,11 +873,12 @@ export function AdminMessagesPanel({
                   <span>
                     {tr(
                       `Write your reply (auto-translates to user's language: ${selectedConv.preferred_lang.toUpperCase()})`,
-                      `اكتب ردك بالعربية (سيُترجم تلقائياً إلى لغة المستخدم: ${selectedConv.preferred_lang.toUpperCase()})`
+                      `اكتب ردك بالعربية (سيُترجم تلقائياً إلى لغة المستخدم: ${selectedConv.preferred_lang.toUpperCase()})`,
+                      `Напишите ответ (автоперевод на ${selectedConv.preferred_lang.toUpperCase()})`
                     )}
                   </span>
                 </div>
-                <div className="flex items-end gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
                   <textarea
                     rows={2}
                     maxLength={2000}
@@ -553,16 +890,20 @@ export function AdminMessagesPanel({
                         void handleSendReply(e);
                       }
                     }}
-                    placeholder={tr('Type your reply...', 'اكتب ردك هنا...')}
+                    placeholder={tr('Type your reply...', 'اكتب ردك هنا...', 'Введите ответ...')}
                     className="flex-1 resize-none px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <button
                     type="submit"
                     disabled={sending || !replyDraft.trim()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold shrink-0 cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
-                    <span>{sending ? tr('Sending...', 'جارٍ الإرسال...') : tr('Send Reply', 'إرسال الرد')}</span>
+                    <span>
+                      {sending
+                        ? tr('Sending...', 'جارٍ الإرسال...', 'Отправка...')
+                        : tr('Send Reply', 'إرسال الرد', 'Отправить')}
+                    </span>
                   </button>
                 </div>
               </form>

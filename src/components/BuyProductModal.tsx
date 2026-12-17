@@ -247,9 +247,9 @@ export function BuyProductModal({
         {step === 'confirm-balance' && (
           <div className="space-y-4">
             <dl className="rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] p-4 space-y-2.5 text-xs sm:text-sm">
-              <div className="flex justify-between gap-3">
-                <dt className="text-[#9A7B2C]">{tr('Product', 'المنتج', 'Товар')}</dt>
-                <dd className="font-bold text-[#5F4509] text-end">{file.name}</dd>
+              <div className="flex justify-between items-start gap-3">
+                <dt className="text-[#9A7B2C] shrink-0">{tr('Product', 'المنتج', 'Товар')}</dt>
+                <dd className="font-bold text-[#5F4509] text-end min-w-0 break-words">{file.name}</dd>
               </div>
               <div className="flex justify-between gap-3">
                 <dt className="text-[#9A7B2C]">{tr('Product Price', 'سعر المنتج', 'Цена товара')}</dt>
@@ -279,7 +279,7 @@ export function BuyProductModal({
               </div>
             )}
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <button
                 type="button"
                 disabled={submitting}
@@ -334,7 +334,7 @@ export function BuyProductModal({
               </div>
             </dl>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {

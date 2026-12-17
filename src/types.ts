@@ -195,13 +195,19 @@ export interface AdminStats {
   pendingRecovery: number;
   unreadNotifications: number;
   unreadSupportMessages?: number;
+  unreadVipSupportMessages?: number;
+  unreadFreeSupportMessages?: number;
   totalCategories: number;
   totalFiles: number;
 }
 
+export type SupportStoreType = 'vip' | 'free';
+
 export interface SupportConversationSummary {
   id: number;
-  user_id: number;
+  store_type: SupportStoreType;
+  user_id: number | null;
+  free_user_id?: number | null;
   preferred_lang: Language;
   last_message_preview: string;
   last_message_at: string | null;
@@ -214,13 +220,15 @@ export interface SupportConversationSummary {
   contact_type?: ContactType;
   contact_value?: string;
   user_status?: 'active' | 'blocked' | 'pending';
-  account_stage?: AccountStage;
+  account_stage?: AccountStage | 'free';
 }
 
 export interface SupportMessageItem {
   id: number;
   conversation_id: number;
-  user_id: number;
+  store_type: SupportStoreType;
+  user_id: number | null;
+  free_user_id?: number | null;
   sender_role: 'user' | 'admin';
   original_text: string;
   original_lang: string | null;

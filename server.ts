@@ -24,7 +24,11 @@ import {
 } from './server/routes/packageCodes.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
-import { supportAdminRouter, supportUserRouter } from './server/routes/support.ts';
+import {
+  supportAdminRouter,
+  supportFreeUserRouter,
+  supportUserRouter,
+} from './server/routes/support.ts';
 import { ensureSupportTables } from './server/supportDb.ts';
 import {
   blockSensitivePathsMiddleware,
@@ -155,6 +159,7 @@ async function startServer() {
   // API Routes
   app.use('/api/auth', authRouter);
   app.use('/api', storeRouter);
+  app.use('/api/support/free', supportFreeUserRouter);
   app.use('/api/support', supportUserRouter);
   app.use('/api/payments', paymentsRouter);
   app.use('/api/balance', balanceUserRouter);

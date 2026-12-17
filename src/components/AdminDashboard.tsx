@@ -130,6 +130,11 @@ export function AdminDashboard({
   const [categories, setCategories] = useState<Category[]>([]);
   const [files, setFiles] = useState<AdminFileRow[]>([]);
   const [unreadSupportMessages, setUnreadSupportMessages] = useState(0);
+  const [selectedNotifIds, setSelectedNotifIds] = useState<number[]>([]);
+  const [notifConfirmAction, setNotifConfirmAction] = useState<
+    { kind: 'single'; id: number } | { kind: 'selected' } | { kind: 'read' } | null
+  >(null);
+  const [notifDeleting, setNotifDeleting] = useState(false);
   const [settingsForm, setSettingsForm] = useState<PublicSettings>({
     telegram_link: '',
     whatsapp_link: '',
@@ -440,6 +445,51 @@ export function AdminDashboard({
       await refreshAll();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : tr('Action failed.', 'فشل تنفيذ الإجراء.'));
+    }
+  }
+
+  function toggleNotifSelected(id: number) {
+    setSelectedNotifIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllNotifs() {
+    if (selectedNotifIds.length === notifications.length && notifications.length > 0) {
+      setSelectedNotifIds([]);
+    } else {
+      setSelectedNotifIds(notifications.map((n) => n.id));
+    }
+  }
+
+  async function handleConfirmNotifDelete() {
+    if (!notifConfirmAction || notifDeleting) return;
+    setNotifDeleting(true);
+    try {
+      if (notifConfirmAction.kind === 'single') {
+        await apiRequest(`/api/admin/notifications/${notifConfirmAction.id}`, {
+          method: 'DELETE',
+        });
+        setSelectedNotifIds((prev) => prev.filter((id) => id !== notifConfirmAction.id));
+        notify('ok', tr('Notification deleted.', 'تم حذف الإشعار.'));
+      } else if (notifConfirmAction.kind === 'selected') {
+        await apiRequest('/api/admin/notifications/delete-selected', {
+          method: 'POST',
+          body: { ids: selectedNotifIds },
+        });
+        setSelectedNotifIds([]);
+        notify('ok', tr('Selected notifications deleted.', 'تم حذف الإشعارات المحددة.'));
+      } else {
+        await apiRequest('/api/admin/notifications/delete-read', { method: 'POST' });
+        setSelectedNotifIds([]);
+        notify('ok', tr('Read notifications deleted.', 'تم حذف الإشعارات المقروءة.'));
+      }
+      setNotifConfirmAction(null);
+      await refreshAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : tr('Delete failed.', 'فشل الحذف.'));
+    } finally {
+      setNotifDeleting(false);
     }
   }
 
@@ -1433,18 +1483,92 @@ export function AdminDashboard({
           {/* ================= NOTIFICATIONS ================= */}
           {section === 'notifications' && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="font-display text-2xl font-bold text-[#7A5B11]">
                   {t.notifications}
                 </h1>
-                <button
-                  type="button"
-                  onClick={handleMarkAllRead}
-                  className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
-                >
-                  {t.markAllRead}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllNotifs}
+                      className="px-3 py-2 rounded-lg border border-[#E8DFC8] bg-white hover:bg-[#FAF7F0] text-[#5F4509] text-xs font-semibold cursor-pointer"
+                    >
+                      {selectedNotifIds.length === notifications.length
+                        ? tr('Deselect All', 'إلغاء التحديد')
+                        : tr('Select All', 'تحديد الكل')}
+                    </button>
+                  )}
+                  {selectedNotifIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNotifConfirmAction({ kind: 'selected' })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {tr('DELETE SELECTED', 'حذف المحدد')} ({selectedNotifIds.length})
+                      </span>
+                    </button>
+                  )}
+                  {notifications.some((n) => n.is_read === 1) && (
+                    <button
+                      type="button"
+                      onClick={() => setNotifConfirmAction({ kind: 'read' })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{tr('DELETE ALL READ NOTIFICATIONS', 'حذف جميع الإشعارات المقروءة')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleMarkAllRead}
+                    className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {t.markAllRead}
+                  </button>
+                </div>
               </div>
+
+              {notifConfirmAction && (
+                <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#F59E0B] flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs sm:text-sm font-semibold text-[#78350F]">
+                    {notifConfirmAction.kind === 'read'
+                      ? tr(
+                          'Delete all read notifications? Unread notifications will stay intact.',
+                          'هل تريد حذف جميع الإشعارات المقروءة؟ ستبقى الإشعارات غير المقروءة كما هي.'
+                        )
+                      : notifConfirmAction.kind === 'selected'
+                      ? tr(
+                          'Are you sure you want to delete the selected notifications?',
+                          'هل أنت متأكد من حذف الإشعارات المحددة؟'
+                        )
+                      : tr(
+                          'Are you sure you want to delete this notification?',
+                          'هل أنت متأكد من حذف هذا الإشعار؟'
+                        )}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={notifDeleting}
+                      onClick={() => setNotifConfirmAction(null)}
+                      className="px-3 py-1.5 rounded-lg border border-[#E2D6B8] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer"
+                    >
+                      {tr('CANCEL', 'إلغاء')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={notifDeleting}
+                      onClick={() => void handleConfirmNotifDelete()}
+                      className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {notifDeleting ? '...' : tr('DELETE', 'حذف')}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {notifications.length === 0 ? (
                 <div className="p-8 text-center border border-[#E8DFC8] rounded-xl text-sm text-[#9A7B2C]">
@@ -1452,49 +1576,74 @@ export function AdminDashboard({
                 </div>
               ) : (
                 <div className="border border-[#E8DFC8] rounded-xl divide-y divide-[#EFE7D4]">
-                  {notifications.map((n) => (
-                    <div
-                      key={n.id}
-                      className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                        n.is_read ? 'bg-white' : 'bg-[#FCFBF7]'
-                      }`}
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-[#A68942]">
-                          <span className="font-semibold text-[#7A5B11]">
-                            {n.type === 'access_request'
-                              ? t.accessRequests
-                              : n.type === 'blocked_user'
-                              ? t.blockedUsers
-                              : n.type === 'security_alert'
-                              ? tr('Security Alert', 'تنبيه أمني')
-                              : t.recoveryRequests}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular">
-                            {new Date(n.created_at).toLocaleString()}
-                          </span>
-                          {!n.is_read && (
-                            <>
+                  {notifications.map((n) => {
+                    const checked = selectedNotifIds.includes(n.id);
+                    return (
+                      <div
+                        key={n.id}
+                        className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          n.is_read ? 'bg-white' : 'bg-[#FCFBF7]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleNotifSelected(n.id)}
+                            aria-label="Select notification"
+                            className="mt-1 w-4 h-4 accent-[#1D4ED8] shrink-0 cursor-pointer"
+                          />
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-[#A68942]">
+                              <span className="font-semibold text-[#7A5B11]">
+                                {n.type === 'access_request'
+                                  ? t.accessRequests
+                                  : n.type === 'blocked_user'
+                                  ? t.blockedUsers
+                                  : n.type === 'security_alert'
+                                  ? tr('Security Alert', 'تنبيه أمني')
+                                  : t.recoveryRequests}
+                              </span>
                               <span aria-hidden="true">·</span>
-                              <span className="font-bold text-[#1D4ED8]">{tr('Unread', 'غير مقروء')}</span>
-                            </>
-                          )}
+                              <span className="font-mono-tabular">
+                                {new Date(n.created_at).toLocaleString()}
+                              </span>
+                              {!n.is_read && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-bold text-[#1D4ED8]">
+                                    {tr('Unread', 'غير مقروء')}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <p className="text-sm text-[#5F4509] break-words">{n.message}</p>
+                          </div>
                         </div>
-                        <p className="text-sm text-[#5F4509] break-words">{n.message}</p>
+
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                          {!n.is_read && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkRead(n.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{t.markRead}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setNotifConfirmAction({ kind: 'single', id: n.id })}
+                            title={tr('Delete notification', 'حذف الإشعار')}
+                            className="inline-flex items-center justify-center p-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      {!n.is_read && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkRead(n.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold shrink-0 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>{t.markRead}</span>
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
