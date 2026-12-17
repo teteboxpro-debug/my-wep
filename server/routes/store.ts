@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import { Router } from 'express';
 import { verifyUserProductPurchaseCode } from '../balanceDb.ts';
+import { getBotPurchaseSettingsPublic } from '../botPurchaseDb.ts';
 import { getDb, getSettingsMap } from '../db.ts';
 import { resolveProductDownloadUrl } from '../deliveryDb.ts';
 import {
@@ -30,12 +31,37 @@ const verifyLimiter = createRateLimiter({
 router.get('/settings/public', (_req, res) => {
   const db = getDb();
   const settings = getSettingsMap(db);
+  let activeBotUrl = '';
+  try {
+    const botCfg = getBotPurchaseSettingsPublic(db);
+    const cleanUser = String(botCfg.bot_username || '').trim().replace(/^@+/, '');
+    if (/^[A-Za-z0-9_]{3,64}$/.test(cleanUser)) {
+      activeBotUrl = `https://t.me/${cleanUser}`;
+    }
+  } catch {
+    // ignore if bot_purchase_settings not yet initialized
+  }
+  const resolvedVipBotUrl =
+    (settings.vip_bot_url || '').trim() ||
+    (settings.vip_support_contact_url || '').trim() ||
+    activeBotUrl ||
+    (settings.support_link || '').trim() ||
+    (settings.telegram_link || '').trim() ||
+    '';
+
   res.json({
     settings: {
       telegram_link: settings.telegram_link || '',
       whatsapp_link: settings.whatsapp_link || '',
       support_link: settings.support_link || '',
       vip_support_contact_url: settings.vip_support_contact_url || '',
+      vip_request_button_enabled: settings.vip_request_button_enabled === '0' ? '0' : '1',
+      vip_bot_redirect_enabled: settings.vip_bot_redirect_enabled === '0' ? '0' : '1',
+      vip_bot_url: settings.vip_bot_url || '',
+      vip_bot_disabled_message:
+        settings.vip_bot_disabled_message || 'VIP code requests are temporarily unavailable.',
+      resolved_vip_bot_url: resolvedVipBotUrl,
+      existing_telegram_bot_url: activeBotUrl,
       payment_url: settings.payment_url || '',
       instagram_link: settings.instagram_link || '',
       twitter_link: settings.twitter_link || '',

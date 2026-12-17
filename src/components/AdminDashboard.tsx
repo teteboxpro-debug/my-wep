@@ -19,6 +19,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   Package,
   Plus,
   RefreshCw,
@@ -61,6 +62,7 @@ import { AdminDeliveryBotPanel } from './AdminDeliveryBotPanel';
 import { AdminFraudProtectionPanel } from './AdminFraudProtectionPanel';
 import { AdminFreePointsPanel } from './AdminFreePointsPanel';
 import { AdminGetFreePanel } from './AdminGetFreePanel';
+import { AdminMessagesPanel } from './AdminMessagesPanel';
 import { AdminPackageCodesPanel } from './AdminPackageCodesPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
@@ -78,6 +80,7 @@ interface AdminDashboardProps {
 type AdminSection =
   | 'overview'
   | 'notifications'
+  | 'messages'
   | 'users'
   | 'login-attempts'
   | 'categories'
@@ -126,11 +129,16 @@ export function AdminDashboard({
   const [payments, setPayments] = useState<PaymentTransactionRow[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [files, setFiles] = useState<AdminFileRow[]>([]);
+  const [unreadSupportMessages, setUnreadSupportMessages] = useState(0);
   const [settingsForm, setSettingsForm] = useState<PublicSettings>({
     telegram_link: '',
     whatsapp_link: '',
     support_link: '',
     vip_support_contact_url: '',
+    vip_request_button_enabled: '1',
+    vip_bot_redirect_enabled: '1',
+    vip_bot_url: '',
+    vip_bot_disabled_message: 'VIP code requests are temporarily unavailable.',
     payment_url: '',
     instagram_link: '',
     twitter_link: '',
@@ -283,6 +291,7 @@ export function AdminDashboard({
         apiRequest<{ settings: PublicSettings }>('/api/admin/settings'),
       ]);
       setStats(st.stats);
+      setUnreadSupportMessages(st.stats.unreadSupportMessages || 0);
       setNotifications(nt.notifications);
       setUsers(us.users);
       setLoginAttempts(la.attempts);
@@ -296,6 +305,11 @@ export function AdminDashboard({
         whatsapp_link: sg.settings.whatsapp_link || '',
         support_link: sg.settings.support_link || '',
         vip_support_contact_url: sg.settings.vip_support_contact_url || '',
+        vip_request_button_enabled: sg.settings.vip_request_button_enabled === '0' ? '0' : '1',
+        vip_bot_redirect_enabled: sg.settings.vip_bot_redirect_enabled === '0' ? '0' : '1',
+        vip_bot_url: sg.settings.vip_bot_url || '',
+        vip_bot_disabled_message:
+          sg.settings.vip_bot_disabled_message || 'VIP code requests are temporarily unavailable.',
         payment_url: sg.settings.payment_url || '',
         instagram_link: sg.settings.instagram_link || '',
         twitter_link: sg.settings.twitter_link || '',
@@ -377,6 +391,21 @@ export function AdminDashboard({
       void loadAdminSecurityState();
     }
   }, [section, loadAdminSecurityState]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      apiRequest<{ ok: boolean; unreadCount: number }>('/api/admin/support/unread-count')
+        .then((res) => {
+          if (typeof res.unreadCount === 'number') {
+            setUnreadSupportMessages(res.unreadCount);
+          }
+        })
+        .catch(() => {
+          // ignore transient poll failures
+        });
+    }, 25000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // ---------- Handlers ----------
 
@@ -1075,6 +1104,11 @@ export function AdminDashboard({
         whatsapp_link: res.settings.whatsapp_link || '',
         support_link: res.settings.support_link || '',
         vip_support_contact_url: res.settings.vip_support_contact_url || '',
+        vip_request_button_enabled: res.settings.vip_request_button_enabled === '0' ? '0' : '1',
+        vip_bot_redirect_enabled: res.settings.vip_bot_redirect_enabled === '0' ? '0' : '1',
+        vip_bot_url: res.settings.vip_bot_url || '',
+        vip_bot_disabled_message:
+          res.settings.vip_bot_disabled_message || 'VIP code requests are temporarily unavailable.',
         payment_url: res.settings.payment_url || '',
         instagram_link: res.settings.instagram_link || '',
         twitter_link: res.settings.twitter_link || '',
@@ -1132,6 +1166,17 @@ export function AdminDashboard({
       label: t.notifications,
       icon: Bell,
       count: stats?.unreadNotifications || 0,
+    },
+    {
+      id: 'messages',
+      label:
+        lang === 'ar'
+          ? 'الرسائل 💬'
+          : lang === 'ru'
+          ? 'Сообщения 💬'
+          : 'Messages 💬',
+      icon: MessageSquare,
+      count: unreadSupportMessages,
     },
     {
       id: 'users',
@@ -1456,6 +1501,15 @@ export function AdminDashboard({
                 </div>
               )}
             </div>
+          )}
+
+          {/* ================= CUSTOMER SUPPORT MESSAGES ================= */}
+          {section === 'messages' && (
+            <AdminMessagesPanel
+              lang={lang}
+              onUnreadCountChange={setUnreadSupportMessages}
+              onNotify={notify}
+            />
           )}
 
           {/* ================= USER MANAGEMENT (NEW / PAID / ACTIVE + EXISTING) ================= */}
@@ -3093,6 +3147,114 @@ export function AdminDashboard({
                 onSubmit={handleSaveSettings}
                 className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5"
               >
+                <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-4">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
+                    {tr(
+                      'VIP ACCESS CODE REQUEST & BOT REDIRECT CONTROLS',
+                      'إعدادات زر طلب رمز دخول VIP والتوجيه إلى البوت'
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#E8DFC8] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.vip_request_button_enabled !== '0'}
+                        onChange={(e) =>
+                          setSettingsForm((prev) => ({
+                            ...prev,
+                            vip_request_button_enabled: e.target.checked ? '1' : '0',
+                          }))
+                        }
+                        className="w-4 h-4 accent-[#1D4ED8]"
+                      />
+                      <span>
+                        {tr(
+                          'Enable VIP Access-Code Request Button',
+                          'تفعيل زر طلب رمز دخول VIP'
+                        )}
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#E8DFC8] bg-white text-xs font-semibold text-[#5F4509] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.vip_bot_redirect_enabled !== '0'}
+                        onChange={(e) =>
+                          setSettingsForm((prev) => ({
+                            ...prev,
+                            vip_bot_redirect_enabled: e.target.checked ? '1' : '0',
+                          }))
+                        }
+                        className="w-4 h-4 accent-[#1D4ED8]"
+                      />
+                      <span>
+                        {tr(
+                          'Enable Telegram Bot Redirect',
+                          'تفعيل التوجيه إلى بوت تيليجرام'
+                        )}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-vip-bot-url"
+                      className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                    >
+                      {tr(
+                        'Configured Telegram Bot URL',
+                        'رابط بوت تيليجرام المخصص لطلبات VIP'
+                      )}
+                    </label>
+                    <input
+                      id="admin-vip-bot-url"
+                      type="url"
+                      value={settingsForm.vip_bot_url || ''}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          vip_bot_url: e.target.value,
+                        }))
+                      }
+                      placeholder="https://t.me/your_purchase_bot"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                    <p className="mt-1 text-[11px] text-[#9A7B2C]">
+                      {tr(
+                        'When bot redirect is enabled, clicking the VIP access-code request button opens this Telegram bot link directly.',
+                        'عند تفعيل التوجيه، يؤدي النقر على زر طلب رمز VIP إلى فتح رابط البوت هذا مباشرة.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-vip-bot-disabled-msg"
+                      className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                    >
+                      {tr(
+                        'Disabled Bot Message (shown when redirect is OFF)',
+                        'الرسالة الظاهرة عند تعطيل التوجيه للبوت'
+                      )}
+                    </label>
+                    <input
+                      id="admin-vip-bot-disabled-msg"
+                      type="text"
+                      maxLength={300}
+                      value={settingsForm.vip_bot_disabled_message || ''}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          vip_bot_disabled_message: e.target.value,
+                        }))
+                      }
+                      placeholder="VIP code requests are temporarily unavailable."
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                  </div>
+                </div>
+
                 <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FCFBF7] space-y-2.5">
                   <div className="text-xs font-bold uppercase tracking-wider text-[#7A5B11]">
                     {tr('VIP STORE SETTINGS', 'إعدادات متجر VIP')}
@@ -3102,8 +3264,8 @@ export function AdminDashboard({
                     className="block text-xs font-semibold text-[#7A5B11]"
                   >
                     {tr(
-                      'VIP Support Contact URL (for REQUEST ACCESS CODE after registration)',
-                      'رابط دعم متجر VIP (لزر طلب كود الدخول بعد التسجيل)'
+                      'VIP Support Contact URL (fallback / general support button)',
+                      'رابط دعم متجر VIP (الرابط الاحتياطي / الدعم العام)'
                     )}
                   </label>
                   <input
@@ -3121,8 +3283,8 @@ export function AdminDashboard({
                   />
                   <p className="text-[11px] text-[#9A7B2C]">
                     {tr(
-                      'Newly registered VIP users see a REQUEST ACCESS CODE button on their activation screen that opens this link with their 7-digit User ID prefilled. Falls back to the Store Support Link below if left empty.',
-                      'يرى مستخدمو VIP الجدد زر طلب كود الدخول على شاشة التفعيل الذي يفتح هذا الرابط مع تعبئة معرفهم تلقائياً. يستخدم رابط الدعم العام أدناه إذا تُرك فارغاً.'
+                      'Used as the support contact link on activation & login screens and as fallback if Telegram Bot URL above is empty.',
+                      'يُستخدم كرابط دعم في شاشات التفعيل وتسجيل الدخول وكاحتياطي إذا كان رابط البوت أعلاه فارغاً.'
                     )}
                   </p>
                 </div>

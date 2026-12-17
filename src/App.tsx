@@ -7,6 +7,7 @@ import { AuthView } from './components/AuthView';
 import { GetFreeContentPage } from './components/GetFreeContentPage';
 import type { GetFreeSession } from './components/GetFreeEntrySection';
 import { StoreView } from './components/StoreView';
+import { SupportChatWidget } from './components/SupportChatWidget';
 import type { AdminUser, FreeStoreUser, Language, PublicSettings, User } from './types';
 import { syncDeviceIdentity } from './utils/deviceIdentity';
 
@@ -15,6 +16,12 @@ const EMPTY_SETTINGS: PublicSettings = {
   whatsapp_link: '',
   support_link: '',
   vip_support_contact_url: '',
+  vip_request_button_enabled: '1',
+  vip_bot_redirect_enabled: '1',
+  vip_bot_url: '',
+  vip_bot_disabled_message: 'VIP code requests are temporarily unavailable.',
+  resolved_vip_bot_url: '',
+  existing_telegram_bot_url: '',
   payment_url: '',
   instagram_link: '',
   twitter_link: '',
@@ -282,26 +289,32 @@ export default function App() {
 
   if (user.account_stage !== 'active') {
     return (
-      <ActivationView
-        user={user}
-        lang={lang}
-        onLangChange={setLang}
-        settings={settings}
-        onActivated={(updatedUser) => setUser(updatedUser)}
-        onLogout={handleUserLogout}
-      />
+      <>
+        <ActivationView
+          user={user}
+          lang={lang}
+          onLangChange={setLang}
+          settings={settings}
+          onActivated={(updatedUser) => setUser(updatedUser)}
+          onLogout={handleUserLogout}
+        />
+        <SupportChatWidget user={user} lang={lang} />
+      </>
     );
   }
 
   return (
-    <StoreView
-      user={user}
-      lang={lang}
-      onLangChange={setLang}
-      settings={settings}
-      onLogout={handleUserLogout}
-      onAccountBlocked={handleAccountBlocked}
-      onSessionExpired={handleSessionExpired}
-    />
+    <>
+      <StoreView
+        user={user}
+        lang={lang}
+        onLangChange={setLang}
+        settings={settings}
+        onLogout={handleUserLogout}
+        onAccountBlocked={handleAccountBlocked}
+        onSessionExpired={handleSessionExpired}
+      />
+      <SupportChatWidget user={user} lang={lang} />
+    </>
   );
 }

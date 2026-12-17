@@ -4,6 +4,7 @@ import multer from 'multer';
 import path from 'path';
 import { Router } from 'express';
 import { getDb, getSettingsMap } from '../db.ts';
+import { getTotalAdminUnreadSupportCount } from '../supportDb.ts';
 import { syncProductDeliveryReference } from '../deliveryDb.ts';
 import {
   ADMIN_COOKIE_NAME,
@@ -927,6 +928,7 @@ router.get('/stats', (_req, res) => {
       c: number;
     }
   ).c;
+  const unreadSupportMessages = getTotalAdminUnreadSupportCount(db);
   const totalCategories = (
     db.prepare('SELECT COUNT(*) as c FROM categories').get() as { c: number }
   ).c;
@@ -943,6 +945,7 @@ router.get('/stats', (_req, res) => {
       paidAccessRequests,
       pendingRecovery,
       unreadNotifications,
+      unreadSupportMessages,
       totalCategories,
       totalFiles,
     },
@@ -2093,6 +2096,7 @@ router.put('/settings', (req, res) => {
     'whatsapp_link',
     'support_link',
     'vip_support_contact_url',
+    'vip_bot_url',
     'payment_url',
     'instagram_link',
     'twitter_link',
@@ -2100,8 +2104,13 @@ router.put('/settings', (req, res) => {
     'android_app_url',
     'apple_app_url',
   ];
-  const textKeys = ['store_contact_info'];
-  const toggleKeys = ['android_app_enabled', 'apple_app_enabled'];
+  const textKeys = ['store_contact_info', 'vip_bot_disabled_message'];
+  const toggleKeys = [
+    'android_app_enabled',
+    'apple_app_enabled',
+    'vip_request_button_enabled',
+    'vip_bot_redirect_enabled',
+  ];
 
   const body = req.body || {};
   const updates: [string, string][] = [];

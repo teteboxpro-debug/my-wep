@@ -24,6 +24,8 @@ import {
 } from './server/routes/packageCodes.ts';
 import paymentsRouter from './server/routes/payments.ts';
 import storeRouter from './server/routes/store.ts';
+import { supportAdminRouter, supportUserRouter } from './server/routes/support.ts';
+import { ensureSupportTables } from './server/supportDb.ts';
 import {
   blockSensitivePathsMiddleware,
   corsMiddleware,
@@ -43,6 +45,7 @@ async function startServer() {
   ensurePackageCodesTables(db);
   ensureCryptoPaymentsTables(db);
   ensureBotPurchaseTables(db);
+  ensureSupportTables(db);
   // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
   if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
     void deliveryBotManager.startIfConfigured();
@@ -133,6 +136,7 @@ async function startServer() {
       '/api/admin',
       '/api/auth',
       '/api/balance',
+      '/api/support',
       '/api/get-free/auth',
       '/api/get-free/rewards',
       '/api/get-free/points-store/my-purchases',
@@ -151,6 +155,7 @@ async function startServer() {
   // API Routes
   app.use('/api/auth', authRouter);
   app.use('/api', storeRouter);
+  app.use('/api/support', supportUserRouter);
   app.use('/api/payments', paymentsRouter);
   app.use('/api/balance', balanceUserRouter);
   app.use('/api/admin/balance', balanceAdminRouter);
@@ -159,6 +164,7 @@ async function startServer() {
   app.use('/api/admin/package-codes', packageCodesAdminRouter);
   app.use('/api/admin/get-free/rewards', getFreeRewardsAdminRouter);
   app.use('/api/admin/get-free', getFreeAdminRouter);
+  app.use('/api/admin/support', supportAdminRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/bot-purchase', botPurchaseWebhookRouter);
   app.use('/api/future-app', futureAppPublicRouter);

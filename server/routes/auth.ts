@@ -40,6 +40,9 @@ const registerLimiter = createRateLimiter({
   keyPrefix: 'user_register',
 });
 
+const recentRegisterKeys = new Map<string, { userId: number; expiresAt: number }>();
+const inFlightRegisterContacts = new Set<string>();
+
 function getLoginFailureMessage(attemptNumber: number): string {
   if (attemptNumber === 1) {
     return 'Incorrect username or password. You have 4 attempts remaining.';
@@ -63,6 +66,7 @@ router.get('/me', requireAuthenticatedUser, (req, res) => {
 // ================= USER REGISTRATION (7-DIGIT AUTO ID) =================
 
 router.post('/register', registerLimiter, async (req, res) => {
+  let lockContactKey = '';
   try {
     const contactType =
       typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
@@ -73,6 +77,10 @@ router.post('/register', registerLimiter, async (req, res) => {
       typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
     const rawUsername =
       typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawClientRequestId =
+      typeof req.body?.clientRequestId === 'string'
+        ? req.body.clientRequestId.trim().slice(0, 80)
+        : '';
 
     // For WhatsApp, require an explicit international calling code (+ or 00)
     if (contactType === 'whatsapp') {
@@ -109,6 +117,43 @@ router.post('/register', registerLimiter, async (req, res) => {
     }
 
     const db = getDb();
+
+    // Cleanup expired idempotency entries
+    const nowMs = Date.now();
+    for (const [k, v] of recentRegisterKeys.entries()) {
+      if (v.expiresAt <= nowMs) recentRegisterKeys.delete(k);
+    }
+
+    const dedupKey = rawClientRequestId
+      ? `${rawClientRequestId}:${normalized.value.toLowerCase()}`
+      : '';
+    if (dedupKey) {
+      const cached = recentRegisterKeys.get(dedupKey);
+      if (cached && cached.expiresAt > nowMs) {
+        const existingCreated = db
+          .prepare(
+            `SELECT id, user_code, username, contact_type, contact_value, access_code,
+                    access_code_used, status, account_stage, failed_attempts,
+                    login_failed_attempts, activated_at, last_login, created_at
+             FROM users WHERE id = ?`
+          )
+          .get(cached.userId) as Record<string, unknown> | undefined;
+        if (existingCreated) {
+          res.status(200).json({ ok: true, deduplicated: true, user: existingCreated });
+          return;
+        }
+      }
+    }
+
+    lockContactKey = normalized.value.toLowerCase();
+    if (inFlightRegisterContacts.has(lockContactKey)) {
+      res.status(409).json({
+        duplicate: true,
+        error: 'Registration is already being processed for this contact. Please wait.',
+      });
+      return;
+    }
+    inFlightRegisterContacts.add(lockContactKey);
 
     // Prevent duplicate registrations using normalized contact value
     const existing = db
@@ -166,6 +211,9 @@ router.post('/register', registerLimiter, async (req, res) => {
     });
 
     const { userId } = tx();
+    if (dedupKey) {
+      recentRegisterKeys.set(dedupKey, { userId, expiresAt: Date.now() + 5 * 60_000 });
+    }
     const { token, expiresAt } = createSession(
       'user',
       userId,
@@ -204,6 +252,10 @@ router.post('/register', registerLimiter, async (req, res) => {
       return;
     }
     res.status(500).json({ error: 'Unable to complete registration.' });
+  } finally {
+    if (lockContactKey) {
+      inFlightRegisterContacts.delete(lockContactKey);
+    }
   }
 });
 

@@ -1,22 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  CheckCircle2,
   Crown,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
-  RefreshCw,
   Shield,
-  Sparkles,
   UserPlus,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
 import type { ContactType, Language, PublicSettings, User } from '../types';
+import {
+  combineWhatsappNumber,
+  COUNTRY_CALLING_CODES,
+  formatCountryOption,
+} from '../utils/countryCodes';
 import { FreeVideosDownloadBox } from './FreeVideosDownloadBox';
 import { GetFreeEntrySection, type GetFreeSession } from './GetFreeEntrySection';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -33,16 +35,6 @@ interface AuthViewProps {
   onLoginSuccess: (user: User) => void;
   onOpenAdmin: () => void;
   onOpenGetFree: (session: GetFreeSession) => void;
-}
-
-interface PendingAccessState {
-  requestId: number;
-  statusToken: string;
-  invoiceUrl: string | null;
-  paymentStatus: string;
-  requestStatus: string;
-  telegramConfigured: boolean;
-  paymentNotice?: string;
 }
 
 export function AuthView({
@@ -81,30 +73,22 @@ export function AuthView({
     }
   }, [blockedNotice, sessionNotice]);
 
-  // Modal selector
-  const [activeModal, setActiveModal] = useState<'none' | 'register' | 'request' | 'forgot'>(
-    'none'
-  );
+  // Modal selector (unified registration + forgot password)
+  const [activeModal, setActiveModal] = useState<'none' | 'register' | 'forgot'>('none');
 
-  // Registration form state
+  // Unified Registration & Access-Code Request form state
   const [regContactType, setRegContactType] = useState<ContactType>('telegram');
   const [regContactValue, setRegContactValue] = useState('');
+  const [regCountryCode, setRegCountryCode] = useState('+966');
+  const [regWhatsappLocal, setRegWhatsappLocal] = useState('');
   const [regUsername, setRegUsername] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPwd, setShowRegPwd] = useState(false);
   const [regLoading, setRegLoading] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
-
-  // Request Access form state (preserved existing 200 Stars flow)
-  const [reqUsername, setReqUsername] = useState('');
-  const [reqContactType, setReqContactType] = useState<ContactType>('telegram');
-  const [reqContactValue, setReqContactValue] = useState('');
-  const [reqPassword, setReqPassword] = useState('');
-  const [reqLoading, setReqLoading] = useState(false);
-  const [reqError, setReqError] = useState<string | null>(null);
-  const [pendingAccess, setPendingAccess] = useState<PendingAccessState | null>(null);
-  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [regRequestId, setRegRequestId] = useState('');
+  const regSubmitLockRef = useRef(false);
 
   // Forgot Password form state
   const [forgotContactType, setForgotContactType] = useState<ContactType>('telegram');
@@ -134,12 +118,12 @@ export function AuthView({
       ? '1234567, @username или +967...'
       : 'e.g. 1234567, @username, or +967...';
 
-  const createAccountLabel =
+  const unifiedCreateRequestLabel =
     lang === 'ar'
-      ? 'إنشاء حساب جديد'
+      ? 'إنشاء حساب / طلب رمز دخول'
       : lang === 'ru'
-      ? 'Регистрация'
-      : 'Create Account';
+      ? 'Создать аккаунт / Запросить код доступа'
+      : 'Create Account / Request Access Code';
 
   const confirmPasswordLabel =
     lang === 'ar'
@@ -182,42 +166,12 @@ export function AuthView({
   const androidDownloadHref =
     liveSettings.android_app_enabled === '1' ? safeHttpUrl(liveSettings.android_app_url) : null;
 
-  // Poll server payment status while request modal is showing an unpaid Stars invoice
-  useEffect(() => {
-    if (
-      activeModal !== 'request' ||
-      !pendingAccess ||
-      pendingAccess.paymentStatus === 'paid'
-    ) {
-      return;
+  function makeClientRequestId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
     }
-
-    const interval = window.setInterval(async () => {
-      try {
-        const res = await apiRequest<{
-          paymentStatus: string;
-          requestStatus: string;
-        }>(
-          `/api/auth/request-access/${pendingAccess.requestId}/status?token=${encodeURIComponent(
-            pendingAccess.statusToken
-          )}`
-        );
-        setPendingAccess((prev) =>
-          prev
-            ? {
-                ...prev,
-                paymentStatus: res.paymentStatus,
-                requestStatus: res.requestStatus,
-              }
-            : null
-        );
-      } catch {
-        // ignore transient poll failures
-      }
-    }, 5000);
-
-    return () => window.clearInterval(interval);
-  }, [activeModal, pendingAccess]);
+    return `reg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -259,28 +213,28 @@ export function AuthView({
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
+    if (regSubmitLockRef.current || regLoading) return;
     setRegError(null);
 
+    let finalContactValue = regContactValue.trim();
+
     if (regContactType === 'whatsapp') {
-      const stripped = regContactValue.trim().replace(/[\s\-().]/g, '');
-      if (!stripped.startsWith('+') && !stripped.startsWith('00')) {
+      finalContactValue = combineWhatsappNumber(regCountryCode, regWhatsappLocal);
+      if (!/^\+[1-9]\d{6,15}$/.test(finalContactValue)) {
         setRegError(
           lang === 'ar'
-            ? 'يجب إدخال رقم واتساب مع مفتاح الدولة الدولي (مثال: +967, +966, +971, +20).'
+            ? 'يرجى اختيار مفتاح الدولة وإدخال رقم هاتف واتساب صحيح.'
             : lang === 'ru'
-            ? 'Укажите номер WhatsApp с международным кодом страны (например: +967, +966, +971, +20).'
-            : 'WhatsApp phone number must include the international country calling code (e.g. +967, +966, +971, +20).'
+            ? 'Выберите код страны и введите корректный номер WhatsApp.'
+            : 'Please select a country code and enter a valid WhatsApp phone number.'
         );
         return;
       }
-    }
-
-    if (regContactType === 'email') {
-      const emailTrimmed = regContactValue.trim();
+    } else if (regContactType === 'email') {
       if (
-        emailTrimmed.length > 254 ||
-        emailTrimmed.includes('..') ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailTrimmed)
+        finalContactValue.length > 254 ||
+        finalContactValue.includes('..') ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(finalContactValue)
       ) {
         setRegError(
           lang === 'ar'
@@ -291,6 +245,17 @@ export function AuthView({
         );
         return;
       }
+    } else {
+      if (!finalContactValue) {
+        setRegError(
+          lang === 'ar'
+            ? 'يرجى إدخال معرف تيليجرام.'
+            : lang === 'ru'
+            ? 'Пожалуйста, введите имя пользователя Telegram.'
+            : 'Please enter your Telegram username.'
+        );
+        return;
+      }
     }
 
     if (regPassword !== regConfirmPassword) {
@@ -298,16 +263,18 @@ export function AuthView({
       return;
     }
 
+    regSubmitLockRef.current = true;
     setRegLoading(true);
     try {
       const res = await apiRequest<{ ok: boolean; user: User }>('/api/auth/register', {
         method: 'POST',
         body: {
           contactType: regContactType,
-          contactValue: regContactValue.trim(),
+          contactValue: finalContactValue,
           username: regUsername.trim(),
           password: regPassword,
           confirmPassword: regConfirmPassword,
+          clientRequestId: regRequestId || makeClientRequestId(),
         },
       });
       setActiveModal('none');
@@ -316,56 +283,7 @@ export function AuthView({
       setRegError(err instanceof Error ? err.message : 'Unable to register account.');
     } finally {
       setRegLoading(false);
-    }
-  }
-
-  async function handleRequestAccess(e: React.FormEvent) {
-    e.preventDefault();
-    setReqError(null);
-    setReqLoading(true);
-    try {
-      const res = await apiRequest<PendingAccessState>('/api/auth/request-access', {
-        method: 'POST',
-        body: {
-          username: reqUsername,
-          contactType: reqContactType,
-          contactValue: reqContactValue,
-          password: reqPassword,
-        },
-      });
-      setPendingAccess(res);
-    } catch (err) {
-      setReqError(err instanceof Error ? err.message : 'Unable to submit request.');
-    } finally {
-      setReqLoading(false);
-    }
-  }
-
-  async function refreshPaymentStatus() {
-    if (!pendingAccess) return;
-    setCheckingStatus(true);
-    try {
-      const res = await apiRequest<{
-        paymentStatus: string;
-        requestStatus: string;
-      }>(
-        `/api/auth/request-access/${pendingAccess.requestId}/status?token=${encodeURIComponent(
-          pendingAccess.statusToken
-        )}`
-      );
-      setPendingAccess((prev) =>
-        prev
-          ? {
-              ...prev,
-              paymentStatus: res.paymentStatus,
-              requestStatus: res.requestStatus,
-            }
-          : null
-      );
-    } catch {
-      // keep existing status
-    } finally {
-      setCheckingStatus(false);
+      regSubmitLockRef.current = false;
     }
   }
 
@@ -695,7 +613,7 @@ export function AuthView({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-3 pt-1">
                   <button
                     type="submit"
                     disabled={loginLoading}
@@ -708,45 +626,34 @@ export function AuthView({
                     onClick={() => {
                       setRegError(null);
                       setRegContactValue('');
+                      setRegWhatsappLocal('');
                       setRegUsername('');
                       setRegPassword('');
                       setRegConfirmPassword('');
+                      setRegRequestId(makeClientRequestId());
                       setActiveModal('register');
                     }}
-                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-black hover:bg-[#1E1A10] text-[#E5B83B] border border-[#D4AF37] text-sm font-semibold transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-black hover:bg-[#1E1A10] text-[#E5B83B] border border-[#D4AF37] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4 shrink-0" />
-                    <span>{createAccountLabel}</span>
+                    <span>{unifiedCreateRequestLabel}</span>
                   </button>
                 </div>
               </form>
 
-              {/* Preserved Existing Access & Forgot Password options */}
+              {/* Preserved Forgot Password option */}
               <div className="mt-5 pt-5 border-t border-[#EFE7D4]">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReqError(null);
-                      setPendingAccess(null);
-                      setActiveModal('request');
-                    }}
-                    className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {t.requestAccessCode}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setForgotError(null);
-                      setForgotDone(false);
-                      setActiveModal('forgot');
-                    }}
-                    className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {t.forgotPassword}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotError(null);
+                    setForgotDone(false);
+                    setActiveModal('forgot');
+                  }}
+                  className="w-full py-2.5 px-3 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#F5EEDB] text-[#7A5B11] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {t.forgotPassword}
+                </button>
               </div>
 
               {/* Permanent FREE STORE Entry Button */}
@@ -901,19 +808,19 @@ export function AuthView({
         </div>
       </footer>
 
-      {/* New User Registration Modal */}
+      {/* Unified Registration & Access-Code Request Modal */}
       {activeModal === 'register' && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg p-6 sm:p-7 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 mb-4">
               <div>
-                <h3 className="text-lg font-bold text-[#7A5B11]">{createAccountLabel}</h3>
+                <h3 className="text-lg font-bold text-[#7A5B11]">{unifiedCreateRequestLabel}</h3>
                 <p className="mt-1 text-xs text-[#9A7B2C] leading-relaxed">
                   {lang === 'ar'
-                    ? 'اختر وسيلة التواصل المفضلة لديك لاستلام رمز تفعيل الدخول إلى المتجر. قم بتعيين كلمة المرور لإنشاء حساب VIP الخاص بك.'
+                    ? 'أدخل بياناتك مرة واحدة واختر وسيلة التواصل المفضلة لإنشاء حسابك وإرسال طلب رمز الدخول مباشرة.'
                     : lang === 'ru'
-                    ? 'Выберите удобный способ связи для получения кода активации входа в магазин. Задайте пароль, чтобы создать VIP-аккаунт.'
-                    : 'Choose your preferred contact method to receive your store login activation code. Set your password to create your VIP account.'}
+                    ? 'Укажите данные один раз и выберите удобный способ связи — аккаунт и запрос кода доступа будут созданы сразу.'
+                    : 'Enter your details once and choose your preferred contact method to create your VIP account and submit your access-code request.'}
                 </p>
               </div>
               <button
@@ -944,7 +851,7 @@ export function AuthView({
                         : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
                     }`}
                   >
-                    {t.telegramUsername}
+                    {t.telegram}
                   </button>
                   <button
                     type="button"
@@ -958,7 +865,7 @@ export function AuthView({
                         : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
                     }`}
                   >
-                    {t.whatsappNumber}
+                    {t.whatsapp}
                   </button>
                   <button
                     type="button"
@@ -977,55 +884,84 @@ export function AuthView({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                  {regContactType === 'telegram'
-                    ? t.telegramUsername
-                    : regContactType === 'whatsapp'
-                    ? t.whatsappNumber
-                    : emailContactLabel}
-                </label>
-                <input
-                  type={
-                    regContactType === 'email'
-                      ? 'email'
-                      : regContactType === 'whatsapp'
-                      ? 'tel'
-                      : 'text'
-                  }
-                  required
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={regContactValue}
-                  onChange={(e) => setRegContactValue(e.target.value)}
-                  placeholder={
-                    regContactType === 'telegram'
-                      ? '@username'
-                      : regContactType === 'whatsapp'
-                      ? lang === 'ar'
-                        ? 'أدخل رقم هاتفك مع مفتاح الدولة.'
-                        : lang === 'ru'
-                        ? 'Введите номер телефона с кодом страны.'
-                        : 'Enter your phone number with country code.'
-                      : lang === 'ar'
-                      ? 'أدخل عنوان بريدك الإلكتروني.'
-                      : lang === 'ru'
-                      ? 'Введите адрес электронной почты.'
-                      : 'Enter your email address.'
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                />
-                {regContactType === 'whatsapp' && (
+              {regContactType === 'telegram' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    {t.telegramUsername}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={regContactValue}
+                    onChange={(e) => setRegContactValue(e.target.value)}
+                    placeholder="@username"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+              )}
+
+              {regContactType === 'whatsapp' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    {t.whatsappNumber}
+                  </label>
+                  <div dir="ltr" className="grid grid-cols-12 gap-2">
+                    <select
+                      aria-label="Country Calling Code"
+                      value={regCountryCode}
+                      onChange={(e) => setRegCountryCode(e.target.value)}
+                      className="col-span-5 px-2.5 py-2.5 text-xs sm:text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    >
+                      {COUNTRY_CALLING_CODES.map((c) => (
+                        <option key={`${c.code}-${c.dial}`} value={c.dial}>
+                          {formatCountryOption(c, lang)}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      required
+                      inputMode="tel"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={regWhatsappLocal}
+                      onChange={(e) => setRegWhatsappLocal(e.target.value)}
+                      placeholder="501234567"
+                      className="col-span-7 px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                  </div>
                   <p className="mt-1.5 text-[11px] text-[#9A7B2C]">
                     {lang === 'ar'
-                      ? 'يجب تضمين مفتاح الدولة الدولي (أمثلة: +967 ، +966 ، +971 ، +20).'
+                      ? 'اختر مفتاح دولتك وأدخل رقم الهاتف.'
                       : lang === 'ru'
-                      ? 'Требуется международный код страны (примеры: +967, +966, +971, +20).'
-                      : 'International country calling code is required (examples: +967, +966, +971, +20).'}
+                      ? 'Выберите код страны и введите номер телефона.'
+                      : 'Select your country code and enter your local WhatsApp number.'}
                   </p>
-                )}
-              </div>
+                </div>
+              )}
+
+              {regContactType === 'email' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
+                    {emailContactLabel}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={regContactValue}
+                    onChange={(e) => setRegContactValue(e.target.value)}
+                    placeholder="name@example.com"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
@@ -1095,191 +1031,9 @@ export function AuthView({
                 disabled={regLoading}
                 className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
-                {regLoading ? t.submitting : createAccountLabel}
+                {regLoading ? t.submitting : unifiedCreateRequestLabel}
               </button>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* Request Access Code Modal */}
-      {activeModal === 'request' && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg p-6 sm:p-7 shadow-xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-4 mb-4">
-              <div>
-                <h3 className="text-lg font-bold text-[#7A5B11]">{t.requestAccessTitle}</h3>
-                <p className="mt-1 text-xs text-[#9A7B2C] leading-relaxed">
-                  {t.requestAccessDesc}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModal('none')}
-                aria-label={t.close}
-                className="p-1.5 rounded-lg text-[#8C6D1F] hover:bg-[#FAF7F0] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {!pendingAccess ? (
-              <form onSubmit={handleRequestAccess} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.contactMethod}
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setReqContactType('telegram')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        reqContactType === 'telegram'
-                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                          : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
-                      }`}
-                    >
-                      {t.telegramUsername}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReqContactType('whatsapp')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        reqContactType === 'whatsapp'
-                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                          : 'bg-white text-[#8C6D1F] border-[#DFD2B2] hover:bg-[#FAF7F0]'
-                      }`}
-                    >
-                      {t.whatsappNumber}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {reqContactType === 'telegram' ? t.telegramUsername : t.whatsappNumber}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={reqContactValue}
-                    onChange={(e) => setReqContactValue(e.target.value)}
-                    placeholder={
-                      reqContactType === 'telegram'
-                        ? t.telegramPlaceholder
-                        : t.whatsappPlaceholder
-                    }
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.usernameOptional}
-                  </label>
-                  <input
-                    type="text"
-                    value={reqUsername}
-                    onChange={(e) => setReqUsername(e.target.value)}
-                    placeholder={t.usernamePlaceholder}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                    {t.choosePassword}
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={reqPassword}
-                    onChange={(e) => setReqPassword(e.target.value)}
-                    placeholder={t.passwordPlaceholder}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                </div>
-
-                <div className="p-3.5 rounded-lg border border-[#E8DFC8] bg-[#FCFBF7]">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#7A5B11]">
-                    <Sparkles className="w-4 h-4 shrink-0" />
-                    <span>{t.starsFeeTitle}</span>
-                  </div>
-                  <p className="mt-1 text-xs text-[#9A7B2C] leading-relaxed">
-                    {t.starsFeeDesc}
-                  </p>
-                </div>
-
-                {reqError && (
-                  <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
-                    {reqError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={reqLoading}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  {reqLoading ? t.submitting : t.submitAndPayStars}
-                </button>
-              </form>
-            ) : pendingAccess.paymentStatus === 'paid' ? (
-              <div className="space-y-4 py-2">
-                <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900">
-                  <div className="flex items-center gap-2 font-bold text-sm">
-                    <CheckCircle2 className="w-5 h-5 shrink-0" />
-                    <span>{t.paymentVerifiedTitle}</span>
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed">{t.paymentVerifiedDesc}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveModal('none')}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold cursor-pointer"
-                >
-                  {t.close}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4 py-2">
-                {pendingAccess.invoiceUrl ? (
-                  <>
-                    <div className="p-4 rounded-xl border border-[#E8DFC8] bg-[#FCFBF7] space-y-2">
-                      <p className="text-sm font-bold text-[#7A5B11]">
-                        {t.starsFeeTitle}
-                      </p>
-                      <p className="text-xs text-[#9A7B2C]">{t.waitingServerPayment}</p>
-                    </div>
-                    <a
-                      href={pendingAccess.invoiceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors"
-                    >
-                      <span>{t.openTelegramPayment}</span>
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                  </>
-                ) : (
-                  <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs space-y-1.5">
-                    <p className="font-semibold">{t.paymentNotConfigured}</p>
-                    {pendingAccess.paymentNotice && <p>{pendingAccess.paymentNotice}</p>}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={refreshPaymentStatus}
-                  disabled={checkingStatus}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
-                  <span>{t.checkPaymentStatus}</span>
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

@@ -48,6 +48,12 @@ export interface PublicSettings {
   whatsapp_link: string;
   support_link: string;
   vip_support_contact_url?: string;
+  vip_request_button_enabled?: string;
+  vip_bot_redirect_enabled?: string;
+  vip_bot_url?: string;
+  vip_bot_disabled_message?: string;
+  resolved_vip_bot_url?: string;
+  existing_telegram_bot_url?: string;
   payment_url: string;
   instagram_link: string;
   twitter_link: string;
@@ -188,6 +194,40 @@ export interface AdminStats {
   paidAccessRequests: number;
   pendingRecovery: number;
   unreadNotifications: number;
+  unreadSupportMessages?: number;
   totalCategories: number;
   totalFiles: number;
+}
+
+export interface SupportConversationSummary {
+  id: number;
+  user_id: number;
+  preferred_lang: Language;
+  last_message_preview: string;
+  last_message_at: string | null;
+  unread_for_admin: number;
+  unread_for_user: number;
+  created_at: string;
+  updated_at: string;
+  user_code?: string;
+  username?: string;
+  contact_type?: ContactType;
+  contact_value?: string;
+  user_status?: 'active' | 'blocked' | 'pending';
+  account_stage?: AccountStage;
+}
+
+export interface SupportMessageItem {
+  id: number;
+  conversation_id: number;
+  user_id: number;
+  sender_role: 'user' | 'admin';
+  original_text: string;
+  original_lang: string | null;
+  translated_text: string | null;
+  translated_lang: string | null;
+  translation_status: 'translated' | 'identical' | 'skipped' | 'failed' | 'none';
+  is_read_by_admin: number;
+  is_read_by_user: number;
+  created_at: string;
 }

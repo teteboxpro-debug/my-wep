@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
@@ -32,29 +32,6 @@ function buildVipAccessRequestMessage(userCode: string): string {
   return `Hello, I would like to request my VIP Store activation access code.\n\nMy User ID: ${userCode}`;
 }
 
-function buildVipSupportPrefillHref(baseUrl: string, userCode: string): string {
-  const safeBase = getSafeHttpUrl(baseUrl);
-  if (!safeBase) return '';
-  const message = buildVipAccessRequestMessage(userCode);
-  try {
-    const parsed = new URL(safeBase);
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'wa.me' ||
-      host.endsWith('.whatsapp.com') ||
-      host === 'whatsapp.com' ||
-      host === 't.me' ||
-      host === 'telegram.me'
-    ) {
-      parsed.searchParams.set('text', message);
-      return parsed.toString();
-    }
-    return parsed.toString();
-  } catch {
-    return safeBase;
-  }
-}
-
 export function ActivationView({
   user,
   lang,
@@ -64,23 +41,58 @@ export function ActivationView({
   onLogout,
 }: ActivationViewProps) {
   const t = TRANSLATIONS[lang];
+  const [liveSettings, setLiveSettings] = useState<PublicSettings>(settings);
   const [accessCode, setAccessCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedReqMsg, setCopiedReqMsg] = useState(false);
+  const [botDisabledNotice, setBotDisabledNotice] = useState<string | null>(null);
 
-  const vipSupportBase =
-    settings.vip_support_contact_url || settings.support_link || settings.telegram_link || '';
-  const requestAccessHref = buildVipSupportPrefillHref(vipSupportBase, user.user_code);
-  const supportHref = getSafeHttpUrl(vipSupportBase);
+  useEffect(() => {
+    setLiveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{ settings: PublicSettings }>('/api/settings/public')
+      .then((res) => {
+        if (active && res.settings) {
+          setLiveSettings(res.settings);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const vipRequestButtonEnabled = liveSettings.vip_request_button_enabled !== '0';
+  const vipBotRedirectEnabled = liveSettings.vip_bot_redirect_enabled !== '0';
+  const configuredBotUrl = getSafeHttpUrl(
+    liveSettings.vip_bot_url ||
+      liveSettings.resolved_vip_bot_url ||
+      liveSettings.vip_support_contact_url ||
+      liveSettings.existing_telegram_bot_url ||
+      ''
+  );
+  const supportHref = getSafeHttpUrl(
+    liveSettings.vip_support_contact_url || liveSettings.support_link || liveSettings.telegram_link || ''
+  );
+  const disabledMessageText =
+    (liveSettings.vip_bot_disabled_message || '').trim() ||
+    (lang === 'ar'
+      ? 'طلبات رمز VIP غير متاحة مؤقتاً.'
+      : lang === 'ru'
+      ? 'Запросы VIP-кода временно недоступны.'
+      : 'VIP code requests are temporarily unavailable.');
 
   const requestAccessLabel =
     lang === 'ar'
-      ? 'طلب رمز الدخول (REQUEST ACCESS CODE)'
+      ? 'طلب رمز دخول VIP'
       : lang === 'ru'
-      ? 'ЗАПРОСИТЬ КОД ДОСТУПА (REQUEST ACCESS CODE)'
-      : 'REQUEST ACCESS CODE';
+      ? 'ЗАПРОСИТЬ VIP КОД ДОСТУПА'
+      : 'REQUEST VIP ACCESS CODE';
 
   const copyRequestMsgLabel =
     lang === 'ar'
@@ -194,60 +206,69 @@ export function ActivationView({
             </button>
           </div>
 
-          {/* REQUEST ACCESS CODE with prefilled User ID sent to VIP Support Contact URL */}
-          <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FAF6EA] space-y-3">
-            <p className="text-xs font-bold text-[#7A5B11]">
-              {lang === 'ar'
-                ? 'طلب رمز التفعيل من الإدارة عبر رابط الدعم المخصص'
-                : lang === 'ru'
-                ? 'Запросите код активации у администратора по контакту поддержки'
-                : 'Request Your Activation Code with Your User ID'}
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              {requestAccessHref ? (
-                <a
-                  href={requestAccessHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => {
-                    void handleCopyRequestMessage();
-                  }}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow transition-all"
-                >
-                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                  <span>{requestAccessLabel}</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                </a>
-              ) : (
+          {/* VIP ACCESS CODE REQUEST BUTTON (Admin-Configurable Bot Redirect) */}
+          {vipRequestButtonEnabled && (
+            <div className="p-4 rounded-xl border border-[#D4AF37]/60 bg-[#FAF6EA] space-y-3">
+              <p className="text-xs font-bold text-[#7A5B11]">
+                {lang === 'ar'
+                  ? 'طلب رمز التفعيل باستخدام معرّف المستخدم الخاص بك'
+                  : lang === 'ru'
+                  ? 'Запросите код активации с вашим ID пользователя'
+                  : 'Request Your VIP Activation Code with Your User ID'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {vipBotRedirectEnabled && configuredBotUrl ? (
+                  <a
+                    href={configuredBotUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      setBotDisabledNotice(null);
+                      void handleCopyRequestMessage();
+                    }}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow transition-all"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>{requestAccessLabel}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setBotDisabledNotice(disabledMessageText)}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>{requestAccessLabel}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleCopyRequestMessage}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] font-display text-xs font-bold tracking-wider uppercase shadow cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DFD2B2] bg-white hover:bg-[#FAF7F0] text-[#7A5B11] text-xs font-semibold cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                  <span>{requestAccessLabel}</span>
+                  {copiedReqMsg ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{copiedMsgLabel}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copyRequestMsgLabel}</span>
+                    </>
+                  )}
                 </button>
-              )}
+              </div>
 
-              <button
-                type="button"
-                onClick={handleCopyRequestMessage}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DFD2B2] bg-white hover:bg-[#FAF7F0] text-[#7A5B11] text-xs font-semibold cursor-pointer"
-              >
-                {copiedReqMsg ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>{copiedMsgLabel}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>{copyRequestMsgLabel}</span>
-                  </>
-                )}
-              </button>
+              {botDisabledNotice && (
+                <div className="p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-medium">
+                  {botDisabledNotice}
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Step 1: Support & activation instructions */}
           <div className="p-4 rounded-xl border border-[#E8DFC8] bg-[#FCFBF7] space-y-3">
