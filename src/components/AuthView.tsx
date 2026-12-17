@@ -8,6 +8,7 @@ import {
   KeyRound,
   Lock,
   Shield,
+  Star,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import {
 } from '../utils/countryCodes';
 import { FreeVideosDownloadBox } from './FreeVideosDownloadBox';
 import { GetFreeEntrySection, type GetFreeSession } from './GetFreeEntrySection';
+import { HomepageVideoBackground } from './HomepageVideoBackground';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
 interface AuthViewProps {
@@ -308,11 +310,13 @@ export function AuthView({
   }
 
   return (
-    <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col relative overflow-x-clip">
+    <div className="min-h-screen bg-transparent text-[#8C6D1F] flex flex-col relative overflow-x-clip">
+      <HomepageVideoBackground />
+
       {/* Ambient Animated Text & Floating Hearts in Empty Desktop Side Areas */}
       <div
         aria-hidden="true"
-        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 left-4 xl:left-10 w-44 xl:w-60 z-0 flex-col justify-evenly items-center"
+        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 left-4 xl:left-10 w-44 xl:w-60 z-[1] flex-col justify-evenly items-center"
       >
         <div className="flex items-center gap-2 ambient-word-pink font-display text-xs xl:text-sm font-bold tracking-[0.18em]">
           <span className="ambient-heart">💖</span>
@@ -345,7 +349,7 @@ export function AuthView({
 
       <div
         aria-hidden="true"
-        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 right-4 xl:right-10 w-44 xl:w-60 z-0 flex-col justify-evenly items-center"
+        className="hidden lg:flex pointer-events-none select-none absolute inset-y-24 right-4 xl:right-10 w-44 xl:w-60 z-[1] flex-col justify-evenly items-center"
       >
         <div
           className="flex items-center gap-2 ambient-word-gold font-display text-xs xl:text-sm font-bold tracking-[0.18em]"
@@ -381,7 +385,7 @@ export function AuthView({
       {/* Top Bar — Language selector on the left, Admin Dashboard button on the right */}
       <header
         dir="ltr"
-        className="relative z-10 w-full border-b border-[#E8DFC8] bg-white px-3 sm:px-8 py-3 sm:py-4"
+        className="relative z-10 w-full border-b border-[#E8DFC8] bg-white/92 backdrop-blur-sm px-3 sm:px-8 py-3 sm:py-4"
       >
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="shrink-0">
@@ -418,10 +422,10 @@ export function AuthView({
           </div>
 
           <div className="text-center mb-6">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#7A5B11]">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#7A5B11] drop-shadow-[0_1px_8px_rgba(255,253,247,0.95)]">
               {t.storeName}
             </h1>
-            <p className="mt-2 text-sm text-[#9A7B2C]">{t.tagline}</p>
+            <p className="mt-2 text-sm font-medium text-[#7A5B11] drop-shadow-[0_1px_6px_rgba(255,253,247,0.95)]">{t.tagline}</p>
 
             {(appleDownloadHref || androidDownloadHref) && (
               <div
@@ -494,7 +498,7 @@ export function AuthView({
           )}
 
           {!vipPanelOpen ? (
-            <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-sm space-y-4">
+            <section className="bg-white/95 backdrop-blur-xs border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-md space-y-4">
               <div className="space-y-3">
                 {/* 1. VIP STORE Main Button */}
                 <button
@@ -522,7 +526,7 @@ export function AuthView({
               </div>
             </section>
           ) : (
-            <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-sm">
+            <section className="bg-white/95 backdrop-blur-xs border border-[#E8DFC8] rounded-xl p-6 sm:p-8 shadow-md">
               <div className="flex items-center justify-between gap-3 mb-5">
                 <h2 className="text-lg font-bold text-[#7A5B11]">{t.memberSignIn}</h2>
                 <button
@@ -770,7 +774,7 @@ export function AuthView({
       </section>
 
       {/* Footer Contact Info */}
-      <footer className="relative z-10 border-t border-[#E8DFC8] bg-white px-4 sm:px-8 py-5">
+      <footer className="relative z-10 border-t border-[#E8DFC8] bg-white/92 backdrop-blur-sm px-4 sm:px-8 py-5">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9A7B2C]">
           <span>{settings.store_contact_info || t.storeName}</span>
           <div className="flex flex-wrap items-center gap-4">
@@ -831,6 +835,17 @@ export function AuthView({
               >
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            <div className="mb-3 rounded-lg border border-[#E5C97B] bg-[#FEF9E7] px-3 py-2 flex items-center gap-2 text-xs sm:text-[13px] font-semibold text-[#7A5B11]">
+              <Star className="w-3.5 h-3.5 text-[#D97706] fill-[#F59E0B] shrink-0" aria-hidden="true" />
+              <span className="leading-snug">
+                {lang === 'ar'
+                  ? 'رسوم دخول متجر VIP هي 200 نجمة.'
+                  : lang === 'ru'
+                  ? 'Стоимость входа в VIP Store: 200 звёзд.'
+                  : 'VIP Store entry fee: 200 Stars.'}
+              </span>
             </div>
 
             <form onSubmit={handleRegister} className="space-y-4">

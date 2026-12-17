@@ -1100,6 +1100,14 @@ export function replenishPackageCodesIfNeededTx(
     insertedCount++;
   }
 
+  if (insertedCount !== deficit) {
+    throw new PackageCodesError(
+      `Failed to generate expected batch size (${insertedCount}/${deficit}).`,
+      500,
+      'GENERATION_COUNT_MISMATCH'
+    );
+  }
+
   const availableAfter = (
     db
       .prepare(
@@ -1423,6 +1431,212 @@ function resolvePackageTarget(
     refKey: FREE_ACCESS_REF_KEY,
     label: 'FREE STORE APP REGISTRATION CODE',
   };
+}
+
+/**
+ * Atomically generates an exact number of unique codes for a single VIP package
+ * (STARS, USDT, or VIP_ACCESS) inside an immediate SQLite transaction.
+ * Ensures zero duplicates, zero partial batches, strict package isolation,
+ * and immediate inventory counter & generation log updates.
+ */
+export function generatePackageCodesBatch(
+  input: {
+    section: PackageAutoGenSection;
+    packageRefKey: string;
+    count: number;
+    note?: string;
+    adminUsername: string;
+  },
+  explicitDb?: Database.Database
+) {
+  const db = getPkgDb(explicitDb);
+  if (input.section !== 'STARS' && input.section !== 'USDT' && input.section !== 'VIP_ACCESS') {
+    throw new PackageCodesError(
+      'Code generation is supported for STARS, USDT, and VIP_ACCESS packages only.',
+      400,
+      'INVALID_SECTION'
+    );
+  }
+
+  const count = Number(input.count);
+  if (!Number.isInteger(count) || count < 1 || count > 500) {
+    throw new PackageCodesError(
+      'Number of codes to generate must be an integer between 1 and 500.',
+      400,
+      'INVALID_GENERATION_COUNT'
+    );
+  }
+
+  const target = resolvePackageTarget(db, input.section, input.packageRefKey);
+  const pkgMeta = resolveAutoGenPackageMetadata(db, input.section, target.refKey);
+  if (!pkgMeta.exists) {
+    throw new PackageCodesError('Selected package does not exist.', 404, 'PACKAGE_NOT_FOUND');
+  }
+  if (!pkgMeta.isActive) {
+    throw new PackageCodesError(
+      'Selected package is currently disabled. Activate it before generating codes.',
+      409,
+      'PACKAGE_DISABLED'
+    );
+  }
+
+  const note = (input.note || '').trim().slice(0, 200);
+  const adminUsername = (input.adminUsername || 'admin').trim() || 'admin';
+
+  return db
+    .transaction(() => {
+      const availableBefore = (
+        db
+          .prepare(
+            `SELECT COUNT(*) as cnt FROM package_codes
+             WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'`
+          )
+          .get(input.section, target.refKey) as { cnt: number }
+      ).cnt;
+
+      const batchUid = `GEN-${input.section}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const batchNote = note || `Generated +${count} unique code(s) for ${target.label}.`;
+      const batchInfo = db
+        .prepare(
+          `INSERT INTO package_code_batches
+           (batch_uid, section, package_ref_key, package_label_snapshot, code_count, note, created_by_admin)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          batchUid,
+          input.section,
+          target.refKey,
+          target.label,
+          count,
+          batchNote,
+          adminUsername
+        );
+      const batchId = Number(batchInfo.lastInsertRowid);
+
+      const insertStmt = db.prepare(
+        `INSERT INTO package_codes
+         (section, package_ref_key, package_label_snapshot, batch_id, code, code_norm, code_hash,
+          status, credit_balance_value, generation_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, 'MANUAL')`
+      );
+      const histStmt = db.prepare(
+        `INSERT INTO package_code_delivery_history
+         (code_id, section, package_ref_key, batch_id, action, admin_username, details)
+         VALUES (?, ?, ?, ?, 'BATCH_GENERATED', ?, ?)`
+      );
+      const selectCodeStmt = db.prepare(
+        `SELECT id, section, package_ref_key, package_label_snapshot, batch_id, code, status,
+                payment_method, payment_reference, assigned_customer_id, assigned_customer_code,
+                telegram_user_id, reserved_at, delivered_at, redeemed_at, expires_at, created_at, updated_at
+         FROM package_codes WHERE id = ?`
+      );
+
+      const batchNorms = new Set<string>();
+      const insertedCodes: Omit<PackageCodeRow, 'code_norm' | 'code_hash'>[] = [];
+
+      for (let i = 0; i < count; i++) {
+        let rawCode = '';
+        let norm = '';
+        for (let attempt = 0; attempt < 25; attempt++) {
+          const candidate = generateUniquePackageCodeForSection(db, input.section);
+          const candidateNorm = normalizeCodeValue(candidate);
+          if (!batchNorms.has(candidateNorm)) {
+            rawCode = candidate;
+            norm = candidateNorm;
+            break;
+          }
+        }
+        if (!rawCode || !norm) {
+          throw new PackageCodesError(
+            'Unable to allocate a unique code without collision.',
+            500,
+            'CODE_GENERATION_COLLISION'
+          );
+        }
+        batchNorms.add(norm);
+        const hash = hashCodeValue(norm);
+
+        const info = insertStmt.run(
+          input.section,
+          target.refKey,
+          target.label,
+          batchId,
+          rawCode,
+          norm,
+          hash,
+          pkgMeta.creditBalanceValue
+        );
+        const codeId = Number(info.lastInsertRowid);
+        histStmt.run(
+          codeId,
+          input.section,
+          target.refKey,
+          batchId,
+          adminUsername,
+          `Generated unique code for ${target.label} (${batchUid}).`
+        );
+        insertedCodes.push(
+          selectCodeStmt.get(codeId) as Omit<PackageCodeRow, 'code_norm' | 'code_hash'>
+        );
+      }
+
+      if (insertedCodes.length !== count) {
+        throw new PackageCodesError(
+          `Generated batch count mismatch (${insertedCodes.length}/${count}).`,
+          500,
+          'GENERATION_COUNT_MISMATCH'
+        );
+      }
+
+      const availableAfter = (
+        db
+          .prepare(
+            `SELECT COUNT(*) as cnt FROM package_codes
+             WHERE section = ? AND package_ref_key = ? AND status = 'AVAILABLE'`
+          )
+          .get(input.section, target.refKey) as { cnt: number }
+      ).cnt;
+
+      if (availableAfter !== availableBefore + count) {
+        throw new PackageCodesError(
+          'Inventory verification mismatch after code generation.',
+          500,
+          'INVENTORY_VERIFICATION_FAILED'
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO package_code_generation_logs
+         (section, package_ref_key, package_label_snapshot, trigger_reason, previous_available_count,
+          target_count, generated_count, available_after_count, status, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GENERATED', ?)`
+      ).run(
+        input.section,
+        target.refKey,
+        target.label,
+        `ADMIN_GENERATE:${adminUsername}`,
+        availableBefore,
+        availableAfter,
+        count,
+        availableAfter,
+        `Generated +${count} code(s) (${availableBefore} -> ${availableAfter}).`
+      );
+
+      const batch = db
+        .prepare('SELECT * FROM package_code_batches WHERE id = ?')
+        .get(batchId) as PackageCodeBatchRow;
+
+      return {
+        batch,
+        codes: insertedCodes,
+        generatedCount: insertedCodes.length,
+        availableBefore,
+        availableAfter,
+        packageRefKey: target.refKey,
+        packageLabel: target.label,
+      };
+    })
+    .immediate();
 }
 
 export function addPackageCodeBatch(

@@ -369,6 +369,10 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     Record<string, { enabled: boolean; target: string }>
   >({});
 
+  // On-demand VIP Package Code Generator state (STARS, USDT, VIP_ACCESS)
+  const [genCountInput, setGenCountInput] = useState('10');
+  const [genNoteInput, setGenNoteInput] = useState('');
+
   // APP CONNECTION
   const [appBaseUrl, setAppBaseUrl] = useState('');
   const [appSecretInput, setAppSecretInput] = useState('');
@@ -446,7 +450,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
       setAppAutoSync(Boolean(ov.appConnection.auto_sync_enabled));
 
       if (sectionForTab) {
-        const qs = new URLSearchParams({ section: sectionForTab });
+        const qs = new URLSearchParams({ section: sectionForTab, limit: '500' });
         if (pkgFilter) qs.set('packageRefKey', pkgFilter);
         if (statusFilter !== 'ALL') qs.set('status', statusFilter);
         if (searchQ.trim()) qs.set('q', searchQ.trim());
@@ -512,29 +516,158 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
 
     setBusy(true);
     try {
-      const res = await apiRequest<{ ok: boolean; addedCount: number }>(
-        '/api/admin/package-codes/batches',
-        {
-          method: 'POST',
-          body: {
-            section,
-            packageRefKey,
-            codes: nonEmpty,
-            note,
-            ...(extra || {}),
-          },
-        }
-      );
+      const res = await apiRequest<{
+        ok: boolean;
+        addedCount: number;
+        codes?: PackageCodeRow[];
+        stats?: SectionStats;
+        packageInventoryStats?: PerPackageInventoryStat[];
+      }>('/api/admin/package-codes/batches', {
+        method: 'POST',
+        body: {
+          section,
+          packageRefKey,
+          codes: nonEmpty,
+          note,
+          ...(extra || {}),
+        },
+      });
       resetFn();
+      if (res.stats || res.packageInventoryStats) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                statsBySection: res.stats
+                  ? { ...prev.statsBySection, [section]: res.stats }
+                  : prev.statsBySection,
+                packageInventoryStats: res.packageInventoryStats
+                  ? [
+                      ...(prev.packageInventoryStats || []).filter((p) => p.section !== section),
+                      ...res.packageInventoryStats,
+                    ]
+                  : prev.packageInventoryStats,
+              }
+            : prev
+        );
+      }
+      if (statusFilter !== 'ALL' && statusFilter !== 'AVAILABLE') {
+        setStatusFilter('ALL');
+      }
+      if (searchQ.trim()) {
+        setSearchQ('');
+      }
       notify(
         'ok',
         isAr
           ? `تم حفظ ${res.addedCount} كود بنجاح.`
-          : `Saved ${res.addedCount} code(s) cleanly to ${section} inventory.`
+          : `Successfully saved ${res.addedCount} code(s) to ${section} inventory.`
       );
       await loadOverviewAndCodes();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save code batch.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenerateCodes(section: PackageAutoGenSection, packageRefKey: string) {
+    if (!packageRefKey.trim()) {
+      notify('err', tr('Please select a package before generating codes.', 'يرجى اختيار الباقة قبل توليد الأكواد.'));
+      return;
+    }
+    const count = Number(genCountInput);
+    if (!Number.isInteger(count) || count < 1 || count > 500) {
+      notify(
+        'err',
+        tr(
+          'Please enter a valid number of codes between 1 and 500.',
+          'يرجى إدخال عدد صحيح للأكواد بين 1 و 500.'
+        )
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        generatedCount: number;
+        availableBefore: number;
+        availableAfter: number;
+        packageRefKey: string;
+        packageLabel: string;
+        codes: PackageCodeRow[];
+        stats: SectionStats;
+        packageInventoryStats: PerPackageInventoryStat[];
+        generationLogs: PackageCodeGenerationLogRow[];
+      }>('/api/admin/package-codes/generate', {
+        method: 'POST',
+        body: {
+          section,
+          packageRefKey: packageRefKey.trim(),
+          count,
+          note: genNoteInput.trim(),
+        },
+      });
+
+      if (!res.ok || res.generatedCount !== count) {
+        notify(
+          'err',
+          tr(
+            `Code generation did not complete the full batch (${res.generatedCount ?? 0}/${count}).`,
+            `لم يكتمل توليد الكمية المطلوبة (${res.generatedCount ?? 0}/${count}).`
+          )
+        );
+        return;
+      }
+
+      setGenNoteInput('');
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              statsBySection: {
+                ...prev.statsBySection,
+                [section]: res.stats,
+              },
+              packageInventoryStats: [
+                ...(prev.packageInventoryStats || []).filter((p) => p.section !== section),
+                ...res.packageInventoryStats,
+              ],
+              generationLogs: [
+                ...res.generationLogs,
+                ...(prev.generationLogs || []).filter((l) => l.section !== section),
+              ],
+            }
+          : prev
+      );
+
+      // Ensure newly generated AVAILABLE codes are immediately visible in the inventory table
+      if (statusFilter !== 'ALL' && statusFilter !== 'AVAILABLE') {
+        setStatusFilter('ALL');
+      }
+      if (searchQ.trim()) {
+        setSearchQ('');
+      }
+      if (pkgFilter && pkgFilter !== packageRefKey.trim()) {
+        setPkgFilter(packageRefKey.trim());
+      }
+      setCodes((prev) => {
+        const newIds = new Set(res.codes.map((c) => c.id));
+        const merged = [...res.codes, ...prev.filter((c) => !newIds.has(c.id))];
+        return merged.slice(0, 500);
+      });
+
+      notify(
+        'ok',
+        isAr
+          ? `تم توليد ${res.generatedCount} كود بنجاح.`
+          : `Successfully generated ${res.generatedCount} codes.`
+      );
+      await loadOverviewAndCodes();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : tr('Failed to generate codes.', 'فشل توليد الأكواد.'));
     } finally {
       setBusy(false);
     }
@@ -761,7 +894,16 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     try {
       const res = await apiRequest<{
         ok: boolean;
-        replenishResult?: { generatedCount: number; status: string; note: string };
+        replenishResult?: {
+          generatedCount: number;
+          availableBefore: number;
+          availableAfter: number;
+          status: string;
+          note: string;
+        };
+        packageInventoryStats?: PerPackageInventoryStat[];
+        generationLogs?: PackageCodeGenerationLogRow[];
+        stats?: SectionStats;
       }>('/api/admin/package-codes/auto-generation', {
         method: 'PUT',
         body: {
@@ -771,19 +913,74 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
           targetAvailableCount: parsedTarget,
         },
       });
+
+      const status = res.replenishResult?.status || 'IDLE';
       const genCount = res.replenishResult?.generatedCount || 0;
-      notify(
-        'ok',
-        genCount > 0
-          ? tr(
-              `Saved auto-generation for ${stat.package_label} and generated +${genCount} new code(s).`,
-              `تم حفظ التوليد التلقائي وتوليد +${genCount} كود جديد.`
-            )
-          : tr(
+
+      if (res.stats || res.packageInventoryStats || res.generationLogs) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                statsBySection: res.stats
+                  ? { ...prev.statsBySection, [stat.section]: res.stats }
+                  : prev.statsBySection,
+                packageInventoryStats: res.packageInventoryStats
+                  ? [
+                      ...(prev.packageInventoryStats || []).filter(
+                        (p) => p.section !== stat.section
+                      ),
+                      ...res.packageInventoryStats,
+                    ]
+                  : prev.packageInventoryStats,
+                generationLogs: res.generationLogs
+                  ? [
+                      ...res.generationLogs,
+                      ...(prev.generationLogs || []).filter((l) => l.section !== stat.section),
+                    ]
+                  : prev.generationLogs,
+              }
+            : prev
+        );
+      }
+
+      if (status === 'PACKAGE_DISABLED' || status === 'ERROR') {
+        notify(
+          'err',
+          res.replenishResult?.note ||
+            tr('Unable to auto-generate codes because this package is disabled.', 'تعذر التوليد التلقائي لأن الباقة معطلة.')
+        );
+      } else if (!draft.enabled && parsedTarget > 0) {
+        notify(
+          'err',
+          tr(
+            'Auto-Gen is OFF for this package — enable the Auto-Gen checkbox to trigger automatic generation, or use Generate Codes above.',
+            'خيار التوليد التلقائي غير مفعّل — فعّل مربع التوليد التلقائي أو استخدم قسم توليد الأكواد أعلاه.'
+          )
+        );
+      } else if (genCount > 0) {
+        if (statusFilter !== 'ALL' && statusFilter !== 'AVAILABLE') {
+          setStatusFilter('ALL');
+        }
+        if (searchQ.trim()) {
+          setSearchQ('');
+        }
+        notify(
+          'ok',
+          isAr
+            ? `تم توليد ${genCount} كود بنجاح.`
+            : `Successfully generated ${genCount} codes.`
+        );
+      } else {
+        notify(
+          'ok',
+          res.replenishResult?.note ||
+            tr(
               `Auto-generation settings updated for ${stat.package_label}.`,
               `تم تحديث إعدادات التوليد التلقائي للباقة.`
             )
-      );
+        );
+      }
       await loadOverviewAndCodes();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save auto-generation setting.');
@@ -1075,6 +1272,34 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               className="ps-9 pe-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
             />
           </div>
+          {section !== 'FREE_ACCESS' && (
+            <select
+              aria-label={tr('Filter by Package', 'تصفية حسب الباقة')}
+              value={pkgFilter}
+              onChange={(e) => setPkgFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] max-w-[230px]"
+            >
+              <option value="">{tr('All Packages', 'جميع الباقات')}</option>
+              {section === 'STARS' &&
+                (overview?.starsPackages || []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name} ({p.stars_amount} TG ★)
+                  </option>
+                ))}
+              {section === 'USDT' &&
+                (overview?.usdtPackages || []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name} (${p.usdt_amount})
+                  </option>
+                ))}
+              {section === 'VIP_ACCESS' &&
+                (overview?.vipOptions || []).map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+            </select>
+          )}
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -1441,6 +1666,101 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     );
   };
 
+  const renderGenerateCodesSection = (
+    section: PackageAutoGenSection,
+    selectedPkgKey: string,
+    onSelectPkgKey: (val: string) => void,
+    packageOptions: { value: string; label: string; disabled?: boolean }[]
+  ) => (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleGenerateCodes(section, selectedPkgKey);
+      }}
+      className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#EFE7D4] pb-2.5">
+        <div>
+          <h2 className="text-sm font-bold text-[#7A5B11] flex items-center gap-2">
+            <Wand2 className="w-4 h-4 text-[#1D4ED8]" />
+            <span>
+              {tr(
+                'Generate Package Codes Automatically',
+                'توليد أكواد الباقة تلقائياً وحفظها في المخزون'
+              )}
+            </span>
+          </h2>
+          <p className="text-xs text-[#9A7B2C] mt-0.5">
+            {tr(
+              'Select a package, enter the number of unique codes to generate (1–500), and click Generate to save them directly into that package’s independent inventory.',
+              'اختر الباقة وحدد عدد الأكواد المطلوب توليدها (1–500) ثم اضغط توليد لحفظها مباشرة في مخزون الباقة المحددة.'
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+        <div className="md:col-span-5">
+          <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+            {tr('Select Package', 'اختر الباقة')}
+          </label>
+          <select
+            required
+            value={selectedPkgKey}
+            onChange={(e) => onSelectPkgKey(e.target.value)}
+            className="w-full px-3 py-2 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+          >
+            {packageOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}{opt.disabled ? ` (${tr('Disabled', 'معطلة')})` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+            {tr('Number of Codes', 'عدد الأكواد')}
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={500}
+            required
+            value={genCountInput}
+            onChange={(e) => setGenCountInput(e.target.value)}
+            className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+          />
+        </div>
+
+        <div className="md:col-span-3">
+          <label className="block text-[11px] font-bold text-[#7A5B11] mb-1">
+            {tr('Note (Optional)', 'ملاحظة (اختياري)')}
+          </label>
+          <input
+            type="text"
+            maxLength={200}
+            value={genNoteInput}
+            onChange={(e) => setGenNoteInput(e.target.value)}
+            placeholder={tr('Optional generation note...', 'ملاحظة اختيارية...')}
+            className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+          />
+        </div>
+
+        <div className="md:col-span-2">
+          <button
+            type="submit"
+            disabled={busy || !selectedPkgKey}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold uppercase cursor-pointer"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>{tr('Generate', 'توليد')}</span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1525,6 +1845,17 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
       {subTab === 'stars' && (
         <div className="space-y-5">
           {renderStatsBar(activeStats)}
+
+          {renderGenerateCodesSection(
+            'STARS',
+            starsTargetPkgId,
+            setStarsTargetPkgId,
+            (overview?.starsPackages || []).map((pkg) => ({
+              value: String(pkg.id),
+              label: `${pkg.name} (${pkg.stars_amount} TG Stars → ${pkg.credited_balance} Website Stars)`,
+              disabled: pkg.is_active !== 1,
+            }))
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
@@ -1804,6 +2135,17 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             </div>
           </div>
 
+          {renderGenerateCodesSection(
+            'USDT',
+            usdtTargetPkgId,
+            setUsdtTargetPkgId,
+            (overview?.usdtPackages || []).map((pkg) => ({
+              value: String(pkg.id),
+              label: `${pkg.name} ($${pkg.usdt_amount} USD → ${pkg.computed_website_stars} Website Stars)`,
+              disabled: pkg.is_active !== 1,
+            }))
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
               onSubmit={(e) => {
@@ -1912,6 +2254,16 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
       {subTab === 'vip_access' && (
         <div className="space-y-5">
           {renderStatsBar(activeStats)}
+
+          {renderGenerateCodesSection(
+            'VIP_ACCESS',
+            vipOptionKey,
+            (val) => setVipOptionKey(val as 'VIP_200_STARS' | 'VIP_USDT_2_55'),
+            (overview?.vipOptions || []).map((opt) => ({
+              value: opt.key,
+              label: opt.label,
+            }))
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form

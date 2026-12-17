@@ -8,6 +8,7 @@ import {
   createUsdtPackage,
   deleteUsdtPackage,
   deliverVerifiedPackageCode,
+  generatePackageCodesBatch,
   getAppConnectionPublicConfig,
   getDecryptedAppConnectionSecret,
   getPackageCodeSettings,
@@ -467,14 +468,81 @@ packageCodesAdminRouter.post('/batches', (req, res) => {
       req,
     });
 
+    const stats = getSectionStats(section, db);
     res.status(201).json({
       ok: true,
       batch: result.batch,
       addedCount: result.codes.length,
-      stats: getSectionStats(section, db),
+      codes: result.codes,
+      stats,
+      packageInventoryStats:
+        section === 'STARS' || section === 'USDT' || section === 'VIP_ACCESS'
+          ? getPerPackageInventoryStats(section, db)
+          : undefined,
     });
   } catch (err) {
     handlePkgError(res, err, 'Failed to save package code batch.');
+  }
+});
+
+packageCodesAdminRouter.post('/generate', (req, res) => {
+  try {
+    const rawSection =
+      typeof req.body?.section === 'string' ? req.body.section.trim().toUpperCase() : '';
+    if (rawSection !== 'STARS' && rawSection !== 'USDT' && rawSection !== 'VIP_ACCESS') {
+      res.status(400).json({ error: 'Valid section is required (STARS, USDT, VIP_ACCESS).' });
+      return;
+    }
+    const section = rawSection as PackageAutoGenSection;
+    const packageRefKey =
+      typeof req.body?.packageRefKey === 'string' || typeof req.body?.packageRefKey === 'number'
+        ? String(req.body.packageRefKey).trim()
+        : '';
+    if (!packageRefKey) {
+      res.status(400).json({ error: 'Please select a package before generating codes.' });
+      return;
+    }
+    const count = Number(req.body?.count);
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+    const adminUsername = req.admin?.username || 'admin';
+
+    const db = getDb();
+    const result = generatePackageCodesBatch(
+      {
+        section,
+        packageRefKey,
+        count,
+        note,
+        adminUsername,
+      },
+      db
+    );
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername,
+      action: 'PACKAGE_CODE_BATCH_GENERATED',
+      targetType: 'package_code_batch',
+      targetId: result.batch.id,
+      details: `Generated ${result.generatedCount} unique code(s) for ${section}:${result.packageRefKey} (${result.packageLabel}) [${result.batch.batch_uid}].`,
+      req,
+    });
+
+    res.status(201).json({
+      ok: true,
+      generatedCount: result.generatedCount,
+      availableBefore: result.availableBefore,
+      availableAfter: result.availableAfter,
+      packageRefKey: result.packageRefKey,
+      packageLabel: result.packageLabel,
+      batch: result.batch,
+      codes: result.codes,
+      stats: getSectionStats(section, db),
+      packageInventoryStats: getPerPackageInventoryStats(section, db),
+      generationLogs: listPackageCodeGenerationLogs({ section, limit: 100 }, db),
+    });
+  } catch (err) {
+    handlePkgError(res, err, 'Failed to generate package codes.');
   }
 });
 
