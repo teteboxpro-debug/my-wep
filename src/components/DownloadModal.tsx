@@ -2,7 +2,15 @@ import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, ExternalLink, KeyRound, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import { getDownloadStageMessage, TRANSLATIONS } from '../i18n';
-import type { Language, PublicSettings, StoreFile } from '../types';
+import type {
+  DeliveryMode,
+  Language,
+  PreferredDelivery,
+  PublicSettings,
+  StoreFile,
+  VideoPublicMeta,
+} from '../types';
+import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
 
 interface DownloadModalProps {
   file: StoreFile;
@@ -10,6 +18,18 @@ interface DownloadModalProps {
   settings: PublicSettings;
   onClose: () => void;
   onAccountBlocked: (message: string) => void;
+}
+
+type VerifiedVideoMeta = VideoPublicMeta & {
+  streamUrl: string;
+  downloadEndpointUrl: string;
+};
+
+interface VerifiedDownloadResult {
+  deliveryMode: DeliveryMode;
+  preferredDelivery: PreferredDelivery;
+  downloadUrl: string;
+  video: VerifiedVideoMeta | null;
 }
 
 export function DownloadModal({
@@ -26,7 +46,7 @@ export function DownloadModal({
   const [stage, setStage] = useState<number>(0);
   const [showSupport, setShowSupport] = useState(false);
   const [supportLink, setSupportLink] = useState('');
-  const [verifiedUrl, setVerifiedUrl] = useState<string | null>(null);
+  const [verifiedResult, setVerifiedResult] = useState<VerifiedDownloadResult | null>(null);
 
   const effectiveSupportLink =
     supportLink || settings.support_link || settings.telegram_link || '';
@@ -38,12 +58,29 @@ export function DownloadModal({
     try {
       const res = await apiRequest<{
         ok: boolean;
-        downloadUrl: string;
+        deliveryMode?: DeliveryMode;
+        preferredDelivery?: PreferredDelivery;
+        downloadUrl?: string;
+        video?: VerifiedVideoMeta | null;
       }>(`/api/files/${file.id}/verify-download`, {
         method: 'POST',
         body: { code },
       });
-      setVerifiedUrl(res.downloadUrl);
+      const safeUrl = (res.downloadUrl || '').trim();
+      const validVideo =
+        res.video && res.video.streamUrl && res.video.downloadEndpointUrl
+          ? res.video
+          : null;
+      if (!safeUrl && !validVideo) {
+        setErrorMessage('Download destination is currently unavailable.');
+        return;
+      }
+      setVerifiedResult({
+        deliveryMode: res.deliveryMode || (validVideo && safeUrl ? 'both' : validVideo ? 'video' : 'link'),
+        preferredDelivery: res.preferredDelivery || 'video',
+        downloadUrl: safeUrl,
+        video: validVideo,
+      });
       setStage(0);
       setShowSupport(false);
     } catch (err) {
@@ -70,9 +107,36 @@ export function DownloadModal({
     }
   }
 
+  const showLinkFirst = verifiedResult?.preferredDelivery === 'link';
+
+  const externalLinkBlock = verifiedResult?.downloadUrl ? (
+    <a
+      href={verifiedResult.downloadUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors"
+    >
+      <Download className="w-4 h-4" />
+      <span>{t.openDownloadLink}</span>
+      <ExternalLink className="w-4 h-4" />
+    </a>
+  ) : null;
+
+  const videoPlayerBlock = verifiedResult?.video ? (
+    <ProtectedVideoPlayer
+      video={verifiedResult.video}
+      title={file.name}
+      lang={lang}
+    />
+  ) : null;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
-      <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl">
+      <div
+        className={`bg-white border border-[#E8DFC8] rounded-xl w-full ${
+          verifiedResult?.video ? 'max-w-xl' : 'max-w-md'
+        } max-h-[90vh] overflow-y-auto p-6 shadow-xl`}
+      >
         <div className="flex items-start justify-between gap-4 mb-4">
           <div>
             <h3 className="text-lg font-bold text-[#7A5B11]">{t.downloadCodeTitle}</h3>
@@ -88,7 +152,7 @@ export function DownloadModal({
           </button>
         </div>
 
-        {verifiedUrl ? (
+        {verifiedResult ? (
           <div className="space-y-4">
             <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900">
               <div className="flex items-center gap-2 font-bold text-sm">
@@ -97,16 +161,17 @@ export function DownloadModal({
               </div>
               <p className="mt-1.5 text-xs">{file.name}</p>
             </div>
-            <a
-              href={verifiedUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors"
-            >
-              <Download className="w-4 h-4" />
-              <span>{t.openDownloadLink}</span>
-              <ExternalLink className="w-4 h-4" />
-            </a>
+            {showLinkFirst ? (
+              <>
+                {externalLinkBlock}
+                {videoPlayerBlock}
+              </>
+            ) : (
+              <>
+                {videoPlayerBlock}
+                {externalLinkBlock}
+              </>
+            )}
           </div>
         ) : (
           <form onSubmit={handleVerify} className="space-y-4">

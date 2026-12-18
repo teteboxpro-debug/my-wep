@@ -3,6 +3,16 @@ import type Database from 'better-sqlite3';
 import { getDb } from './db.ts';
 import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
 import { hashToken, validateSafeUrl } from './security.ts';
+import {
+  bindVideoRecordToEntity,
+  cleanupUnreferencedVideo,
+  ensureVideoTables,
+  getVideoRecordById,
+  toVideoAdminMeta,
+  type DeliveryMode,
+  type PreferredDelivery,
+  type VideoAdminMeta,
+} from './videosDb.ts';
 
 export const SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second temporary sample access window
 export const POINTS_STORE_SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second FREE STORE product sample window
@@ -81,6 +91,10 @@ export interface GetFreeVideoCodeRow {
   id: number;
   code: string;
   video_url: string;
+  video_id: number | null;
+  delivery_mode: DeliveryMode;
+  preferred_delivery: PreferredDelivery;
+  video?: VideoAdminMeta | null;
   is_active: number;
   created_at: string;
   updated_at: string;
@@ -253,12 +267,14 @@ export function ensureGetFreeTables(db: Database.Database): void {
     insertSlot.run(slot, `Cloud Storage ${slot}`, '', 0);
   }
 
+  ensureVideoTables(db);
   initializedDbs.add(db);
 }
 
 function getGetFreeDb(): Database.Database {
   const db = getDb();
   ensureGetFreeTables(db);
+  ensureVideoTables(db);
   return db;
 }
 
@@ -841,53 +857,97 @@ export function getFreeStoreDashboardCounters(): FreeStoreDashboardCounters {
   };
 }
 
+function hydrateVideoCodeRow(db: Database.Database, row: GetFreeVideoCodeRow): GetFreeVideoCodeRow {
+  const videoRec = row.video_id ? getVideoRecordById(db, row.video_id) : undefined;
+  return {
+    ...row,
+    video_id: row.video_id ?? null,
+    delivery_mode: (row.delivery_mode || 'link') as DeliveryMode,
+    preferred_delivery: (row.preferred_delivery || 'video') as PreferredDelivery,
+    video: toVideoAdminMeta(videoRec),
+  };
+}
+
 export function listGetFreeVideoCodes(): GetFreeVideoCodeRow[] {
   const db = getGetFreeDb();
-  return db
+  const rows = db
     .prepare(
-      `SELECT id, code, video_url, is_active, created_at, updated_at
+      `SELECT id, code, video_url, video_id, delivery_mode, preferred_delivery, is_active, created_at, updated_at
        FROM get_free_video_codes
        ORDER BY id DESC`
     )
     .all() as GetFreeVideoCodeRow[];
+  return rows.map((r) => hydrateVideoCodeRow(db, r));
 }
 
 export function findGetFreeVideoCodeByCode(code: string): GetFreeVideoCodeRow | undefined {
   const db = getGetFreeDb();
-  return db
+  const row = db
     .prepare(
-      `SELECT id, code, video_url, is_active, created_at, updated_at
+      `SELECT id, code, video_url, video_id, delivery_mode, preferred_delivery, is_active, created_at, updated_at
        FROM get_free_video_codes
        WHERE LOWER(code) = LOWER(?)`
     )
     .get(code) as GetFreeVideoCodeRow | undefined;
+  return row ? hydrateVideoCodeRow(db, row) : undefined;
 }
 
 export function findGetFreeVideoCodeById(id: number): GetFreeVideoCodeRow | undefined {
   const db = getGetFreeDb();
-  return db
+  const row = db
     .prepare(
-      `SELECT id, code, video_url, is_active, created_at, updated_at
+      `SELECT id, code, video_url, video_id, delivery_mode, preferred_delivery, is_active, created_at, updated_at
        FROM get_free_video_codes
        WHERE id = ?`
     )
     .get(id) as GetFreeVideoCodeRow | undefined;
+  return row ? hydrateVideoCodeRow(db, row) : undefined;
 }
 
 export function createGetFreeVideoCode(input: {
   code: string;
   video_url: string;
+  video_id?: number | null;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  playback_enabled?: number;
+  download_enabled?: number;
   is_active: number;
 }): GetFreeVideoCodeRow {
   const db = getGetFreeDb();
+  const deliveryMode: DeliveryMode = input.delivery_mode || 'link';
+  const preferredDelivery: PreferredDelivery = input.preferred_delivery || 'video';
+  const videoId = deliveryMode === 'link' ? null : input.video_id ?? null;
+
   const info = db
     .prepare(
-      `INSERT INTO get_free_video_codes (code, video_url, is_active)
-       VALUES (?, ?, ?)`
+      `INSERT INTO get_free_video_codes (code, video_url, video_id, delivery_mode, preferred_delivery, is_active)
+       VALUES (?, ?, ?, ?, ?, ?)`
     )
-    .run(input.code, input.video_url, input.is_active ? 1 : 0);
+    .run(
+      input.code,
+      input.video_url,
+      videoId,
+      deliveryMode,
+      preferredDelivery,
+      input.is_active ? 1 : 0
+    );
 
-  return findGetFreeVideoCodeById(Number(info.lastInsertRowid))!;
+  const newId = Number(info.lastInsertRowid);
+  if (videoId) {
+    bindVideoRecordToEntity(db, {
+      videoId,
+      expectedStoreCategory: 'free-store',
+      entityType: 'free_video_code',
+      entityId: newId,
+      playbackEnabled: input.playback_enabled ?? 1,
+      downloadEnabled: input.download_enabled ?? 1,
+      preferredDelivery,
+      deliveryMode,
+    });
+  }
+
+  return findGetFreeVideoCodeById(newId)!;
 }
 
 export function updateGetFreeVideoCode(
@@ -895,18 +955,64 @@ export function updateGetFreeVideoCode(
   input: {
     code: string;
     video_url: string;
+    video_id?: number | null;
+    delivery_mode?: DeliveryMode;
+    preferred_delivery?: PreferredDelivery;
+    playback_enabled?: number;
+    download_enabled?: number;
     is_active: number;
   }
 ): GetFreeVideoCodeRow | undefined {
   const db = getGetFreeDb();
+  const existing = findGetFreeVideoCodeById(id);
+  if (!existing) return undefined;
+
+  const deliveryMode: DeliveryMode = input.delivery_mode || existing.delivery_mode || 'link';
+  const preferredDelivery: PreferredDelivery =
+    input.preferred_delivery || existing.preferred_delivery || 'video';
+  const nextVideoId =
+    deliveryMode === 'link'
+      ? null
+      : input.video_id !== undefined
+      ? input.video_id
+      : existing.video_id;
+
   db.prepare(
     `UPDATE get_free_video_codes
      SET code = ?,
          video_url = ?,
+         video_id = ?,
+         delivery_mode = ?,
+         preferred_delivery = ?,
          is_active = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ?`
-  ).run(input.code, input.video_url, input.is_active ? 1 : 0, id);
+  ).run(
+    input.code,
+    input.video_url,
+    nextVideoId,
+    deliveryMode,
+    preferredDelivery,
+    input.is_active ? 1 : 0,
+    id
+  );
+
+  if (nextVideoId) {
+    bindVideoRecordToEntity(db, {
+      videoId: nextVideoId,
+      expectedStoreCategory: 'free-store',
+      entityType: 'free_video_code',
+      entityId: id,
+      playbackEnabled: input.playback_enabled ?? existing.video?.playback_enabled ?? 1,
+      downloadEnabled: input.download_enabled ?? existing.video?.download_enabled ?? 1,
+      preferredDelivery,
+      deliveryMode,
+    });
+  }
+
+  if (existing.video_id && existing.video_id !== nextVideoId) {
+    cleanupUnreferencedVideo(db, existing.video_id);
+  }
 
   return findGetFreeVideoCodeById(id);
 }
@@ -929,7 +1035,12 @@ export function toggleGetFreeVideoCode(id: number): GetFreeVideoCodeRow | undefi
 
 export function deleteGetFreeVideoCode(id: number): boolean {
   const db = getGetFreeDb();
+  const existing = findGetFreeVideoCodeById(id);
+  if (!existing) return false;
   const info = db.prepare(`DELETE FROM get_free_video_codes WHERE id = ?`).run(id);
+  if (info.changes > 0 && existing.video_id) {
+    cleanupUnreferencedVideo(db, existing.video_id);
+  }
   return info.changes > 0;
 }
 

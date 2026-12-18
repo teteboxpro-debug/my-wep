@@ -80,6 +80,16 @@ import {
   trackFailedAttemptSignal,
   verifyAdminReauthOrRespond,
 } from '../securityDb.ts';
+import {
+  createVideoUploadMiddleware,
+  getVideoRecordById,
+  normalizeBoolInt,
+  normalizeDeliveryMode,
+  normalizePreferredDelivery,
+  saveUploadedVideoFromMulter,
+  streamVideoWithRange,
+  toVideoAdminMeta,
+} from '../videosDb.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -678,6 +688,93 @@ getFreeRewardsRouter.post(
   }
 );
 
+function handlePointsStoreVideoRequest(
+  req: import('express').Request,
+  res: import('express').Response,
+  asAttachment: boolean
+): void {
+  const productId = parsePositiveId(req.params.productId);
+  if (!productId) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+
+  const product = getPointsProductById(productId);
+  if (!product || !product.video_id) {
+    res.status(404).json({ error: 'Video not found for this Points Shop product.' });
+    return;
+  }
+
+  const deliveryMode = normalizeDeliveryMode(product.delivery_mode, 'link');
+  if (deliveryMode !== 'video' && deliveryMode !== 'both') {
+    res.status(404).json({ error: 'Direct video delivery is not enabled for this product.' });
+    return;
+  }
+
+  const db = getDb();
+  const record = getVideoRecordById(db, product.video_id);
+  if (!record || record.store_category !== 'points-store') {
+    res.status(403).json({ error: 'Video does not belong to FREE STORE Points Shop.' });
+    return;
+  }
+
+  if (!asAttachment && record.playback_enabled !== 1) {
+    res.status(403).json({ error: 'Direct video playback is disabled for this product.' });
+    return;
+  }
+  if (asAttachment && record.download_enabled !== 1) {
+    res.status(403).json({ error: 'Direct video download is disabled for this product.' });
+    return;
+  }
+
+  const rawPt = typeof req.query.pt === 'string' ? req.query.pt : '';
+  const parsed = rawPt ? verifyServerPayload(rawPt, 'points_video_access') : null;
+  const tokenValid =
+    parsed !== null &&
+    Number(parsed.freeUserId) === req.freeUser!.id &&
+    Number(parsed.productId) === productId &&
+    Number(parsed.videoId) === record.id;
+
+  let purchaseValid = false;
+  if (!tokenValid) {
+    const purchased = db
+      .prepare(
+        `SELECT id FROM free_store_points_purchases
+         WHERE free_user_id = ? AND product_id = ? AND status = 'COMPLETED'
+         LIMIT 1`
+      )
+      .get(req.freeUser!.id, productId);
+    purchaseValid = Boolean(purchased);
+  }
+
+  if (!tokenValid && !purchaseValid) {
+    res.status(403).json({ error: 'Completed purchase or Download Code verification is required.' });
+    return;
+  }
+
+  streamVideoWithRange(req, res, {
+    record,
+    asAttachment,
+    downloadDisplayName: record.original_display_name || `${product.name}.mp4`,
+  });
+}
+
+getFreeRewardsRouter.get(
+  '/points-store/videos/:productId/stream',
+  requireAuthenticatedFreeUser,
+  (req, res) => {
+    handlePointsStoreVideoRequest(req, res, false);
+  }
+);
+
+getFreeRewardsRouter.get(
+  '/points-store/videos/:productId/download',
+  requireAuthenticatedFreeUser,
+  (req, res) => {
+    handlePointsStoreVideoRequest(req, res, true);
+  }
+);
+
 // ============================================================
 // ADMIN GET FREE MANAGEMENT ROUTER (REWARDS / ADS / STORE / USERS)
 // Mount at: /api/admin/get-free/rewards
@@ -694,6 +791,33 @@ getFreeRewardsAdminRouter.get('/overview', (_req, res) => {
   }
 });
 
+getFreeRewardsAdminRouter.post(
+  '/products/upload-video',
+  createVideoUploadMiddleware('points-store'),
+  (req, res) => {
+    try {
+      const db = getDb();
+      const record = saveUploadedVideoFromMulter(db, {
+        storeCategory: 'points-store',
+        file: req.file,
+        playbackEnabled: normalizeBoolInt(req.body?.playbackEnabled ?? req.body?.playback_enabled, 1),
+        downloadEnabled: normalizeBoolInt(req.body?.downloadEnabled ?? req.body?.download_enabled, 1),
+        preferredDelivery: normalizePreferredDelivery(
+          req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+          'video'
+        ),
+        deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+      });
+      res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload MP4 video file.',
+      });
+    }
+  }
+);
+
 getFreeRewardsAdminRouter.post('/products', (req, res) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -704,6 +828,27 @@ getFreeRewardsAdminRouter.post('/products', (req, res) => {
       typeof req.body?.download_url === 'string' ? req.body.download_url.trim() : '';
     const downloadCode =
       typeof req.body?.download_code === 'string' ? req.body.download_code.trim() : '';
+    const deliveryMode = normalizeDeliveryMode(
+      req.body?.delivery_mode ?? req.body?.deliveryMode,
+      'link'
+    );
+    const preferredDelivery = normalizePreferredDelivery(
+      req.body?.preferred_delivery ?? req.body?.preferredDelivery,
+      'video'
+    );
+    const rawVideoId = req.body?.video_id ?? req.body?.videoId;
+    const videoId =
+      rawVideoId !== undefined && rawVideoId !== null && rawVideoId !== ''
+        ? Number(rawVideoId)
+        : null;
+    const playbackEnabled = normalizeBoolInt(
+      req.body?.playback_enabled ?? req.body?.playbackEnabled,
+      1
+    );
+    const downloadEnabled = normalizeBoolInt(
+      req.body?.download_enabled ?? req.body?.downloadEnabled,
+      1
+    );
     const isAvailable =
       req.body?.is_available === false || req.body?.is_available === 0 ? 0 : 1;
     const isEnabled =
@@ -721,7 +866,7 @@ getFreeRewardsAdminRouter.post('/products', (req, res) => {
       res.status(400).json({ error: 'Points price must be a positive whole number.' });
       return;
     }
-    if (!downloadUrl) {
+    if ((deliveryMode === 'link' || deliveryMode === 'both') && !downloadUrl) {
       res.status(400).json({ error: 'Download URL or delivery reference is required.' });
       return;
     }
@@ -736,6 +881,11 @@ getFreeRewardsAdminRouter.post('/products', (req, res) => {
       points_price: pointsPrice,
       download_url: downloadUrl,
       download_code: downloadCode,
+      video_id: videoId,
+      delivery_mode: deliveryMode,
+      preferred_delivery: preferredDelivery,
+      playback_enabled: playbackEnabled,
+      download_enabled: downloadEnabled,
       is_available: isAvailable,
       is_enabled: isEnabled,
     });
@@ -765,6 +915,30 @@ getFreeRewardsAdminRouter.put('/products/:id', (req, res) => {
       typeof req.body?.download_url === 'string' ? req.body.download_url.trim() : '';
     const downloadCode =
       typeof req.body?.download_code === 'string' ? req.body.download_code.trim() : undefined;
+    const deliveryMode = normalizeDeliveryMode(
+      req.body?.delivery_mode ?? req.body?.deliveryMode,
+      'link'
+    );
+    const preferredDelivery = normalizePreferredDelivery(
+      req.body?.preferred_delivery ?? req.body?.preferredDelivery,
+      'video'
+    );
+    const rawVideoIdProvided =
+      req.body?.video_id !== undefined || req.body?.videoId !== undefined;
+    const rawVideoId = req.body?.video_id ?? req.body?.videoId;
+    const videoId = rawVideoIdProvided
+      ? rawVideoId !== null && rawVideoId !== ''
+        ? Number(rawVideoId)
+        : null
+      : undefined;
+    const playbackEnabled =
+      req.body?.playback_enabled !== undefined || req.body?.playbackEnabled !== undefined
+        ? normalizeBoolInt(req.body?.playback_enabled ?? req.body?.playbackEnabled, 1)
+        : undefined;
+    const downloadEnabled =
+      req.body?.download_enabled !== undefined || req.body?.downloadEnabled !== undefined
+        ? normalizeBoolInt(req.body?.download_enabled ?? req.body?.downloadEnabled, 1)
+        : undefined;
     const isAvailable =
       req.body?.is_available === false || req.body?.is_available === 0 ? 0 : 1;
     const isEnabled =
@@ -789,6 +963,11 @@ getFreeRewardsAdminRouter.put('/products/:id', (req, res) => {
       points_price: pointsPrice,
       download_url: downloadUrl,
       download_code: downloadCode,
+      video_id: videoId,
+      delivery_mode: deliveryMode,
+      preferred_delivery: preferredDelivery,
+      playback_enabled: playbackEnabled,
+      download_enabled: downloadEnabled,
       is_available: isAvailable,
       is_enabled: isEnabled,
     });

@@ -10,10 +10,23 @@ import {
   generateSevenDigitUserId,
   maskSecretHint,
   normalizeContact,
+  signServerPayload,
   timingSafeEqualStr,
   validateDownloadLinkOrRef,
   validateSafeUrl,
 } from './security.ts';
+import {
+  bindVideoRecordToEntity,
+  cleanupUnreferencedVideo,
+  ensureVideoTables,
+  getVideoRecordById,
+  toVideoAdminMeta,
+  toVideoPublicMeta,
+  type DeliveryMode,
+  type PreferredDelivery,
+  type VideoAdminMeta,
+  type VideoPublicMeta,
+} from './videosDb.ts';
 import {
   consumeFreeAppRegistrationCodeTx,
   getFreeStoreAppVerificationRequired,
@@ -103,6 +116,9 @@ export interface GetFreePointsProductRow {
   points_price: number;
   download_url: string;
   download_code: string;
+  video_id: number | null;
+  delivery_mode: DeliveryMode;
+  preferred_delivery: PreferredDelivery;
   is_available: number;
   is_enabled: number;
   sample_image_1: string | null;
@@ -509,12 +525,14 @@ export function ensureGetFreeRewardsTables(db: Database.Database): void {
     upsertSlot.run(slot, `Video Ad Slot #${slot}`);
   }
 
+  ensureVideoTables(db);
   initializedDbs.add(db);
 }
 
 function getRewardsDb(): Database.Database {
   const db = getDb();
   ensureGetFreeRewardsTables(db);
+  ensureVideoTables(db);
   return db;
 }
 
@@ -2487,6 +2505,18 @@ export function listPointsProducts(includeDisabled = false) {
     if (r.sample_image_1) slots.push(1);
     if (r.sample_image_2) slots.push(2);
     if (r.sample_image_3) slots.push(3);
+    const mode: DeliveryMode = (r.delivery_mode || 'link') as DeliveryMode;
+    const preferred: PreferredDelivery = (r.preferred_delivery || 'video') as PreferredDelivery;
+    const videoRecord =
+      r.video_id && (mode === 'video' || mode === 'both')
+        ? getVideoRecordById(db, r.video_id)
+        : r.video_id && includeDisabled
+        ? getVideoRecordById(db, r.video_id)
+        : undefined;
+    const videoAdmin: VideoAdminMeta | null = includeDisabled
+      ? toVideoAdminMeta(videoRecord)
+      : null;
+    const hasVideo = Boolean(videoRecord && (mode === 'video' || mode === 'both'));
     return {
       id: r.id,
       name: r.name,
@@ -2495,10 +2525,18 @@ export function listPointsProducts(includeDisabled = false) {
       is_available: r.is_available,
       is_enabled: r.is_enabled,
       sample_slots: slots,
+      delivery_mode: mode,
+      preferred_delivery: preferred,
+      has_video: hasVideo ? 1 : 0,
       created_at: r.created_at,
       updated_at: r.updated_at,
       ...(includeDisabled
-        ? { download_url: r.download_url, download_code: r.download_code || '' }
+        ? {
+            download_url: r.download_url,
+            download_code: r.download_code || '',
+            video_id: r.video_id ?? null,
+            video: videoAdmin,
+          }
         : {}),
     };
   });
@@ -2517,18 +2555,45 @@ export function createPointsProduct(input: {
   points_price: number;
   download_url: string;
   download_code?: string;
+  video_id?: number | null;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  playback_enabled?: number;
+  download_enabled?: number;
   is_available: number;
   is_enabled: number;
 }) {
   const db = getRewardsDb();
-  const safeDownload = validateDownloadLinkOrRef(input.download_url);
-  if (!safeDownload) {
-    throw new GetFreeRewardsError(
-      'Download URL must be a valid http:// or https:// URL or Telegram delivery reference.',
-      400,
-      'INVALID_DOWNLOAD_URL'
-    );
+  const deliveryMode: DeliveryMode = input.delivery_mode || 'link';
+  const preferredDelivery: PreferredDelivery = input.preferred_delivery || 'video';
+  const videoId = deliveryMode === 'link' ? null : input.video_id ?? null;
+
+  let safeDownload = '';
+  if (deliveryMode === 'link' || deliveryMode === 'both') {
+    const validated = validateDownloadLinkOrRef(input.download_url);
+    if (!validated) {
+      throw new GetFreeRewardsError(
+        'Download URL must be a valid http:// or https:// URL or Telegram delivery reference.',
+        400,
+        'INVALID_DOWNLOAD_URL'
+      );
+    }
+    safeDownload = validated;
+  } else if (input.download_url && input.download_url.trim()) {
+    safeDownload = validateDownloadLinkOrRef(input.download_url) || '';
   }
+
+  if (deliveryMode === 'video' || deliveryMode === 'both') {
+    const rec = videoId ? getVideoRecordById(db, videoId) : undefined;
+    if (!rec || rec.store_category !== 'points-store') {
+      throw new GetFreeRewardsError(
+        'Please upload a valid MP4 video (max 100 MB) for this Points Shop product.',
+        400,
+        'VIDEO_REQUIRED'
+      );
+    }
+  }
+
   const cleanDownloadCode = String(input.download_code ?? '')
     .replace(/[\r\n\t\x00-\x1f]/g, '')
     .trim();
@@ -2542,8 +2607,8 @@ export function createPointsProduct(input: {
   const info = db
     .prepare(
       `INSERT INTO get_free_points_products
-       (name, description, points_price, download_url, download_code, is_available, is_enabled)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+       (name, description, points_price, download_url, download_code, video_id, delivery_mode, preferred_delivery, is_available, is_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.name.trim(),
@@ -2551,11 +2616,28 @@ export function createPointsProduct(input: {
       input.points_price,
       safeDownload,
       cleanDownloadCode,
+      videoId,
+      deliveryMode,
+      preferredDelivery,
       input.is_available ? 1 : 0,
       input.is_enabled ? 1 : 0
     );
 
-  return getPointsProductById(Number(info.lastInsertRowid))!;
+  const newId = Number(info.lastInsertRowid);
+  if (videoId) {
+    bindVideoRecordToEntity(db, {
+      videoId,
+      expectedStoreCategory: 'points-store',
+      entityType: 'points_product',
+      entityId: newId,
+      playbackEnabled: input.playback_enabled ?? 1,
+      downloadEnabled: input.download_enabled ?? 1,
+      preferredDelivery,
+      deliveryMode,
+    });
+  }
+
+  return getPointsProductById(newId)!;
 }
 
 export function updatePointsProduct(
@@ -2566,6 +2648,11 @@ export function updatePointsProduct(
     points_price: number;
     download_url: string;
     download_code?: string;
+    video_id?: number | null;
+    delivery_mode?: DeliveryMode;
+    preferred_delivery?: PreferredDelivery;
+    playback_enabled?: number;
+    download_enabled?: number;
     is_available: number;
     is_enabled: number;
   }
@@ -2575,14 +2662,44 @@ export function updatePointsProduct(
   if (!existing) {
     throw new GetFreeRewardsError('Points product not found.', 404, 'PRODUCT_NOT_FOUND');
   }
-  const safeDownload = validateDownloadLinkOrRef(input.download_url);
-  if (!safeDownload) {
-    throw new GetFreeRewardsError(
-      'Download URL must be a valid http:// or https:// URL or Telegram delivery reference.',
-      400,
-      'INVALID_DOWNLOAD_URL'
-    );
+
+  const deliveryMode: DeliveryMode =
+    input.delivery_mode || (existing.delivery_mode as DeliveryMode) || 'link';
+  const preferredDelivery: PreferredDelivery =
+    input.preferred_delivery || (existing.preferred_delivery as PreferredDelivery) || 'video';
+  const nextVideoId =
+    deliveryMode === 'link'
+      ? null
+      : input.video_id !== undefined
+      ? input.video_id
+      : existing.video_id;
+
+  let safeDownload = '';
+  if (deliveryMode === 'link' || deliveryMode === 'both') {
+    const validated = validateDownloadLinkOrRef(input.download_url);
+    if (!validated) {
+      throw new GetFreeRewardsError(
+        'Download URL must be a valid http:// or https:// URL or Telegram delivery reference.',
+        400,
+        'INVALID_DOWNLOAD_URL'
+      );
+    }
+    safeDownload = validated;
+  } else if (input.download_url && input.download_url.trim()) {
+    safeDownload = validateDownloadLinkOrRef(input.download_url) || '';
   }
+
+  if (deliveryMode === 'video' || deliveryMode === 'both') {
+    const rec = nextVideoId ? getVideoRecordById(db, nextVideoId) : undefined;
+    if (!rec || rec.store_category !== 'points-store') {
+      throw new GetFreeRewardsError(
+        'Please upload a valid MP4 video (max 100 MB) for this Points Shop product.',
+        400,
+        'VIDEO_REQUIRED'
+      );
+    }
+  }
+
   const cleanDownloadCode =
     input.download_code !== undefined
       ? String(input.download_code)
@@ -2603,6 +2720,9 @@ export function updatePointsProduct(
          points_price = ?,
          download_url = ?,
          download_code = ?,
+         video_id = ?,
+         delivery_mode = ?,
+         preferred_delivery = ?,
          is_available = ?,
          is_enabled = ?,
          updated_at = CURRENT_TIMESTAMP
@@ -2613,10 +2733,31 @@ export function updatePointsProduct(
     input.points_price,
     safeDownload,
     cleanDownloadCode,
+    nextVideoId,
+    deliveryMode,
+    preferredDelivery,
     input.is_available ? 1 : 0,
     input.is_enabled ? 1 : 0,
     id
   );
+
+  if (nextVideoId) {
+    const prevVid = existing.video_id ? getVideoRecordById(db, existing.video_id) : undefined;
+    bindVideoRecordToEntity(db, {
+      videoId: nextVideoId,
+      expectedStoreCategory: 'points-store',
+      entityType: 'points_product',
+      entityId: id,
+      playbackEnabled: input.playback_enabled ?? prevVid?.playback_enabled ?? 1,
+      downloadEnabled: input.download_enabled ?? prevVid?.download_enabled ?? 1,
+      preferredDelivery,
+      deliveryMode,
+    });
+  }
+
+  if (existing.video_id && existing.video_id !== nextVideoId) {
+    cleanupUnreferencedVideo(db, existing.video_id);
+  }
 
   return getPointsProductById(id)!;
 }
@@ -2661,6 +2802,9 @@ export function deletePointsProduct(id: number): GetFreePointsProductRow | null 
   }
 
   db.prepare('DELETE FROM get_free_points_products WHERE id = ?').run(id);
+  if (existing.video_id) {
+    cleanupUnreferencedVideo(db, existing.video_id);
+  }
   return existing;
 }
 
@@ -2822,7 +2966,13 @@ export function verifyPointsPurchaseDownloadCode(params: {
   order_uid: string;
   product_id: number;
   product_name: string;
+  delivery_mode: DeliveryMode;
+  preferred_delivery: PreferredDelivery;
   resolved_download_url: string;
+  video: (VideoPublicMeta & {
+    streamUrl: string;
+    downloadEndpointUrl: string;
+  }) | null;
 } {
   const db = getRewardsDb();
   const cleanOrderUid = (params.orderUid || '').trim();
@@ -2871,9 +3021,19 @@ export function verifyPointsPurchaseDownloadCode(params: {
   }
 
   const product = db
-    .prepare('SELECT id, name, download_url, download_code FROM get_free_points_products WHERE id = ?')
+    .prepare(
+      'SELECT id, name, download_url, download_code, video_id, delivery_mode, preferred_delivery FROM get_free_points_products WHERE id = ?'
+    )
     .get(purchase.product_id) as
-    | { id: number; name: string; download_url: string; download_code: string }
+    | {
+        id: number;
+        name: string;
+        download_url: string;
+        download_code: string;
+        video_id: number | null;
+        delivery_mode: DeliveryMode;
+        preferred_delivery: PreferredDelivery;
+      }
     | undefined;
 
   const expectedCode = (product?.download_code || '').trim();
@@ -2893,12 +3053,45 @@ export function verifyPointsPurchaseDownloadCode(params: {
     );
   }
 
-  const rawLink = purchase.download_url_snapshot || product?.download_url || '';
-  const resolved = resolveProductDownloadUrl(rawLink);
-  const safeUrl = validateSafeUrl(resolved.resolvedUrl || '', false);
-  if (!safeUrl) {
+  const deliveryMode: DeliveryMode = (product?.delivery_mode || 'link') as DeliveryMode;
+  const preferredDelivery: PreferredDelivery = (product?.preferred_delivery || 'video') as PreferredDelivery;
+
+  let safeUrl = '';
+  if (deliveryMode === 'link' || deliveryMode === 'both') {
+    const rawLink = product?.download_url || purchase.download_url_snapshot || '';
+    const resolved = resolveProductDownloadUrl(rawLink);
+    safeUrl = validateSafeUrl(resolved.resolvedUrl || '', false) || '';
+  }
+
+  let videoPayload:
+    | (VideoPublicMeta & { streamUrl: string; downloadEndpointUrl: string })
+    | null = null;
+  if ((deliveryMode === 'video' || deliveryMode === 'both') && product?.video_id) {
+    const videoRec = getVideoRecordById(db, product.video_id);
+    const meta = toVideoPublicMeta(videoRec);
+    if (videoRec && videoRec.store_category === 'points-store' && meta) {
+      const pt = signServerPayload(
+        {
+          purpose: 'points_video_access',
+          freeUserId: params.freeUserId,
+          productId: purchase.product_id,
+          orderUid: purchase.order_uid,
+          videoId: videoRec.id,
+        },
+        4 * 60 * 60 * 1000
+      );
+      const q = `?pt=${encodeURIComponent(pt)}`;
+      videoPayload = {
+        ...meta,
+        streamUrl: `/api/get-free/points-store/videos/${purchase.product_id}/stream${q}`,
+        downloadEndpointUrl: `/api/get-free/points-store/videos/${purchase.product_id}/download${q}`,
+      };
+    }
+  }
+
+  if (!safeUrl && !videoPayload) {
     throw new GetFreeRewardsError(
-      'Download destination URL is currently unavailable.',
+      'Download destination is currently unavailable.',
       400,
       'INVALID_DOWNLOAD_DESTINATION'
     );
@@ -2909,7 +3102,10 @@ export function verifyPointsPurchaseDownloadCode(params: {
     order_uid: purchase.order_uid,
     product_id: purchase.product_id,
     product_name: purchase.product_name_snapshot,
+    delivery_mode: deliveryMode,
+    preferred_delivery: preferredDelivery,
     resolved_download_url: safeUrl,
+    video: videoPayload,
   };
 }
 

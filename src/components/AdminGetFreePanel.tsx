@@ -18,12 +18,18 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
-import type { Language } from '../types';
+import type {
+  DeliveryMode,
+  Language,
+  PreferredDelivery,
+  VideoAdminMeta,
+} from '../types';
 import {
   AdminGetFreeRewardsTabs,
   type RewardsAdminSubTab,
 } from './AdminGetFreeRewardsTabs';
 import { AdminFreePointsPanel } from './AdminFreePointsPanel';
+import { VideoDeliveryField } from './VideoDeliveryField';
 
 interface GetFreeSettings {
   id: number;
@@ -78,6 +84,13 @@ interface GetFreeVideoCode {
   id: number;
   code: string;
   video_url: string;
+  video_id?: number | null;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  playback_enabled?: number;
+  download_enabled?: number;
+  has_video?: number;
+  video?: VideoAdminMeta | null;
   is_active: number;
   created_at: string;
   updated_at: string;
@@ -177,6 +190,13 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
   const [videoCodes, setVideoCodes] = useState<GetFreeVideoCode[]>([]);
   const [newCode, setNewCode] = useState('');
   const [newVideoUrl, setNewVideoUrl] = useState('');
+  const [newDeliveryMode, setNewDeliveryMode] = useState<DeliveryMode>('link');
+  const [newPreferredDelivery, setNewPreferredDelivery] =
+    useState<PreferredDelivery>('video');
+  const [newVideo, setNewVideo] = useState<VideoAdminMeta | null>(null);
+  const [newPlaybackEnabled, setNewPlaybackEnabled] = useState(true);
+  const [newDownloadEnabled, setNewDownloadEnabled] = useState(true);
+  const [newVideoUploading, setNewVideoUploading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Edit & Delete Modals
@@ -184,8 +204,14 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
     id: number;
     code: string;
     video_url: string;
+    delivery_mode: DeliveryMode;
+    preferred_delivery: PreferredDelivery;
+    video: VideoAdminMeta | null;
+    playback_enabled: boolean;
+    download_enabled: boolean;
     is_active: boolean;
   } | null>(null);
+  const [editVideoUploading, setEditVideoUploading] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GetFreeVideoCode | null>(null);
 
@@ -402,6 +428,24 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
 
   async function handleAddVideoCode(e: React.FormEvent) {
     e.preventDefault();
+    if (newVideoUploading) return;
+    if ((newDeliveryMode === 'link' || newDeliveryMode === 'both') && !newVideoUrl.trim()) {
+      notify(
+        'err',
+        tr(
+          'External download link is required for the selected delivery option.',
+          'رابط التحميل الخارجي مطلوب لطريقة التسليم المختارة.'
+        )
+      );
+      return;
+    }
+    if ((newDeliveryMode === 'video' || newDeliveryMode === 'both') && !newVideo) {
+      notify(
+        'err',
+        tr('Please upload an MP4 video before adding.', 'يرجى رفع ملف فيديو MP4 قبل الإضافة.')
+      );
+      return;
+    }
     setAddingCode(true);
     setBanner(null);
     try {
@@ -412,6 +456,11 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
           body: {
             code: newCode.trim(),
             video_url: newVideoUrl.trim(),
+            delivery_mode: newDeliveryMode,
+            preferred_delivery: newPreferredDelivery,
+            video_id: newDeliveryMode === 'link' ? null : (newVideo?.id ?? null),
+            playback_enabled: newPlaybackEnabled ? 1 : 0,
+            download_enabled: newDownloadEnabled ? 1 : 0,
             is_active: 1,
           },
         }
@@ -419,6 +468,11 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
       setVideoCodes((prev) => [res.videoCode, ...prev]);
       setNewCode('');
       setNewVideoUrl('');
+      setNewDeliveryMode('link');
+      setNewPreferredDelivery('video');
+      setNewVideo(null);
+      setNewPlaybackEnabled(true);
+      setNewDownloadEnabled(true);
       notify(
         'ok',
         isAr
@@ -437,7 +491,30 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editModal) return;
+    if (!editModal || editVideoUploading) return;
+    if (
+      (editModal.delivery_mode === 'link' || editModal.delivery_mode === 'both') &&
+      !editModal.video_url.trim()
+    ) {
+      notify(
+        'err',
+        tr(
+          'External download link is required for the selected delivery option.',
+          'رابط التحميل الخارجي مطلوب لطريقة التسليم المختارة.'
+        )
+      );
+      return;
+    }
+    if (
+      (editModal.delivery_mode === 'video' || editModal.delivery_mode === 'both') &&
+      !editModal.video
+    ) {
+      notify(
+        'err',
+        tr('Please upload an MP4 video before saving.', 'يرجى رفع ملف فيديو MP4 قبل الحفظ.')
+      );
+      return;
+    }
     setSavingEdit(true);
     setBanner(null);
     try {
@@ -448,6 +525,11 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
           body: {
             code: editModal.code.trim(),
             video_url: editModal.video_url.trim(),
+            delivery_mode: editModal.delivery_mode,
+            preferred_delivery: editModal.preferred_delivery,
+            video_id: editModal.delivery_mode === 'link' ? null : (editModal.video?.id ?? null),
+            playback_enabled: editModal.playback_enabled ? 1 : 0,
+            download_enabled: editModal.download_enabled ? 1 : 0,
             is_active: editModal.is_active ? 1 : 0,
           },
         }
@@ -1364,59 +1446,70 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
             {/* Add Video Code Form */}
             <form
               onSubmit={handleAddVideoCode}
-              className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
+              className="space-y-3 bg-[#FCFBF7] border border-[#EFE7D4] rounded-xl p-4"
             >
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="gf-new-video-code"
-                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-                >
-                  {tr('Video Code', 'كود الفيديو')}
-                </label>
-                <input
-                  id="gf-new-video-code"
-                  type="text"
-                  required
-                  maxLength={64}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value)}
-                  placeholder="e.g. 0200"
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-9">
+                  <label
+                    htmlFor="gf-new-video-code"
+                    className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
+                  >
+                    {tr('Video Code', 'كود الفيديو')}
+                  </label>
+                  <input
+                    id="gf-new-video-code"
+                    type="text"
+                    required
+                    maxLength={64}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={newCode}
+                    onChange={(e) => setNewCode(e.target.value)}
+                    placeholder="e.g. 0200"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={addingCode || newVideoUploading}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>
+                      {newVideoUploading
+                        ? tr('UPLOADING...', 'جارٍ الرفع...')
+                        : addingCode
+                        ? tr('ADDING...', 'جارٍ الإضافة...')
+                        : tr('ADD', 'إضافة')}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              <div className="md:col-span-7">
-                <label
-                  htmlFor="gf-new-video-url"
-                  className="block text-xs font-semibold text-[#7A5B11] mb-1.5"
-                >
-                  {tr('Video URL', 'رابط الفيديو')}
-                </label>
-                <input
-                  id="gf-new-video-url"
-                  type="url"
-                  required
-                  value={newVideoUrl}
-                  onChange={(e) => setNewVideoUrl(e.target.value)}
-                  placeholder="https://example.com/video-download-link"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <button
-                  type="submit"
-                  disabled={addingCode}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-bold tracking-wide uppercase cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 shrink-0" />
-                  <span>{addingCode ? tr('ADDING...', 'جارٍ الإضافة...') : tr('ADD', 'إضافة')}</span>
-                </button>
-              </div>
+              <VideoDeliveryField
+                uploadEndpoint="/api/admin/get-free/video-codes/upload-video"
+                maxSizeMb={100}
+                deliveryMode={newDeliveryMode}
+                onDeliveryModeChange={setNewDeliveryMode}
+                preferredDelivery={newPreferredDelivery}
+                onPreferredDeliveryChange={setNewPreferredDelivery}
+                externalUrl={newVideoUrl}
+                onExternalUrlChange={setNewVideoUrl}
+                externalUrlLabel={tr('Video URL', 'رابط الفيديو')}
+                externalUrlPlaceholder="https://example.com/video-download-link"
+                externalUrlType="url"
+                video={newVideo}
+                onVideoChange={setNewVideo}
+                playbackEnabled={newPlaybackEnabled}
+                onPlaybackEnabledChange={setNewPlaybackEnabled}
+                downloadEnabled={newDownloadEnabled}
+                onDownloadEnabledChange={setNewDownloadEnabled}
+                onUploadBusyChange={setNewVideoUploading}
+                lang={lang}
+              />
             </form>
 
             {/* Search Filter */}
@@ -1470,18 +1563,35 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                           <td className="py-3 px-4 font-mono-tabular font-bold text-[#5F4509] whitespace-nowrap">
                             {item.code}
                           </td>
-                          <td className="py-3 px-4 max-w-xs sm:max-w-md">
-                            <a
-                              href={item.video_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-[#1D4ED8] hover:underline break-all"
-                            >
-                              <span className="truncate max-w-[240px] sm:max-w-[360px]">
-                                {item.video_url}
+                          <td className="py-3 px-4 max-w-xs sm:max-w-md space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-[#DFD2B2] text-[#7A5B11] font-bold">
+                                {(item.delivery_mode || (item.video ? 'video' : 'link')) === 'both'
+                                  ? tr('MP4 + Link', 'فيديو + رابط')
+                                  : (item.delivery_mode || (item.video ? 'video' : 'link')) === 'video'
+                                  ? tr('Direct MP4', 'فيديو MP4 مباشر')
+                                  : tr('External Link', 'رابط خارجي')}
                               </span>
-                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                            </a>
+                              {item.video && (
+                                <span className="font-mono-tabular text-[#5F4509]">
+                                  {item.video.original_display_name} (
+                                  {(item.video.file_size_bytes / (1024 * 1024)).toFixed(1)} MB)
+                                </span>
+                              )}
+                            </div>
+                            {item.video_url && (
+                              <a
+                                href={item.video_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-[#1D4ED8] hover:underline break-all"
+                              >
+                                <span className="truncate max-w-[240px] sm:max-w-[360px]">
+                                  {item.video_url}
+                                </span>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                              </a>
+                            )}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <span
@@ -1503,7 +1613,17 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                                   setEditModal({
                                     id: item.id,
                                     code: item.code,
-                                    video_url: item.video_url,
+                                    video_url: item.video_url || '',
+                                    delivery_mode:
+                                      item.delivery_mode || (item.video ? 'video' : 'link'),
+                                    preferred_delivery: item.preferred_delivery || 'video',
+                                    video: item.video || null,
+                                    playback_enabled: item.video
+                                      ? item.video.playback_enabled === 1
+                                      : item.playback_enabled !== 0,
+                                    download_enabled: item.video
+                                      ? item.video.download_enabled === 1
+                                      : item.download_enabled !== 0,
                                     is_active: isActive,
                                   })
                                 }
@@ -1556,7 +1676,7 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-[#7A5B11]">
                 {tr('Edit Video Code', 'تعديل كود الفيديو')}
@@ -1591,22 +1711,39 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1.5">
-                  {tr('Video URL', 'رابط الفيديو')}
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={editModal.video_url}
-                  onChange={(e) =>
-                    setEditModal((prev) =>
-                      prev ? { ...prev, video_url: e.target.value } : null
-                    )
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                />
-              </div>
+              <VideoDeliveryField
+                uploadEndpoint="/api/admin/get-free/video-codes/upload-video"
+                maxSizeMb={100}
+                deliveryMode={editModal.delivery_mode}
+                onDeliveryModeChange={(delivery_mode) =>
+                  setEditModal((prev) => (prev ? { ...prev, delivery_mode } : null))
+                }
+                preferredDelivery={editModal.preferred_delivery}
+                onPreferredDeliveryChange={(preferred_delivery) =>
+                  setEditModal((prev) => (prev ? { ...prev, preferred_delivery } : null))
+                }
+                externalUrl={editModal.video_url}
+                onExternalUrlChange={(video_url) =>
+                  setEditModal((prev) => (prev ? { ...prev, video_url } : null))
+                }
+                externalUrlLabel={tr('Video URL', 'رابط الفيديو')}
+                externalUrlPlaceholder="https://example.com/video-download-link"
+                externalUrlType="url"
+                video={editModal.video}
+                onVideoChange={(video) =>
+                  setEditModal((prev) => (prev ? { ...prev, video } : null))
+                }
+                playbackEnabled={editModal.playback_enabled}
+                onPlaybackEnabledChange={(playback_enabled) =>
+                  setEditModal((prev) => (prev ? { ...prev, playback_enabled } : null))
+                }
+                downloadEnabled={editModal.download_enabled}
+                onDownloadEnabledChange={(download_enabled) =>
+                  setEditModal((prev) => (prev ? { ...prev, download_enabled } : null))
+                }
+                onUploadBusyChange={setEditVideoUploading}
+                lang={lang}
+              />
 
               <label className="flex items-center gap-2.5 text-xs font-semibold text-[#7A5B11] cursor-pointer">
                 <input
@@ -1637,10 +1774,14 @@ export function AdminGetFreePanel({ lang = 'en' }: { lang?: Language }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={savingEdit}
+                  disabled={savingEdit || editVideoUploading}
                   className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
-                  {savingEdit ? tr('Saving...', 'جارٍ الحفظ...') : tr('Save Changes', 'حفظ التغييرات')}
+                  {editVideoUploading
+                    ? tr('Uploading video...', 'جارٍ رفع الفيديو...')
+                    : savingEdit
+                    ? tr('Saving...', 'جارٍ الحفظ...')
+                    : tr('Save Changes', 'حفظ التغييرات')}
                 </button>
               </div>
             </form>

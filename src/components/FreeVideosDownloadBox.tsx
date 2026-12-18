@@ -2,11 +2,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Copy, Download, ExternalLink, Film, Lock } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
-import type { Language } from '../types';
+import type {
+  DeliveryMode,
+  Language,
+  PreferredDelivery,
+  VideoPublicMeta,
+} from '../types';
+import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
 
 interface FreeVideosDownloadBoxProps {
   lang: Language;
 }
+
+type VerifiedFreeVideoMeta = VideoPublicMeta & {
+  streamUrl: string;
+  downloadEndpointUrl: string;
+};
 
 function getSafeHttpUrl(raw?: string | null): string {
   const trimmed = (raw || '').trim();
@@ -30,7 +41,10 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
   const [videoError, setVideoError] = useState<string | null>(null);
   const [verifiedVideo, setVerifiedVideo] = useState<{
     code: string;
+    deliveryMode: DeliveryMode;
+    preferredDelivery: PreferredDelivery;
     downloadUrl: string;
+    video: VerifiedFreeVideoMeta | null;
   } | null>(null);
 
   const [archivePassword, setArchivePassword] = useState('');
@@ -83,7 +97,10 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
       const res = await apiRequest<{
         ok: boolean;
         code: string;
-        downloadUrl: string;
+        deliveryMode?: DeliveryMode;
+        preferredDelivery?: PreferredDelivery;
+        downloadUrl?: string;
+        video?: VerifiedFreeVideoMeta | null;
       }>('/api/get-free/verify-video', {
         method: 'POST',
         body: {
@@ -92,14 +109,22 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
       });
 
       const safeUrl = getSafeHttpUrl(res.downloadUrl);
-      if (!safeUrl) {
+      const validVideo =
+        res.video && res.video.streamUrl && res.video.downloadEndpointUrl
+          ? res.video
+          : null;
+      if (!safeUrl && !validVideo) {
         setVideoError(t.freeVideosUnavailable);
         return;
       }
 
       setVerifiedVideo({
         code: res.code,
+        deliveryMode:
+          res.deliveryMode || (validVideo && safeUrl ? 'both' : validVideo ? 'video' : 'link'),
+        preferredDelivery: res.preferredDelivery || 'video',
         downloadUrl: safeUrl,
+        video: validVideo,
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -212,7 +237,7 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
       )}
 
       {verifiedVideo && (
-        <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-white space-y-2.5">
+        <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-white space-y-3">
           <div className="flex items-center gap-2 text-xs font-bold text-[#5F4509]">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
@@ -221,16 +246,44 @@ export function FreeVideosDownloadBox({ lang }: FreeVideosDownloadBoxProps) {
               {t.freeVideosVerifiedSuffix}
             </span>
           </div>
-          <a
-            href={verifiedVideo.downloadUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase shadow-sm transition-all"
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>{t.freeVideosDownloadBtn}</span>
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-          </a>
+
+          {(() => {
+            const linkBtn = verifiedVideo.downloadUrl ? (
+              <a
+                href={verifiedVideo.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase shadow-sm transition-all"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>{t.freeVideosDownloadBtn}</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
+            ) : null;
+
+            const player = verifiedVideo.video ? (
+              <ProtectedVideoPlayer
+                video={verifiedVideo.video}
+                title={`FREE VIDEO ${verifiedVideo.code}`}
+                lang={lang}
+              />
+            ) : null;
+
+            if (verifiedVideo.preferredDelivery === 'link') {
+              return (
+                <>
+                  {linkBtn}
+                  {player}
+                </>
+              );
+            }
+            return (
+              <>
+                {player}
+                {linkBtn}
+              </>
+            );
+          })()}
         </div>
       )}
 

@@ -1479,9 +1479,16 @@ export function purchaseProductWithBalance(input: {
 
     // 2. Load product strictly from DB (never trust frontend price!)
     const file = db
-      .prepare('SELECT id, name, price, download_link FROM files WHERE id = ?')
+      .prepare('SELECT id, name, price, download_link, video_id, delivery_mode FROM files WHERE id = ?')
       .get(input.fileId) as
-      | { id: number; name: string; price: string; download_link: string }
+      | {
+          id: number;
+          name: string;
+          price: string;
+          download_link: string;
+          video_id?: number | null;
+          delivery_mode?: string | null;
+        }
       | undefined;
 
     if (!file) {
@@ -1497,10 +1504,13 @@ export function purchaseProductWithBalance(input: {
       );
     }
 
+    const mode = file.delivery_mode || 'link';
     const validDownloadRef = validateDownloadLinkOrRef(file.download_link);
-    if (!validDownloadRef) {
+    const hasUploadedVideo = Boolean(file.video_id && (mode === 'video' || mode === 'both'));
+    const hasValidLink = Boolean(validDownloadRef && (mode === 'link' || mode === 'both'));
+    if (!hasUploadedVideo && !hasValidLink) {
       throw new BalanceDomainError(
-        'This product does not currently have a valid download link or delivery reference.',
+        'This product does not currently have a valid download link or uploaded video.',
         400,
         'INVALID_DOWNLOAD_URL'
       );

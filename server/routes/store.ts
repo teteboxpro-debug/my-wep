@@ -17,7 +17,18 @@ import {
   generateRandomToken,
   hashToken,
   resolveSafeStoragePath,
+  signServerPayload,
+  verifyServerPayload,
 } from '../security.ts';
+import {
+  getVideoRecordById,
+  normalizeDeliveryMode,
+  normalizePreferredDelivery,
+  streamVideoWithRange,
+  toVideoPublicMeta,
+  type DeliveryMode,
+  type PreferredDelivery,
+} from '../videosDb.ts';
 
 const router = Router();
 
@@ -125,6 +136,7 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
   const rawFiles = db
     .prepare(
       `SELECT id, category_id, name, price, '' AS buy_link,
+              video_id, delivery_mode, preferred_delivery,
               CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END AS has_sample_image,
               created_at
        FROM files
@@ -138,6 +150,9 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
     name: string;
     price: string;
     buy_link: string;
+    video_id: number | null;
+    delivery_mode: DeliveryMode;
+    preferred_delivery: PreferredDelivery;
     has_sample_image: number;
     created_at: string;
   }[];
@@ -145,10 +160,20 @@ router.get('/categories/:id/files', requireUser, (req, res) => {
   const slotsMap = getSampleSlotsMap(db);
   const files = rawFiles.map((f) => {
     const slots = slotsMap.get(f.id) || [];
+    const mode = normalizeDeliveryMode(f.delivery_mode, 'link');
+    const hasVideo = Boolean(f.video_id && (mode === 'video' || mode === 'both'));
     return {
-      ...f,
+      id: f.id,
+      category_id: f.category_id,
+      name: f.name,
+      price: f.price,
+      buy_link: f.buy_link,
+      delivery_mode: mode,
+      preferred_delivery: normalizePreferredDelivery(f.preferred_delivery, 'video'),
+      has_video: hasVideo ? 1 : 0,
       has_sample_image: slots.length > 0 ? 1 : f.has_sample_image,
       sample_image_count: slots.length,
+      created_at: f.created_at,
     };
   });
 
@@ -328,9 +353,19 @@ router.post('/files/:id/verify-download', requireUser, verifyLimiter, async (req
     }
 
     const file = db
-      .prepare('SELECT id, name, download_code_hash, download_link FROM files WHERE id = ?')
+      .prepare(
+        'SELECT id, name, download_code_hash, download_link, video_id, delivery_mode, preferred_delivery FROM files WHERE id = ?'
+      )
       .get(fileId) as
-      | { id: number; name: string; download_code_hash: string; download_link: string }
+      | {
+          id: number;
+          name: string;
+          download_code_hash: string;
+          download_link: string;
+          video_id: number | null;
+          delivery_mode: DeliveryMode;
+          preferred_delivery: PreferredDelivery;
+        }
       | undefined;
 
     if (!file) {
@@ -343,19 +378,62 @@ router.post('/files/:id/verify-download', requireUser, verifyLimiter, async (req
       !isExistingCodeMatch && verifyUserProductPurchaseCode(user.id, file.id, code);
     if (isExistingCodeMatch || isPurchasedProductCodeMatch) {
       db.prepare('UPDATE users SET failed_attempts = 0 WHERE id = ?').run(user.id);
-      const resolved = resolveProductDownloadUrl(file.download_link);
-      if (!resolved.resolvedUrl) {
+      const deliveryMode = normalizeDeliveryMode(file.delivery_mode, 'link');
+      const preferredDelivery = normalizePreferredDelivery(file.preferred_delivery, 'video');
+
+      let resolvedDownloadUrl = '';
+      let linkResolveError = '';
+      if (deliveryMode === 'link' || deliveryMode === 'both') {
+        const resolved = resolveProductDownloadUrl(file.download_link);
+        if (resolved.resolvedUrl) {
+          resolvedDownloadUrl = resolved.resolvedUrl;
+        } else {
+          linkResolveError = resolved.error || '';
+        }
+      }
+
+      let videoPayload: (ReturnType<typeof toVideoPublicMeta> & {
+        streamUrl: string;
+        downloadEndpointUrl: string;
+      }) | null = null;
+      if ((deliveryMode === 'video' || deliveryMode === 'both') && file.video_id) {
+        const videoRec = getVideoRecordById(db, file.video_id);
+        const meta = toVideoPublicMeta(videoRec);
+        if (videoRec && videoRec.store_category === 'vip-store' && meta) {
+          const vt = signServerPayload(
+            {
+              purpose: 'vip_video_access',
+              userId: user.id,
+              fileId: file.id,
+              videoId: videoRec.id,
+            },
+            4 * 60 * 60 * 1000
+          );
+          const q = `?vt=${encodeURIComponent(vt)}`;
+          videoPayload = {
+            ...meta,
+            streamUrl: `/api/videos/${file.id}/stream${q}`,
+            downloadEndpointUrl: `/api/videos/${file.id}/download${q}`,
+          };
+        }
+      }
+
+      if (!resolvedDownloadUrl && !videoPayload) {
         res.status(503).json({
           ok: false,
           error:
-            resolved.error ||
-            'Product delivery link is temporarily unavailable. Please contact support.',
+            linkResolveError ||
+            'Product delivery is temporarily unavailable. Please contact support.',
         });
         return;
       }
+
       res.json({
         ok: true,
-        downloadUrl: resolved.resolvedUrl,
+        deliveryMode,
+        preferredDelivery,
+        downloadUrl: resolvedDownloadUrl,
+        video: videoPayload,
         fileName: file.name,
       });
       return;
@@ -430,6 +508,90 @@ router.post('/files/:id/verify-download', requireUser, verifyLimiter, async (req
   } catch {
     res.status(500).json({ error: 'Failed to verify download code.' });
   }
+});
+
+function handleVipVideoRequest(
+  req: import('express').Request,
+  res: import('express').Response,
+  asAttachment: boolean
+): void {
+  const fileId = Number(req.params.fileId);
+  if (!Number.isInteger(fileId) || fileId <= 0) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const file = db
+    .prepare('SELECT id, name, video_id, delivery_mode FROM files WHERE id = ?')
+    .get(fileId) as
+    | { id: number; name: string; video_id: number | null; delivery_mode: DeliveryMode }
+    | undefined;
+
+  if (!file || !file.video_id) {
+    res.status(404).json({ error: 'Video not found for this product.' });
+    return;
+  }
+
+  const deliveryMode = normalizeDeliveryMode(file.delivery_mode, 'link');
+  if (deliveryMode !== 'video' && deliveryMode !== 'both') {
+    res.status(404).json({ error: 'Video delivery is not enabled for this product.' });
+    return;
+  }
+
+  const record = getVideoRecordById(db, file.video_id);
+  if (!record || record.store_category !== 'vip-store') {
+    res.status(403).json({ error: 'Video does not belong to VIP Store.' });
+    return;
+  }
+
+  if (!asAttachment && record.playback_enabled !== 1) {
+    res.status(403).json({ error: 'Direct video playback is disabled for this product.' });
+    return;
+  }
+  if (asAttachment && record.download_enabled !== 1) {
+    res.status(403).json({ error: 'Direct video download is disabled for this product.' });
+    return;
+  }
+
+  const rawVt = typeof req.query.vt === 'string' ? req.query.vt : '';
+  const parsedToken = rawVt ? verifyServerPayload(rawVt, 'vip_video_access') : null;
+  const tokenValid =
+    parsedToken !== null &&
+    Number(parsedToken.userId) === req.user!.id &&
+    Number(parsedToken.fileId) === file.id &&
+    Number(parsedToken.videoId) === record.id;
+
+  let purchaseValid = false;
+  if (!tokenValid) {
+    const purchased = db
+      .prepare(
+        `SELECT id FROM product_purchases
+         WHERE user_id = ? AND file_id = ? AND status = 'COMPLETED'
+         LIMIT 1`
+      )
+      .get(req.user!.id, file.id);
+    purchaseValid = Boolean(purchased);
+  }
+
+  if (!tokenValid && !purchaseValid) {
+    res.status(403).json({ error: 'Valid download code or completed VIP purchase is required.' });
+    return;
+  }
+
+  streamVideoWithRange(req, res, {
+    record,
+    asAttachment,
+    downloadDisplayName: record.original_display_name || `${file.name}.mp4`,
+  });
+}
+
+router.get('/videos/:fileId/stream', requireUser, (req, res) => {
+  handleVipVideoRequest(req, res, false);
+});
+
+router.get('/videos/:fileId/download', requireUser, (req, res) => {
+  handleVipVideoRequest(req, res, true);
 });
 
 export default router;

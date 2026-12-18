@@ -44,6 +44,21 @@ import {
   verifyTotpCode,
 } from '../security.ts';
 import {
+  bindVideoRecordToEntity,
+  cleanupUnreferencedVideo,
+  createVideoUploadMiddleware,
+  getVideoRecordById,
+  isVideoReferencedAnywhere,
+  normalizeBoolInt,
+  normalizeDeliveryMode,
+  normalizePreferredDelivery,
+  saveUploadedVideoFromMulter,
+  streamVideoWithRange,
+  toVideoAdminMeta,
+  type DeliveryMode,
+  type PreferredDelivery,
+} from '../videosDb.ts';
+import {
   createAdmin2faLoginChallenge,
   createAdmin2faSetupToken,
   disableAdminTwoFactor,
@@ -1773,6 +1788,72 @@ function cleanupUnreferencedSampleFile(db: ReturnType<typeof getDb>, filename: s
   }
 }
 
+router.post(
+  '/files/upload-video',
+  createVideoUploadMiddleware('vip-store'),
+  (req, res) => {
+    try {
+      const db = getDb();
+      const record = saveUploadedVideoFromMulter(db, {
+        storeCategory: 'vip-store',
+        file: req.file,
+        playbackEnabled: normalizeBoolInt(req.body?.playbackEnabled ?? req.body?.playback_enabled, 1),
+        downloadEnabled: normalizeBoolInt(req.body?.downloadEnabled ?? req.body?.download_enabled, 1),
+        preferredDelivery: normalizePreferredDelivery(
+          req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+          'video'
+        ),
+        deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+      });
+      res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload MP4 video file.',
+      });
+    }
+  }
+);
+
+router.get('/videos/:id/stream', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid video ID.' });
+    return;
+  }
+  const db = getDb();
+  const record = getVideoRecordById(db, id);
+  if (!record) {
+    res.status(404).json({ error: 'Video not found.' });
+    return;
+  }
+  const asAttachment = req.query.download === '1' || req.query.download === 'true';
+  streamVideoWithRange(req, res, { record, asAttachment });
+});
+
+router.delete('/videos/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid video ID.' });
+    return;
+  }
+  const db = getDb();
+  const record = getVideoRecordById(db, id);
+  if (!record) {
+    res.status(404).json({ error: 'Video not found.' });
+    return;
+  }
+  if (isVideoReferencedAnywhere(db, id)) {
+    res.status(409).json({
+      error:
+        'This video is attached to an active item. Switch delivery mode to External Link or remove the item first.',
+    });
+    return;
+  }
+  cleanupUnreferencedVideo(db, id);
+  res.json({ ok: true });
+});
+
 router.get('/files', (_req, res) => {
   const db = getDb();
   ensureProductEnhancementTables(db);
@@ -1782,6 +1863,7 @@ router.get('/files', (_req, res) => {
     .prepare(
       `SELECT f.id, f.category_id, c.name as category_name, f.name, f.price,
               f.download_link, f.buy_link,
+              f.video_id, f.delivery_mode, f.preferred_delivery,
               CASE WHEN f.image_url IS NOT NULL AND f.image_url != '' THEN 1 ELSE 0 END AS has_sample_image,
               CASE WHEN f.download_code_hash IS NOT NULL AND f.download_code_hash != '' THEN 1 ELSE 0 END AS has_download_code,
               f.created_at
@@ -1797,6 +1879,9 @@ router.get('/files', (_req, res) => {
     price: string;
     download_link: string;
     buy_link: string;
+    video_id: number | null;
+    delivery_mode: DeliveryMode;
+    preferred_delivery: PreferredDelivery;
     has_sample_image: number;
     has_download_code: number;
     created_at: string;
@@ -1804,8 +1889,16 @@ router.get('/files', (_req, res) => {
 
   const files = rawFiles.map((f) => {
     const slots = slotsMap.get(f.id) || [];
+    const mode = normalizeDeliveryMode(f.delivery_mode, 'link');
+    const preferred = normalizePreferredDelivery(f.preferred_delivery, 'video');
+    const videoRec = f.video_id ? getVideoRecordById(db, f.video_id) : undefined;
+    const videoMeta = toVideoAdminMeta(videoRec);
     return {
       ...f,
+      delivery_mode: mode,
+      preferred_delivery: preferred,
+      has_video: Boolean(videoRec && (mode === 'video' || mode === 'both')) ? 1 : 0,
+      video: videoMeta,
       has_sample_image: slots.length > 0 ? 1 : f.has_sample_image,
       sample_slots: slots,
       sample_image_count: slots.length,
@@ -1823,7 +1916,29 @@ router.post('/files', async (req, res) => {
     const price = typeof req.body?.price === 'string' ? req.body.price.trim() : '';
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
-    const downloadLink = validateDownloadLinkOrRef(req.body?.downloadLink);
+    const deliveryMode = normalizeDeliveryMode(
+      req.body?.deliveryMode ?? req.body?.delivery_mode,
+      'link'
+    );
+    const preferredDelivery = normalizePreferredDelivery(
+      req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+      'video'
+    );
+    const rawVideoId = req.body?.videoId ?? req.body?.video_id;
+    const parsedVideoId =
+      rawVideoId !== undefined && rawVideoId !== null && rawVideoId !== ''
+        ? Number(rawVideoId)
+        : null;
+    const playbackEnabled = normalizeBoolInt(
+      req.body?.playbackEnabled ?? req.body?.playback_enabled,
+      1
+    );
+    const downloadEnabled = normalizeBoolInt(
+      req.body?.downloadEnabled ?? req.body?.download_enabled,
+      1
+    );
+    const rawLinkInput = typeof req.body?.downloadLink === 'string' ? req.body.downloadLink.trim() : '';
+    const validatedDownloadLink = rawLinkInput ? validateDownloadLinkOrRef(rawLinkInput) : '';
 
     if (!Number.isInteger(categoryId) || categoryId <= 0) {
       res.status(400).json({ error: 'Valid category is required.' });
@@ -1841,10 +1956,18 @@ router.post('/files', async (req, res) => {
       res.status(400).json({ error: 'Download code is required (3-100 characters).' });
       return;
     }
-    if (!downloadLink) {
+
+    if (deliveryMode === 'link' || deliveryMode === 'both') {
+      if (!validatedDownloadLink) {
+        res.status(400).json({
+          error:
+            'Valid download URL (http/https) or bot-independent delivery reference is required.',
+        });
+        return;
+      }
+    } else if (rawLinkInput && !validatedDownloadLink) {
       res.status(400).json({
-        error:
-          'Valid download URL (http/https) or bot-independent delivery reference is required.',
+        error: 'Optional download link must be a valid http/https URL or delivery reference.',
       });
       return;
     }
@@ -1856,23 +1979,66 @@ router.post('/files', async (req, res) => {
       return;
     }
 
+    const finalVideoId = deliveryMode === 'link' ? null : parsedVideoId;
+    if (deliveryMode === 'video' || deliveryMode === 'both') {
+      if (!finalVideoId || !Number.isInteger(finalVideoId) || finalVideoId <= 0) {
+        res.status(400).json({
+          error: 'Please upload a valid MP4 video (max 500 MB) for this delivery option.',
+        });
+        return;
+      }
+      const videoRec = getVideoRecordById(db, finalVideoId);
+      if (!videoRec || videoRec.store_category !== 'vip-store') {
+        res.status(400).json({
+          error: 'Uploaded video must belong to VIP Store (max 500 MB MP4).',
+        });
+        return;
+      }
+    }
+
+    const finalDownloadLink = validatedDownloadLink || '';
     const downloadCodeHash = await bcrypt.hash(downloadCode, 12);
     const inserted = db
       .prepare(
-        `INSERT INTO files (category_id, name, price, download_code_hash, download_link, buy_link)
-         VALUES (?, ?, ?, ?, ?, '')`
+        `INSERT INTO files
+         (category_id, name, price, download_code_hash, download_link, buy_link, video_id, delivery_mode, preferred_delivery)
+         VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)`
       )
-      .run(categoryId, name, price, downloadCodeHash, downloadLink);
+      .run(
+        categoryId,
+        name,
+        price,
+        downloadCodeHash,
+        finalDownloadLink,
+        finalVideoId,
+        deliveryMode,
+        preferredDelivery
+      );
 
     const newFileId = Number(inserted.lastInsertRowid);
+    if (finalVideoId) {
+      bindVideoRecordToEntity(db, {
+        videoId: finalVideoId,
+        expectedStoreCategory: 'vip-store',
+        entityType: 'vip_file',
+        entityId: newFileId,
+        playbackEnabled,
+        downloadEnabled,
+        preferredDelivery,
+        deliveryMode,
+      });
+    }
     // Store exact admin-entered product access code encrypted at rest for verified balance purchases
     saveProductAdminAccessCode(db, newFileId, downloadCode);
-    // Associate any short/bot delivery reference in delivery_references
-    syncProductDeliveryReference(newFileId, downloadLink);
+    if (finalDownloadLink) {
+      syncProductDeliveryReference(newFileId, finalDownloadLink);
+    }
 
     res.status(201).json({ ok: true, id: newFileId });
-  } catch {
-    res.status(500).json({ error: 'Failed to create file.' });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create file.',
+    });
   }
 });
 
@@ -1887,7 +2053,7 @@ router.put('/files/:id', async (req, res) => {
     const db = getDb();
     const existing = db
       .prepare(
-        'SELECT id, category_id, name, price, download_link FROM files WHERE id = ?'
+        'SELECT id, category_id, name, price, download_link, video_id, delivery_mode, preferred_delivery FROM files WHERE id = ?'
       )
       .get(id) as
       | {
@@ -1896,6 +2062,9 @@ router.put('/files/:id', async (req, res) => {
           name: string;
           price: string;
           download_link: string;
+          video_id: number | null;
+          delivery_mode: DeliveryMode;
+          preferred_delivery: PreferredDelivery;
         }
       | undefined;
 
@@ -1914,10 +2083,32 @@ router.put('/files/:id', async (req, res) => {
       typeof req.body?.price === 'string' && req.body.price.trim()
         ? req.body.price.trim()
         : existing.price;
-    const downloadLink =
-      req.body?.downloadLink !== undefined
-        ? validateDownloadLinkOrRef(req.body.downloadLink)
-        : existing.download_link;
+    const deliveryMode = normalizeDeliveryMode(
+      req.body?.deliveryMode ?? req.body?.delivery_mode,
+      normalizeDeliveryMode(existing.delivery_mode, 'link')
+    );
+    const preferredDelivery = normalizePreferredDelivery(
+      req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+      normalizePreferredDelivery(existing.preferred_delivery, 'video')
+    );
+
+    const rawLinkProvided = req.body?.downloadLink !== undefined;
+    const rawLinkInput = rawLinkProvided
+      ? typeof req.body.downloadLink === 'string'
+        ? req.body.downloadLink.trim()
+        : ''
+      : existing.download_link;
+    const validatedDownloadLink = rawLinkInput ? validateDownloadLinkOrRef(rawLinkInput) : '';
+
+    const rawVideoIdProvided =
+      req.body?.videoId !== undefined || req.body?.video_id !== undefined;
+    const rawVideoId = req.body?.videoId ?? req.body?.video_id;
+    const requestedVideoId = rawVideoIdProvided
+      ? rawVideoId !== null && rawVideoId !== ''
+        ? Number(rawVideoId)
+        : null
+      : existing.video_id;
+
     const downloadCode =
       typeof req.body?.downloadCode === 'string' ? req.body.downloadCode.trim() : '';
 
@@ -1931,12 +2122,47 @@ router.put('/files/:id', async (req, res) => {
       return;
     }
 
-    if (!downloadLink) {
+    if (deliveryMode === 'link' || deliveryMode === 'both') {
+      if (!validatedDownloadLink) {
+        res.status(400).json({
+          error: 'Download link must be a valid http/https URL or delivery reference.',
+        });
+        return;
+      }
+    } else if (rawLinkInput && !validatedDownloadLink) {
       res.status(400).json({
         error: 'Download link must be a valid http/https URL or delivery reference.',
       });
       return;
     }
+
+    const nextVideoId = deliveryMode === 'link' ? null : requestedVideoId;
+    if (deliveryMode === 'video' || deliveryMode === 'both') {
+      if (!nextVideoId || !Number.isInteger(nextVideoId) || nextVideoId <= 0) {
+        res.status(400).json({
+          error: 'Please upload a valid MP4 video (max 500 MB) for this delivery option.',
+        });
+        return;
+      }
+      const videoRec = getVideoRecordById(db, nextVideoId);
+      if (!videoRec || videoRec.store_category !== 'vip-store') {
+        res.status(400).json({
+          error: 'Uploaded video must belong to VIP Store (max 500 MB MP4).',
+        });
+        return;
+      }
+    }
+
+    const finalDownloadLink = validatedDownloadLink || '';
+    const prevVideoRec = existing.video_id ? getVideoRecordById(db, existing.video_id) : undefined;
+    const playbackEnabled = normalizeBoolInt(
+      req.body?.playbackEnabled ?? req.body?.playback_enabled,
+      prevVideoRec?.playback_enabled ?? 1
+    );
+    const downloadEnabled = normalizeBoolInt(
+      req.body?.downloadEnabled ?? req.body?.download_enabled,
+      prevVideoRec?.download_enabled ?? 1
+    );
 
     if (downloadCode) {
       if (downloadCode.length < 3 || downloadCode.length > 100) {
@@ -1946,22 +2172,64 @@ router.put('/files/:id', async (req, res) => {
       const codeHash = await bcrypt.hash(downloadCode, 12);
       db.prepare(
         `UPDATE files
-         SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?
+         SET category_id = ?, name = ?, price = ?, download_code_hash = ?, download_link = ?,
+             video_id = ?, delivery_mode = ?, preferred_delivery = ?
          WHERE id = ?`
-      ).run(categoryId, name, price, codeHash, downloadLink, id);
+      ).run(
+        categoryId,
+        name,
+        price,
+        codeHash,
+        finalDownloadLink,
+        nextVideoId,
+        deliveryMode,
+        preferredDelivery,
+        id
+      );
       saveProductAdminAccessCode(db, id, downloadCode);
     } else {
       db.prepare(
         `UPDATE files
-         SET category_id = ?, name = ?, price = ?, download_link = ?
+         SET category_id = ?, name = ?, price = ?, download_link = ?,
+             video_id = ?, delivery_mode = ?, preferred_delivery = ?
          WHERE id = ?`
-      ).run(categoryId, name, price, downloadLink, id);
+      ).run(
+        categoryId,
+        name,
+        price,
+        finalDownloadLink,
+        nextVideoId,
+        deliveryMode,
+        preferredDelivery,
+        id
+      );
     }
 
-    syncProductDeliveryReference(id, downloadLink);
+    if (nextVideoId) {
+      bindVideoRecordToEntity(db, {
+        videoId: nextVideoId,
+        expectedStoreCategory: 'vip-store',
+        entityType: 'vip_file',
+        entityId: id,
+        playbackEnabled,
+        downloadEnabled,
+        preferredDelivery,
+        deliveryMode,
+      });
+    }
+
+    if (existing.video_id && existing.video_id !== nextVideoId) {
+      cleanupUnreferencedVideo(db, existing.video_id);
+    }
+
+    if (finalDownloadLink) {
+      syncProductDeliveryReference(id, finalDownloadLink);
+    }
     res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: 'Failed to update file.' });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update file.',
+    });
   }
 });
 
@@ -1974,8 +2242,8 @@ router.delete('/files/:id', (req, res) => {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, image_url FROM files WHERE id = ?')
-    .get(id) as { id: number; image_url: string | null } | undefined;
+    .prepare('SELECT id, image_url, video_id FROM files WHERE id = ?')
+    .get(id) as { id: number; image_url: string | null; video_id: number | null } | undefined;
 
   if (!existing) {
     res.status(404).json({ error: 'File not found.' });
@@ -1993,6 +2261,9 @@ router.delete('/files/:id', (req, res) => {
   // Clean up unreferenced uploaded sample files safely
   for (const fname of allSampleFilenames) {
     cleanupUnreferencedSampleFile(db, fname);
+  }
+  if (existing.video_id) {
+    cleanupUnreferencedVideo(db, existing.video_id);
   }
 
   res.json({ ok: true });

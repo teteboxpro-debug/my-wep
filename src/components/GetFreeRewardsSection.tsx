@@ -22,8 +22,27 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
-import type { FreeStoreUser, Language } from '../types';
+import type {
+  DeliveryMode,
+  FreeStoreUser,
+  Language,
+  PreferredDelivery,
+  VideoPublicMeta,
+} from '../types';
 import { getDeviceRegistrationPayload } from '../utils/deviceIdentity';
+import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
+
+type VerifiedPointsVideoMeta = VideoPublicMeta & {
+  streamUrl: string;
+  downloadEndpointUrl: string;
+};
+
+interface VerifiedPointsDelivery {
+  deliveryMode: DeliveryMode;
+  preferredDelivery: PreferredDelivery;
+  downloadUrl: string;
+  video: VerifiedPointsVideoMeta | null;
+}
 
 export interface RewardsProfile {
   user_id: number;
@@ -465,7 +484,9 @@ export function GetFreeRewardsSection({
   const [copiedDownloadCodeUid, setCopiedDownloadCodeUid] = useState<string | null>(null);
   const [verifyingOrderUid, setVerifyingOrderUid] = useState<string | null>(null);
   const [downloadVerifyErrors, setDownloadVerifyErrors] = useState<Record<string, string>>({});
-  const [verifiedDownloadUrls, setVerifiedDownloadUrls] = useState<Record<string, string>>({});
+  const [verifiedDeliveries, setVerifiedDeliveries] = useState<
+    Record<string, VerifiedPointsDelivery>
+  >({});
 
   // Video Ads session state
   const [adStarting, setAdStarting] = useState(false);
@@ -603,7 +624,13 @@ export function GetFreeRewardsSection({
     setVerifyingOrderUid(orderUid);
     setDownloadVerifyErrors((prev) => ({ ...prev, [orderUid]: '' }));
     try {
-      const res = await apiRequest<{ ok: boolean; resolved_download_url: string }>(
+      const res = await apiRequest<{
+        ok: boolean;
+        delivery_mode?: DeliveryMode;
+        preferred_delivery?: PreferredDelivery;
+        resolved_download_url?: string;
+        video?: VerifiedPointsVideoMeta | null;
+      }>(
         `/api/get-free/points-store/purchases/${encodeURIComponent(orderUid)}/verify-download`,
         {
           method: 'POST',
@@ -611,21 +638,36 @@ export function GetFreeRewardsSection({
         }
       );
       const safeUrl = getSafeHttpUrl(res.resolved_download_url);
-      if (!safeUrl) {
+      const validVideo =
+        res.video && res.video.streamUrl && res.video.downloadEndpointUrl
+          ? res.video
+          : null;
+      if (!safeUrl && !validVideo) {
         setDownloadVerifyErrors((prev) => ({
           ...prev,
-          [orderUid]: 'Download link is unavailable.',
+          [orderUid]: 'Download destination is unavailable.',
         }));
         return;
       }
-      setVerifiedDownloadUrls((prev) => ({ ...prev, [orderUid]: safeUrl }));
-      const link = document.createElement('a');
-      link.href = safeUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      setVerifiedDeliveries((prev) => ({
+        ...prev,
+        [orderUid]: {
+          deliveryMode:
+            res.delivery_mode || (validVideo && safeUrl ? 'both' : validVideo ? 'video' : 'link'),
+          preferredDelivery: res.preferred_delivery || 'video',
+          downloadUrl: safeUrl,
+          video: validVideo,
+        },
+      }));
+      if (safeUrl && !validVideo) {
+        const link = document.createElement('a');
+        link.href = safeUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
     } catch (err) {
       setDownloadVerifyErrors((prev) => ({
         ...prev,
@@ -1162,7 +1204,7 @@ export function GetFreeRewardsSection({
               {overview.purchases.map((p) => {
                 const enteredCode = downloadCodeInputs[p.order_uid] || '';
                 const verifyErr = downloadVerifyErrors[p.order_uid] || '';
-                const verifiedUrl = verifiedDownloadUrls[p.order_uid] || '';
+                const verifiedDelivery = verifiedDeliveries[p.order_uid] || null;
                 const isVerifyingThis = verifyingOrderUid === p.order_uid;
                 const isCopiedThis = copiedDownloadCodeUid === p.order_uid;
 
@@ -1260,22 +1302,51 @@ export function GetFreeRewardsSection({
                         <span>{isVerifyingThis ? t.verifyingCode : t.downloadNow}</span>
                       </button>
 
-                      {verifiedUrl && (
-                        <a
-                          href={verifiedUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl border border-emerald-400 bg-emerald-50 text-emerald-800 text-[11px] font-bold"
-                        >
-                          <span>
-                            {lang === 'ar'
-                              ? 'فتح رابط التنزيل المباشر'
-                              : lang === 'ru'
-                              ? 'Открыть проверенную ссылку'
-                              : 'Open Verified Download Link'}
-                          </span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                      {verifiedDelivery && (
+                        <div className="space-y-2.5 pt-1">
+                          {(() => {
+                            const linkBlock = verifiedDelivery.downloadUrl ? (
+                              <a
+                                href={verifiedDelivery.downloadUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl border border-emerald-400 bg-emerald-50 text-emerald-800 text-[11px] font-bold"
+                              >
+                                <span>
+                                  {lang === 'ar'
+                                    ? 'فتح رابط التنزيل المباشر'
+                                    : lang === 'ru'
+                                    ? 'Открыть проверенную ссылку'
+                                    : 'Open Verified Download Link'}
+                                </span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ) : null;
+
+                            const videoBlock = verifiedDelivery.video ? (
+                              <ProtectedVideoPlayer
+                                video={verifiedDelivery.video}
+                                title={p.product_name_snapshot}
+                                lang={lang}
+                              />
+                            ) : null;
+
+                            if (verifiedDelivery.preferredDelivery === 'link') {
+                              return (
+                                <>
+                                  {linkBlock}
+                                  {videoBlock}
+                                </>
+                              );
+                            }
+                            return (
+                              <>
+                                {videoBlock}
+                                {linkBlock}
+                              </>
+                            );
+                          })()}
+                        </div>
                       )}
                     </form>
                   </div>

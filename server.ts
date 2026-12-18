@@ -31,6 +31,7 @@ import {
   supportVipRequestRouter,
 } from './server/routes/support.ts';
 import { ensureSupportTables } from './server/supportDb.ts';
+import { ensureVideoTables } from './server/videosDb.ts';
 import {
   blockSensitivePathsMiddleware,
   corsMiddleware,
@@ -51,6 +52,7 @@ async function startServer() {
   ensureCryptoPaymentsTables(db);
   ensureBotPurchaseTables(db);
   ensureSupportTables(db);
+  ensureVideoTables(db);
   // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
   if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
     void deliveryBotManager.startIfConfigured();
@@ -74,6 +76,7 @@ async function startServer() {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
+    "media-src 'self' blob:",
     "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
@@ -193,7 +196,7 @@ async function startServer() {
     ) => {
       if (req.path.startsWith('/api/')) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          res.status(400).json({ error: 'Uploaded image exceeds the 5 MB maximum size.' });
+          res.status(400).json({ error: 'Uploaded file exceeds the maximum allowed size.' });
           return;
         }
         if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
@@ -236,6 +239,8 @@ async function startServer() {
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ETEBOX VIP FOR MOVIES server listening on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 30 * 60 * 1000;
+  httpServer.headersTimeout = 60_000;
 
   const shutdown = () => {
     void deliveryBotManager.stop();

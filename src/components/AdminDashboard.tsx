@@ -44,10 +44,13 @@ import type {
   AdminStats,
   AdminUser,
   Category,
+  DeliveryMode,
   Language,
   LoginAttemptRow,
   PaymentTransactionRow,
+  PreferredDelivery,
   PublicSettings,
+  VideoAdminMeta,
 } from '../types';
 import {
   AdminBalanceHistoryPanel,
@@ -63,6 +66,7 @@ import { AdminMessagesPanel } from './AdminMessagesPanel';
 import { AdminPackageCodesPanel } from './AdminPackageCodesPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
+import { VideoDeliveryField } from './VideoDeliveryField';
 
 interface AdminDashboardProps {
   admin: AdminUser;
@@ -249,11 +253,17 @@ export function AdminDashboard({
     price: string;
     downloadCode: string;
     downloadLink: string;
+    deliveryMode: DeliveryMode;
+    preferredDelivery: PreferredDelivery;
+    video: VideoAdminMeta | null;
+    playbackEnabled: boolean;
+    downloadEnabled: boolean;
     existingSlots: number[];
     pendingSlotFiles: Partial<Record<1 | 2 | 3, File>>;
     pendingSlotPreviews: Partial<Record<1 | 2 | 3, string>>;
     deletedSlots: (1 | 2 | 3)[];
   } | null>(null);
+  const [fileVideoUploading, setFileVideoUploading] = useState(false);
 
   // Confirm delete modal
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -981,9 +991,45 @@ export function AdminDashboard({
 
   async function handleSaveFile(e: React.FormEvent) {
     e.preventDefault();
-    if (!fileModal) return;
+    if (!fileModal || fileVideoUploading) return;
+
+    if (
+      (fileModal.deliveryMode === 'link' || fileModal.deliveryMode === 'both') &&
+      !fileModal.downloadLink.trim()
+    ) {
+      notify(
+        'err',
+        tr(
+          'External download link is required for the selected delivery option.',
+          'رابط التحميل الخارجي مطلوب لطريقة التسليم المختارة.'
+        )
+      );
+      return;
+    }
+
+    if (
+      (fileModal.deliveryMode === 'video' || fileModal.deliveryMode === 'both') &&
+      !fileModal.video
+    ) {
+      notify(
+        'err',
+        tr(
+          'Please upload an MP4 video before saving.',
+          'يرجى رفع ملف فيديو MP4 قبل الحفظ.'
+        )
+      );
+      return;
+    }
+
     setBusy(true);
     try {
+      const deliveryPayload = {
+        deliveryMode: fileModal.deliveryMode,
+        preferredDelivery: fileModal.preferredDelivery,
+        videoId: fileModal.deliveryMode === 'link' ? null : (fileModal.video?.id ?? null),
+        playbackEnabled: fileModal.playbackEnabled ? 1 : 0,
+        downloadEnabled: fileModal.downloadEnabled ? 1 : 0,
+      };
       let targetFileId: number;
       if (fileModal.mode === 'add') {
         const created = await apiRequest<{ ok: boolean; id: number }>('/api/admin/files', {
@@ -994,6 +1040,7 @@ export function AdminDashboard({
             price: fileModal.price,
             downloadCode: fileModal.downloadCode,
             downloadLink: fileModal.downloadLink,
+            ...deliveryPayload,
           },
         });
         targetFileId = created.id;
@@ -1007,6 +1054,7 @@ export function AdminDashboard({
             price: fileModal.price,
             downloadCode: fileModal.downloadCode || undefined,
             downloadLink: fileModal.downloadLink,
+            ...deliveryPayload,
           },
         });
       }
@@ -2243,6 +2291,11 @@ export function AdminDashboard({
                       price: '',
                       downloadCode: '',
                       downloadLink: '',
+                      deliveryMode: 'link',
+                      preferredDelivery: 'video',
+                      video: null,
+                      playbackEnabled: true,
+                      downloadEnabled: true,
                       existingSlots: [],
                       pendingSlotFiles: {},
                       pendingSlotPreviews: {},
@@ -2272,9 +2325,26 @@ export function AdminDashboard({
                     {files.map((f) => {
                       const imgCount =
                         f.sample_image_count ?? (f.has_sample_image ? 1 : 0);
+                      const mode = f.delivery_mode || (f.video ? 'video' : 'link');
                       return (
                         <tr key={f.id} className="hover:bg-[#FCFBF7]">
-                          <td className="py-3 px-3 font-bold text-[#5F4509]">{f.name}</td>
+                          <td className="py-3 px-3 font-bold text-[#5F4509]">
+                            <div>{f.name}</div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-[#DFD2B2] text-[#7A5B11] font-semibold">
+                                {mode === 'both'
+                                  ? tr('MP4 + Link', 'فيديو + رابط')
+                                  : mode === 'video'
+                                  ? tr('MP4 Video', 'فيديو MP4')
+                                  : tr('External Link', 'رابط خارجي')}
+                              </span>
+                              {f.video && (
+                                <span className="font-mono-tabular text-[#8C6D1F]">
+                                  {(f.video.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-3 px-3">{f.category_name}</td>
                           <td className="py-3 px-3">
                             <StarPrice price={f.price} size="sm" tone="on-white" />
@@ -2323,7 +2393,12 @@ export function AdminDashboard({
                                     name: f.name,
                                     price: f.price,
                                     downloadCode: '',
-                                    downloadLink: f.download_link,
+                                    downloadLink: f.download_link || '',
+                                    deliveryMode: f.delivery_mode || (f.video ? 'video' : 'link'),
+                                    preferredDelivery: f.preferred_delivery || 'video',
+                                    video: f.video || null,
+                                    playbackEnabled: f.video ? f.video.playback_enabled === 1 : true,
+                                    downloadEnabled: f.video ? f.video.download_enabled === 1 : true,
                                     existingSlots:
                                       f.sample_slots && f.sample_slots.length > 0
                                         ? f.sample_slots
@@ -4117,27 +4192,46 @@ export function AdminDashboard({
                   className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {t.downloadLink} ({tr('Full URL or Short Delivery Reference', 'رابط كامل أو مرجع تسليم مختصر')})
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={fileModal.downloadLink}
-                  onChange={(e) =>
-                    setFileModal((p) => (p ? { ...p, downloadLink: e.target.value } : null))
-                  }
-                  placeholder="e.g. LTEwMDQzMjEyMjUxNzM6NzI or https://t.me/..."
-                  className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-                />
-                <p className="mt-1 text-[11px] text-[#9A7B2C]">
-                  {tr(
-                    'Accepts a bot-independent short reference from /addlink or any existing https:// URL.',
-                    'يقبل مرجعاً مختصراً من /addlink أو أي رابط https://.'
-                  )}
-                </p>
-              </div>
+              <VideoDeliveryField
+                uploadEndpoint="/api/admin/files/upload-video"
+                maxSizeMb={500}
+                deliveryMode={fileModal.deliveryMode}
+                onDeliveryModeChange={(deliveryMode) =>
+                  setFileModal((p) => (p ? { ...p, deliveryMode } : null))
+                }
+                preferredDelivery={fileModal.preferredDelivery}
+                onPreferredDeliveryChange={(preferredDelivery) =>
+                  setFileModal((p) => (p ? { ...p, preferredDelivery } : null))
+                }
+                externalUrl={fileModal.downloadLink}
+                onExternalUrlChange={(downloadLink) =>
+                  setFileModal((p) => (p ? { ...p, downloadLink } : null))
+                }
+                externalUrlLabel={`${t.downloadLink} (${tr(
+                  'Full URL or Short Delivery Reference',
+                  'رابط كامل أو مرجع تسليم مختصر'
+                )})`}
+                externalUrlPlaceholder="e.g. LTEwMDQzMjEyMjUxNzM6NzI or https://t.me/..."
+                externalUrlType="text"
+                externalUrlHint={tr(
+                  'Accepts a bot-independent short reference from /addlink or any existing https:// URL.',
+                  'يقبل مرجعاً مختصراً من /addlink أو أي رابط https://.'
+                )}
+                video={fileModal.video}
+                onVideoChange={(video) =>
+                  setFileModal((p) => (p ? { ...p, video } : null))
+                }
+                playbackEnabled={fileModal.playbackEnabled}
+                onPlaybackEnabledChange={(playbackEnabled) =>
+                  setFileModal((p) => (p ? { ...p, playbackEnabled } : null))
+                }
+                downloadEnabled={fileModal.downloadEnabled}
+                onDownloadEnabledChange={(downloadEnabled) =>
+                  setFileModal((p) => (p ? { ...p, downloadEnabled } : null))
+                }
+                onUploadBusyChange={setFileVideoUploading}
+                lang={lang}
+              />
 
               {/* Extended Sample Images Field: Upload up to 3 Sample Images (3rd optional) */}
               <div className="pt-2 border-t border-[#EFE7D4] space-y-2.5">
@@ -4246,10 +4340,12 @@ export function AdminDashboard({
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="flex-1 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold cursor-pointer"
+                  disabled={busy || fileVideoUploading}
+                  className="flex-1 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
                 >
-                  {t.saveChanges}
+                  {fileVideoUploading
+                    ? tr('Uploading video...', 'جارٍ رفع الفيديو...')
+                    : t.saveChanges}
                 </button>
                 <button
                   type="button"

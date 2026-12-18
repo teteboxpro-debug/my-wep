@@ -39,6 +39,17 @@ import {
   verifyServerPayload,
 } from '../security.ts';
 import { logAdminAudit, logSecurityEvent, trackFailedAttemptSignal } from '../securityDb.ts';
+import {
+  createVideoUploadMiddleware,
+  getVideoRecordById,
+  normalizeBoolInt,
+  normalizeDeliveryMode,
+  normalizePreferredDelivery,
+  saveUploadedVideoFromMulter,
+  streamVideoWithRange,
+  toVideoAdminMeta,
+  toVideoPublicMeta,
+} from '../videosDb.ts';
 
 const TOKEN_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const TOKEN_SIGNING_KEY: string | Buffer =
@@ -892,8 +903,41 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
     return;
   }
 
-  const safeDownloadUrl = validateSafeUrl(row.video_url, false);
-  if (!safeDownloadUrl) {
+  const deliveryMode = normalizeDeliveryMode(row.delivery_mode, 'link');
+  const preferredDelivery = normalizePreferredDelivery(row.preferred_delivery, 'video');
+
+  let safeDownloadUrl = '';
+  if (deliveryMode === 'link' || deliveryMode === 'both') {
+    safeDownloadUrl = validateSafeUrl(row.video_url, false) || '';
+  }
+
+  let videoPayload: (ReturnType<typeof toVideoPublicMeta> & {
+    streamUrl: string;
+    downloadEndpointUrl: string;
+  }) | null = null;
+  if ((deliveryMode === 'video' || deliveryMode === 'both') && row.video_id) {
+    const db = getDb();
+    const videoRec = getVideoRecordById(db, row.video_id);
+    const meta = toVideoPublicMeta(videoRec);
+    if (videoRec && videoRec.store_category === 'free-store' && meta) {
+      const ft = signServerPayload(
+        {
+          purpose: 'free_video_code_access',
+          codeId: row.id,
+          videoId: videoRec.id,
+        },
+        4 * 60 * 60 * 1000
+      );
+      const q = `?ft=${encodeURIComponent(ft)}`;
+      videoPayload = {
+        ...meta,
+        streamUrl: `/api/get-free/free-videos/${row.id}/stream${q}`,
+        downloadEndpointUrl: `/api/get-free/free-videos/${row.id}/download${q}`,
+      };
+    }
+  }
+
+  if (!safeDownloadUrl && !videoPayload) {
     logFreeVideoDownloadAttempt({
       videoCode,
       matchedCodeId: row.id,
@@ -901,7 +945,7 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
     });
     res.status(400).json({
       ok: false,
-      error: 'This video link is currently unavailable.',
+      error: 'This video is currently unavailable.',
     });
     return;
   }
@@ -915,8 +959,71 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
   res.json({
     ok: true,
     code: row.code,
+    deliveryMode,
+    preferredDelivery,
     downloadUrl: safeDownloadUrl,
+    video: videoPayload,
   });
+});
+
+function handleFreeVideoStreamRequest(
+  req: express.Request,
+  res: express.Response,
+  asAttachment: boolean
+): void {
+  const codeId = parsePositiveId(req.params.codeId);
+  const rawFt = typeof req.query.ft === 'string' ? req.query.ft : '';
+  if (!codeId || !rawFt) {
+    res.status(401).json({ error: 'Valid FREE VIDEOS access token is required.' });
+    return;
+  }
+
+  const parsed = verifyServerPayload(rawFt, 'free_video_code_access');
+  if (!parsed || Number(parsed.codeId) !== codeId) {
+    res.status(403).json({ error: 'FREE VIDEOS access token has expired or is invalid.' });
+    return;
+  }
+
+  const row = findGetFreeVideoCodeById(codeId);
+  if (!row || row.is_active !== 1 || !row.video_id) {
+    res.status(404).json({ error: 'Video code is inactive or video unavailable.' });
+    return;
+  }
+
+  const deliveryMode = normalizeDeliveryMode(row.delivery_mode, 'link');
+  if (deliveryMode !== 'video' && deliveryMode !== 'both') {
+    res.status(404).json({ error: 'Direct video delivery is not enabled for this code.' });
+    return;
+  }
+
+  const record = getVideoRecordById(getDb(), row.video_id);
+  if (!record || record.store_category !== 'free-store' || record.id !== Number(parsed.videoId)) {
+    res.status(403).json({ error: 'Video does not match this FREE VIDEOS code.' });
+    return;
+  }
+
+  if (!asAttachment && record.playback_enabled !== 1) {
+    res.status(403).json({ error: 'Direct playback is disabled for this video.' });
+    return;
+  }
+  if (asAttachment && record.download_enabled !== 1) {
+    res.status(403).json({ error: 'Direct download is disabled for this video.' });
+    return;
+  }
+
+  streamVideoWithRange(req, res, {
+    record,
+    asAttachment,
+    downloadDisplayName: record.original_display_name || `${row.code}.mp4`,
+  });
+}
+
+getFreePublicRouter.get('/free-videos/:codeId/stream', (req, res) => {
+  handleFreeVideoStreamRequest(req, res, false);
+});
+
+getFreePublicRouter.get('/free-videos/:codeId/download', (req, res) => {
+  handleFreeVideoStreamRequest(req, res, true);
 });
 
 // ============================================================
@@ -1193,6 +1300,33 @@ getFreeAdminRouter.get('/video-codes', (_req, res) => {
   res.json({ codes });
 });
 
+getFreeAdminRouter.post(
+  '/video-codes/upload-video',
+  createVideoUploadMiddleware('free-store'),
+  (req, res) => {
+    try {
+      const db = getDb();
+      const record = saveUploadedVideoFromMulter(db, {
+        storeCategory: 'free-store',
+        file: req.file,
+        playbackEnabled: normalizeBoolInt(req.body?.playbackEnabled ?? req.body?.playback_enabled, 1),
+        downloadEnabled: normalizeBoolInt(req.body?.downloadEnabled ?? req.body?.download_enabled, 1),
+        preferredDelivery: normalizePreferredDelivery(
+          req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+          'video'
+        ),
+        deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+      });
+      res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload MP4 video file.',
+      });
+    }
+  }
+);
+
 getFreeAdminRouter.post('/video-codes', (req, res) => {
   const code = validateCodeText(req.body?.code);
   if (!code) {
@@ -1202,12 +1336,47 @@ getFreeAdminRouter.post('/video-codes', (req, res) => {
     return;
   }
 
-  const videoUrl = validateSafeUrl(String(req.body?.video_url ?? ''), false);
-  if (!videoUrl) {
+  const deliveryMode = normalizeDeliveryMode(
+    req.body?.delivery_mode ?? req.body?.deliveryMode,
+    'link'
+  );
+  const preferredDelivery = normalizePreferredDelivery(
+    req.body?.preferred_delivery ?? req.body?.preferredDelivery,
+    'video'
+  );
+  const rawVideoId = req.body?.video_id ?? req.body?.videoId;
+  const parsedVideoId =
+    rawVideoId !== undefined && rawVideoId !== null && rawVideoId !== ''
+      ? Number(rawVideoId)
+      : null;
+  const playbackEnabled = normalizeBoolInt(
+    req.body?.playback_enabled ?? req.body?.playbackEnabled,
+    1
+  );
+  const downloadEnabled = normalizeBoolInt(
+    req.body?.download_enabled ?? req.body?.downloadEnabled,
+    1
+  );
+
+  const rawUrl = String(req.body?.video_url ?? '').trim();
+  const videoUrl = validateSafeUrl(rawUrl, deliveryMode === 'video');
+  if (videoUrl === null || ((deliveryMode === 'link' || deliveryMode === 'both') && !videoUrl)) {
     res.status(400).json({
       error: 'Video URL must be a valid http:// or https:// URL.',
     });
     return;
+  }
+
+  const finalVideoId = deliveryMode === 'link' ? null : parsedVideoId;
+  if (deliveryMode === 'video' || deliveryMode === 'both') {
+    const db = getDb();
+    const rec = finalVideoId ? getVideoRecordById(db, finalVideoId) : undefined;
+    if (!rec || rec.store_category !== 'free-store') {
+      res.status(400).json({
+        error: 'Please upload a valid MP4 video (max 100 MB) for FREE VIDEOS.',
+      });
+      return;
+    }
   }
 
   const existing = findGetFreeVideoCodeByCode(code);
@@ -1222,6 +1391,11 @@ getFreeAdminRouter.post('/video-codes', (req, res) => {
   const created = createGetFreeVideoCode({
     code,
     video_url: videoUrl,
+    video_id: finalVideoId,
+    delivery_mode: deliveryMode,
+    preferred_delivery: preferredDelivery,
+    playback_enabled: playbackEnabled,
+    download_enabled: downloadEnabled,
     is_active: isActive,
   });
 
@@ -1249,12 +1423,43 @@ getFreeAdminRouter.put('/video-codes/:id', (req, res) => {
     return;
   }
 
-  const videoUrl = validateSafeUrl(String(req.body?.video_url ?? ''), false);
-  if (!videoUrl) {
+  const deliveryMode = normalizeDeliveryMode(
+    req.body?.delivery_mode ?? req.body?.deliveryMode,
+    normalizeDeliveryMode(existing.delivery_mode, 'link')
+  );
+  const preferredDelivery = normalizePreferredDelivery(
+    req.body?.preferred_delivery ?? req.body?.preferredDelivery,
+    normalizePreferredDelivery(existing.preferred_delivery, 'video')
+  );
+
+  const rawVideoIdProvided =
+    req.body?.video_id !== undefined || req.body?.videoId !== undefined;
+  const rawVideoId = req.body?.video_id ?? req.body?.videoId;
+  const requestedVideoId = rawVideoIdProvided
+    ? rawVideoId !== null && rawVideoId !== ''
+      ? Number(rawVideoId)
+      : null
+    : existing.video_id ?? null;
+
+  const rawUrl = req.body?.video_url !== undefined ? String(req.body.video_url ?? '').trim() : existing.video_url;
+  const videoUrl = validateSafeUrl(rawUrl, deliveryMode === 'video');
+  if (videoUrl === null || ((deliveryMode === 'link' || deliveryMode === 'both') && !videoUrl)) {
     res.status(400).json({
       error: 'Video URL must be a valid http:// or https:// URL.',
     });
     return;
+  }
+
+  const nextVideoId = deliveryMode === 'link' ? null : requestedVideoId;
+  if (deliveryMode === 'video' || deliveryMode === 'both') {
+    const db = getDb();
+    const rec = nextVideoId ? getVideoRecordById(db, nextVideoId) : undefined;
+    if (!rec || rec.store_category !== 'free-store') {
+      res.status(400).json({
+        error: 'Please upload a valid MP4 video (max 100 MB) for FREE VIDEOS.',
+      });
+      return;
+    }
   }
 
   const duplicate = findGetFreeVideoCodeByCode(code);
@@ -1272,9 +1477,23 @@ getFreeAdminRouter.put('/video-codes/:id', (req, res) => {
       ? 1
       : 0;
 
+  const playbackEnabled = normalizeBoolInt(
+    req.body?.playback_enabled ?? req.body?.playbackEnabled,
+    existing.video?.playback_enabled ?? 1
+  );
+  const downloadEnabled = normalizeBoolInt(
+    req.body?.download_enabled ?? req.body?.downloadEnabled,
+    existing.video?.download_enabled ?? 1
+  );
+
   const updated = updateGetFreeVideoCode(id, {
     code,
     video_url: videoUrl,
+    video_id: nextVideoId,
+    delivery_mode: deliveryMode,
+    preferred_delivery: preferredDelivery,
+    playback_enabled: playbackEnabled,
+    download_enabled: downloadEnabled,
     is_active: isActive,
   });
 

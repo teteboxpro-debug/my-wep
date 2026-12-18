@@ -22,7 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
-import type { FreeStoreUser, Language } from '../types';
+import type {
+  DeliveryMode,
+  FreeStoreUser,
+  Language,
+  PreferredDelivery,
+  VideoPublicMeta,
+} from '../types';
 import type { CloudStorageButtonItem, GetFreeSession } from './GetFreeEntrySection';
 import {
   GetFreeRewardsSection,
@@ -31,6 +37,7 @@ import {
 } from './GetFreeRewardsSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ProtectedFreeMedia } from './ProtectedFreeMedia';
+import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
 import { ScreenProtectionGuard } from './ScreenProtectionGuard';
 
 interface GetFreeContentPageProps {
@@ -113,7 +120,12 @@ export function GetFreeContentPage({
   const [successCopiedCode, setSuccessCopiedCode] = useState(false);
   const [verifyingSuccessDl, setVerifyingSuccessDl] = useState(false);
   const [successDlError, setSuccessDlError] = useState<string | null>(null);
-  const [successVerifiedUrl, setSuccessVerifiedUrl] = useState('');
+  const [successVerifiedDelivery, setSuccessVerifiedDelivery] = useState<{
+    deliveryMode: DeliveryMode;
+    preferredDelivery: PreferredDelivery;
+    downloadUrl: string;
+    video: (VideoPublicMeta & { streamUrl: string; downloadEndpointUrl: string }) | null;
+  } | null>(null);
 
   // Shared Sample Access Password & Per-Product Sample Modal state inside Points Shop
   const [sharedSamplePassword, setSharedSamplePassword] = useState(
@@ -892,7 +904,7 @@ export function GetFreeContentPage({
       setConfirmProduct(null);
       setSuccessDlCodeInput('');
       setSuccessDlError(null);
-      setSuccessVerifiedUrl('');
+      setSuccessVerifiedDelivery(null);
       setSuccessCopiedCode(false);
       setPurchasedSuccess(res.purchase);
       setRewardsRefreshSignal((v) => v + 1);
@@ -913,7 +925,10 @@ export function GetFreeContentPage({
     try {
       const res = await apiRequest<{
         ok: boolean;
-        resolved_download_url: string;
+        delivery_mode?: DeliveryMode;
+        preferred_delivery?: PreferredDelivery;
+        resolved_download_url?: string;
+        video?: (VideoPublicMeta & { streamUrl: string; downloadEndpointUrl: string }) | null;
       }>(
         `/api/get-free/points-store/purchases/${encodeURIComponent(
           purchasedSuccess.order_uid
@@ -924,24 +939,36 @@ export function GetFreeContentPage({
         }
       );
       const safeUrl = getSafeHttpUrl(res.resolved_download_url);
-      if (!safeUrl) {
+      const validVideo =
+        res.video && res.video.streamUrl && res.video.downloadEndpointUrl
+          ? res.video
+          : null;
+      if (!safeUrl && !validVideo) {
         setSuccessDlError(
           lang === 'ar'
-            ? 'رابط التنزيل غير متاح حالياً.'
+            ? 'رابط أو ملف التنزيل غير متاح حالياً.'
             : lang === 'ru'
-            ? 'Ссылка на скачивание временно недоступна.'
-            : 'Download destination URL is currently unavailable.'
+            ? 'Загрузка временно недоступна.'
+            : 'Download destination is currently unavailable.'
         );
         return;
       }
-      setSuccessVerifiedUrl(safeUrl);
-      const link = document.createElement('a');
-      link.href = safeUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      setSuccessVerifiedDelivery({
+        deliveryMode:
+          res.delivery_mode || (validVideo && safeUrl ? 'both' : validVideo ? 'video' : 'link'),
+        preferredDelivery: res.preferred_delivery || 'video',
+        downloadUrl: safeUrl,
+        video: validVideo,
+      });
+      if (safeUrl && !validVideo) {
+        const link = document.createElement('a');
+        link.href = safeUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
     } catch (err) {
       setSuccessDlError(
         err instanceof Error
@@ -1839,7 +1866,11 @@ export function GetFreeContentPage({
       {/* ==================== PURCHASE SUCCESS MODAL (PROTECTED DOWNLOAD CODE) ==================== */}
       {purchasedSuccess && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-[#5F4509]">
+          <div
+            className={`bg-[#FFF5F9] border-2 border-[#D4AF37] rounded-2xl w-full ${
+              successVerifiedDelivery?.video ? 'max-w-xl' : 'max-w-md'
+            } max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4 text-[#5F4509]`}
+          >
             <div className="flex items-center justify-between">
               <div className="inline-flex items-center gap-2 text-emerald-700 font-bold text-sm">
                 <CheckCircle2 className="w-5 h-5" />
@@ -1958,16 +1989,49 @@ export function GetFreeContentPage({
                 </span>
               </button>
 
-              {successVerifiedUrl && (
-                <a
-                  href={successVerifiedUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-emerald-400 bg-emerald-50 text-emerald-800 text-xs font-bold"
-                >
-                  <span>{lang === 'ar' ? 'فتح رابط التنزيل المباشر' : 'Open Verified Download Link'}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+              {successVerifiedDelivery && (
+                <div className="space-y-3 pt-1">
+                  {(() => {
+                    const linkBlock = successVerifiedDelivery.downloadUrl ? (
+                      <a
+                        href={successVerifiedDelivery.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-emerald-400 bg-emerald-50 text-emerald-800 text-xs font-bold"
+                      >
+                        <span>
+                          {lang === 'ar'
+                            ? 'فتح رابط التنزيل المباشر'
+                            : 'Open Verified Download Link'}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    ) : null;
+
+                    const videoBlock = successVerifiedDelivery.video ? (
+                      <ProtectedVideoPlayer
+                        video={successVerifiedDelivery.video}
+                        title={purchasedSuccess.product_name_snapshot}
+                        lang={lang}
+                      />
+                    ) : null;
+
+                    if (successVerifiedDelivery.preferredDelivery === 'link') {
+                      return (
+                        <>
+                          {linkBlock}
+                          {videoBlock}
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        {videoBlock}
+                        {linkBlock}
+                      </>
+                    );
+                  })()}
+                </div>
               )}
             </form>
           </div>

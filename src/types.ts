@@ -4,6 +4,34 @@ export type ContactType = 'telegram' | 'whatsapp' | 'email';
 
 export type AccountStage = 'new' | 'paid' | 'active' | 'rejected';
 
+export type DeliveryMode = 'link' | 'video' | 'both';
+export type PreferredDelivery = 'video' | 'link';
+export type VideoStoreCategory = 'vip-store' | 'free-store' | 'points-store';
+
+export interface VideoPublicMeta {
+  id: number;
+  displayName: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  playbackEnabled: boolean;
+  downloadEnabled: boolean;
+  streamUrl?: string;
+  downloadEndpointUrl?: string;
+}
+
+export interface VideoAdminMeta {
+  id: number;
+  store_category: VideoStoreCategory;
+  original_display_name: string;
+  file_size_bytes: number;
+  mime_type: string;
+  playback_enabled: number;
+  download_enabled: number;
+  preferred_delivery: PreferredDelivery;
+  delivery_mode: DeliveryMode;
+  uploaded_at: string;
+}
+
 export interface User {
   id: number;
   user_code: string;
@@ -83,6 +111,9 @@ export interface StoreFile {
   buy_link: string;
   has_sample_image: number;
   sample_image_count?: number;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  has_video?: number;
   created_at: string;
 }
 
@@ -172,6 +203,11 @@ export interface AdminFileRow {
   sample_image_count?: number;
   has_download_code: number;
   has_exact_product_code?: number;
+  video_id?: number | null;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  has_video?: number;
+  video?: VideoAdminMeta | null;
   created_at: string;
 }
 

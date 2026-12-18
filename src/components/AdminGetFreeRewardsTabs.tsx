@@ -17,7 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
-import type { Language } from '../types';
+import type {
+  DeliveryMode,
+  Language,
+  PreferredDelivery,
+  VideoAdminMeta,
+} from '../types';
+import { VideoDeliveryField } from './VideoDeliveryField';
 
 export type RewardsAdminSubTab = 'store' | 'ads' | 'users' | 'referrals';
 
@@ -37,6 +43,13 @@ interface AdminPointsProduct {
   points_price: number;
   download_url: string;
   download_code: string;
+  video_id?: number | null;
+  delivery_mode?: DeliveryMode;
+  preferred_delivery?: PreferredDelivery;
+  playback_enabled?: number;
+  download_enabled?: number;
+  has_video?: number;
+  video?: VideoAdminMeta | null;
   is_available: number;
   is_enabled: number;
   sample_slots: number[];
@@ -195,6 +208,13 @@ export function AdminGetFreeRewardsTabs({
   const [newPrice, setNewPrice] = useState('10');
   const [newDownloadUrl, setNewDownloadUrl] = useState('');
   const [newDownloadCode, setNewDownloadCode] = useState('');
+  const [newDeliveryMode, setNewDeliveryMode] = useState<DeliveryMode>('link');
+  const [newPreferredDelivery, setNewPreferredDelivery] =
+    useState<PreferredDelivery>('video');
+  const [newVideo, setNewVideo] = useState<VideoAdminMeta | null>(null);
+  const [newPlaybackEnabled, setNewPlaybackEnabled] = useState(true);
+  const [newDownloadEnabled, setNewDownloadEnabled] = useState(true);
+  const [newVideoUploading, setNewVideoUploading] = useState(false);
   const [newAvailable, setNewAvailable] = useState(true);
   const [newEnabled, setNewEnabled] = useState(true);
   const [newSlotFiles, setNewSlotFiles] = useState<{
@@ -205,6 +225,7 @@ export function AdminGetFreeRewardsTabs({
   const [creatingProduct, setCreatingProduct] = useState(false);
 
   const [editProduct, setEditProduct] = useState<AdminPointsProduct | null>(null);
+  const [editVideoUploading, setEditVideoUploading] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingSlotId, setUploadingSlotId] = useState<number | null>(null);
 
@@ -264,6 +285,24 @@ export function AdminGetFreeRewardsTabs({
 
   async function handleCreateProduct(e: React.FormEvent) {
     e.preventDefault();
+    if (newVideoUploading) return;
+    if ((newDeliveryMode === 'link' || newDeliveryMode === 'both') && !newDownloadUrl.trim()) {
+      notify(
+        'err',
+        tr(
+          'External download URL or delivery ref is required for the selected delivery option.',
+          'رابط التحميل الخارجي أو مرجع التسليم مطلوب لطريقة التسليم المختارة.'
+        )
+      );
+      return;
+    }
+    if ((newDeliveryMode === 'video' || newDeliveryMode === 'both') && !newVideo) {
+      notify(
+        'err',
+        tr('Please upload an MP4 video before creating.', 'يرجى رفع ملف فيديو MP4 قبل الإنشاء.')
+      );
+      return;
+    }
     setCreatingProduct(true);
     try {
       const res = await apiRequest<{ ok: boolean; product: { id: number } }>(
@@ -276,6 +315,11 @@ export function AdminGetFreeRewardsTabs({
             points_price: Number(newPrice),
             download_url: newDownloadUrl.trim(),
             download_code: newDownloadCode.trim(),
+            delivery_mode: newDeliveryMode,
+            preferred_delivery: newPreferredDelivery,
+            video_id: newDeliveryMode === 'link' ? null : (newVideo?.id ?? null),
+            playback_enabled: newPlaybackEnabled ? 1 : 0,
+            download_enabled: newDownloadEnabled ? 1 : 0,
             is_available: newAvailable ? 1 : 0,
             is_enabled: newEnabled ? 1 : 0,
           },
@@ -298,6 +342,11 @@ export function AdminGetFreeRewardsTabs({
       setNewPrice('10');
       setNewDownloadUrl('');
       setNewDownloadCode('');
+      setNewDeliveryMode('link');
+      setNewPreferredDelivery('video');
+      setNewVideo(null);
+      setNewPlaybackEnabled(true);
+      setNewDownloadEnabled(true);
       setNewAvailable(true);
       setNewEnabled(true);
       setNewSlotFiles({ slot1: null, slot2: null, slot3: null });
@@ -317,7 +366,25 @@ export function AdminGetFreeRewardsTabs({
 
   async function handleSaveEditProduct(e: React.FormEvent) {
     e.preventDefault();
-    if (!editProduct) return;
+    if (!editProduct || editVideoUploading) return;
+    const mode = editProduct.delivery_mode || (editProduct.video ? 'video' : 'link');
+    if ((mode === 'link' || mode === 'both') && !editProduct.download_url.trim()) {
+      notify(
+        'err',
+        tr(
+          'External download URL or delivery ref is required for the selected delivery option.',
+          'رابط التحميل الخارجي أو مرجع التسليم مطلوب لطريقة التسليم المختارة.'
+        )
+      );
+      return;
+    }
+    if ((mode === 'video' || mode === 'both') && !editProduct.video) {
+      notify(
+        'err',
+        tr('Please upload an MP4 video before saving.', 'يرجى رفع ملف فيديو MP4 قبل الحفظ.')
+      );
+      return;
+    }
     setSavingProduct(true);
     try {
       await apiRequest(`/api/admin/get-free/rewards/products/${editProduct.id}`, {
@@ -328,6 +395,13 @@ export function AdminGetFreeRewardsTabs({
           points_price: Number(editProduct.points_price),
           download_url: editProduct.download_url.trim(),
           download_code: (editProduct.download_code || '').trim(),
+          delivery_mode: mode,
+          preferred_delivery: editProduct.preferred_delivery || 'video',
+          video_id: mode === 'link' ? null : (editProduct.video?.id ?? null),
+          playback_enabled:
+            editProduct.playback_enabled !== undefined ? editProduct.playback_enabled : 1,
+          download_enabled:
+            editProduct.download_enabled !== undefined ? editProduct.download_enabled : 1,
           is_available: editProduct.is_available === 1 ? 1 : 0,
           is_enabled: editProduct.is_enabled === 1 ? 1 : 0,
         },
@@ -610,7 +684,7 @@ export function AdminGetFreeRewardsTabs({
             </h2>
 
             <form onSubmit={handleCreateProduct} className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                     {tr('Product Name', 'اسم المنتج')}
@@ -654,20 +728,29 @@ export function AdminGetFreeRewardsTabs({
                     className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg text-[#5F4509]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    {tr('Download URL or Bot Ref', 'رابط التحميل أو رمز البوت')}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newDownloadUrl}
-                    onChange={(e) => setNewDownloadUrl(e.target.value)}
-                    placeholder="https://... or short delivery ref"
-                    className="w-full px-3 py-2 text-sm border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-                  />
-                </div>
               </div>
+
+              <VideoDeliveryField
+                uploadEndpoint="/api/admin/get-free/rewards/products/upload-video"
+                maxSizeMb={100}
+                deliveryMode={newDeliveryMode}
+                onDeliveryModeChange={setNewDeliveryMode}
+                preferredDelivery={newPreferredDelivery}
+                onPreferredDeliveryChange={setNewPreferredDelivery}
+                externalUrl={newDownloadUrl}
+                onExternalUrlChange={setNewDownloadUrl}
+                externalUrlLabel={tr('Download URL or Bot Ref', 'رابط التحميل أو رمز البوت')}
+                externalUrlPlaceholder="https://... or short delivery ref"
+                externalUrlType="text"
+                video={newVideo}
+                onVideoChange={setNewVideo}
+                playbackEnabled={newPlaybackEnabled}
+                onPlaybackEnabledChange={setNewPlaybackEnabled}
+                downloadEnabled={newDownloadEnabled}
+                onDownloadEnabledChange={setNewDownloadEnabled}
+                onUploadBusyChange={setNewVideoUploading}
+                lang={lang}
+              />
 
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
@@ -724,12 +807,16 @@ export function AdminGetFreeRewardsTabs({
 
                 <button
                   type="submit"
-                  disabled={creatingProduct}
+                  disabled={creatingProduct || newVideoUploading}
                   className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold uppercase cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>
-                    {creatingProduct ? tr('Creating...', 'جارٍ الإنشاء...') : tr('Create Product', 'إنشاء المنتج')}
+                    {newVideoUploading
+                      ? tr('Uploading video...', 'جارٍ رفع الفيديو...')
+                      : creatingProduct
+                      ? tr('Creating...', 'جارٍ الإنشاء...')
+                      : tr('Create Product', 'إنشاء المنتج')}
                   </span>
                 </button>
               </div>
@@ -781,16 +868,43 @@ export function AdminGetFreeRewardsTabs({
                           <span>{tr('Download Code:', 'رمز التنزيل:')}</span>
                           <span>{prod.download_code || tr('Not Set', 'غير مضبوط')}</span>
                         </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#DFD2B2] font-semibold text-[#7A5B11]">
+                          {(prod.delivery_mode || (prod.video ? 'video' : 'link')) === 'both'
+                            ? tr('MP4 + Link', 'فيديو + رابط')
+                            : (prod.delivery_mode || (prod.video ? 'video' : 'link')) === 'video'
+                            ? tr('Direct MP4', 'فيديو MP4 مباشر')
+                            : tr('External Link', 'رابط خارجي')}
+                        </span>
+                        {prod.video && (
+                          <span className="font-mono-tabular text-[#5F4509]">
+                            {prod.video.original_display_name} (
+                            {(prod.video.file_size_bytes / (1024 * 1024)).toFixed(1)} MB)
+                          </span>
+                        )}
                       </div>
-                      <p className="text-[11px] text-[#9A7B2C] font-mono-tabular mt-1 break-all">
-                        {tr('Download:', 'التحميل:')} {prod.download_url}
-                      </p>
+                      {prod.download_url && (
+                        <p className="text-[11px] text-[#9A7B2C] font-mono-tabular mt-1 break-all">
+                          {tr('Download:', 'التحميل:')} {prod.download_url}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setEditProduct({ ...prod })}
+                        onClick={() =>
+                          setEditProduct({
+                            ...prod,
+                            delivery_mode: prod.delivery_mode || (prod.video ? 'video' : 'link'),
+                            preferred_delivery: prod.preferred_delivery || 'video',
+                            playback_enabled: prod.video
+                              ? prod.video.playback_enabled
+                              : prod.playback_enabled ?? 1,
+                            download_enabled: prod.video
+                              ? prod.video.download_enabled
+                              : prod.download_enabled ?? 1,
+                          })
+                        }
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
@@ -1417,7 +1531,7 @@ export function AdminGetFreeRewardsTabs({
       {/* Edit Product Modal */}
       {editProduct && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg p-6 shadow-xl space-y-4">
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-[#7A5B11]">
                 {tr('Edit Points Product', 'تعديل منتج النقاط')}
@@ -1481,20 +1595,71 @@ export function AdminGetFreeRewardsTabs({
                   className="w-full px-3 py-2 text-sm font-mono-tabular border border-[#DFD2B2] rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                  {tr('Download URL / Delivery Ref', 'رابط التحميل / رمز البوت')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editProduct.download_url}
-                  onChange={(e) =>
-                    setEditProduct((p) => (p ? { ...p, download_url: e.target.value } : null))
-                  }
-                  className="w-full px-3 py-2 text-sm border border-[#DFD2B2] rounded-lg"
-                />
-              </div>
+
+              <VideoDeliveryField
+                uploadEndpoint="/api/admin/get-free/rewards/products/upload-video"
+                maxSizeMb={100}
+                deliveryMode={
+                  editProduct.delivery_mode || (editProduct.video ? 'video' : 'link')
+                }
+                onDeliveryModeChange={(delivery_mode) =>
+                  setEditProduct((p) => (p ? { ...p, delivery_mode } : null))
+                }
+                preferredDelivery={editProduct.preferred_delivery || 'video'}
+                onPreferredDeliveryChange={(preferred_delivery) =>
+                  setEditProduct((p) => (p ? { ...p, preferred_delivery } : null))
+                }
+                externalUrl={editProduct.download_url || ''}
+                onExternalUrlChange={(download_url) =>
+                  setEditProduct((p) => (p ? { ...p, download_url } : null))
+                }
+                externalUrlLabel={tr('Download URL / Delivery Ref', 'رابط التحميل / رمز البوت')}
+                externalUrlPlaceholder="https://... or short delivery ref"
+                externalUrlType="text"
+                video={editProduct.video || null}
+                onVideoChange={(video) =>
+                  setEditProduct((p) => (p ? { ...p, video } : null))
+                }
+                playbackEnabled={
+                  editProduct.video
+                    ? editProduct.video.playback_enabled === 1
+                    : editProduct.playback_enabled !== 0
+                }
+                onPlaybackEnabledChange={(enabled) =>
+                  setEditProduct((p) =>
+                    p
+                      ? {
+                          ...p,
+                          playback_enabled: enabled ? 1 : 0,
+                          video: p.video
+                            ? { ...p.video, playback_enabled: enabled ? 1 : 0 }
+                            : p.video,
+                        }
+                      : null
+                  )
+                }
+                downloadEnabled={
+                  editProduct.video
+                    ? editProduct.video.download_enabled === 1
+                    : editProduct.download_enabled !== 0
+                }
+                onDownloadEnabledChange={(enabled) =>
+                  setEditProduct((p) =>
+                    p
+                      ? {
+                          ...p,
+                          download_enabled: enabled ? 1 : 0,
+                          video: p.video
+                            ? { ...p.video, download_enabled: enabled ? 1 : 0 }
+                            : p.video,
+                        }
+                      : null
+                  )
+                }
+                onUploadBusyChange={setEditVideoUploading}
+                lang={lang}
+              />
+
               <div>
                 <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
                   {tr('Description', 'الوصف')}
@@ -1544,10 +1709,14 @@ export function AdminGetFreeRewardsTabs({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingProduct}
-                  className="px-4 py-2 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+                  disabled={savingProduct || editVideoUploading}
+                  className="px-4 py-2 rounded-lg bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
-                  {savingProduct ? tr('Saving...', 'جارٍ الحفظ...') : tr('Save Changes', 'حفظ التغييرات')}
+                  {editVideoUploading
+                    ? tr('Uploading video...', 'جارٍ رفع الفيديو...')
+                    : savingProduct
+                    ? tr('Saving...', 'جارٍ الحفظ...')
+                    : tr('Save Changes', 'حفظ التغييرات')}
                 </button>
               </div>
             </form>
