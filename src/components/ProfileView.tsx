@@ -191,18 +191,20 @@ export function ProfileView({
         </dl>
 
         <div className="pt-4 border-t border-[#EFE7D4] flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setShowChangeForm((v) => !v);
-              setError(null);
-              setSuccess(false);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>{t.changePassword}</span>
-          </button>
+          {user.has_password && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowChangeForm((v) => !v);
+                setError(null);
+                setSuccess(false);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>{t.changePassword}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -216,7 +218,7 @@ export function ProfileView({
       </section>
 
       {/* Change Password Form */}
-      {showChangeForm && (
+      {user.has_password && showChangeForm && (
         <section className="bg-white border border-[#E8DFC8] rounded-xl p-6">
           <h3 className="text-base font-bold text-[#7A5B11] mb-4">{t.changePassword}</h3>
           <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">

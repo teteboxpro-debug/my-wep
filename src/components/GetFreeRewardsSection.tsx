@@ -19,11 +19,10 @@ import {
   RefreshCw,
   ShoppingBag,
   UserCheck,
-  UserPlus,
   Users,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api';
-import type { ContactType, FreeStoreUser, Language } from '../types';
+import type { FreeStoreUser, Language } from '../types';
 import { getDeviceRegistrationPayload } from '../utils/deviceIdentity';
 
 export interface RewardsProfile {
@@ -439,7 +438,6 @@ function buildSupportPrefillHref(baseUrl: string, userCode: string): string {
 export function GetFreeRewardsSection({
   lang,
   currentFreeUser,
-  pendingReferralCode = '',
   fallbackSupportContactUrl = '',
   fallbackRequestAccessEnabled = false,
   refreshSignal = 0,
@@ -449,26 +447,12 @@ export function GetFreeRewardsSection({
 }: GetFreeRewardsSectionProps) {
   const t = COPY_MAP[lang];
 
-  // Auth box state when not logged in
-  const [authTab, setAuthTab] = useState<'login' | 'register'>(
-    pendingReferralCode ? 'register' : 'login'
-  );
+  // Auth box state when not logged in (Sign In only — registration UI removed)
   const [loginId, setLoginId] = useState('');
   const [loginPwd, setLoginPwd] = useState('');
   const [showLoginPwd, setShowLoginPwd] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-
-  const [regContactType, setRegContactType] = useState<ContactType>('telegram');
-  const [regContactValue, setRegContactValue] = useState('');
-  const [regUsername, setRegUsername] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPwd, setRegConfirmPwd] = useState('');
-  const [regReferralCode, setRegReferralCode] = useState(pendingReferralCode);
-  const [regAppVerifyCode, setRegAppVerifyCode] = useState('');
-  const [appVerificationRequired, setAppVerificationRequired] = useState(false);
-  const [telegramBotUrl, setTelegramBotUrl] = useState('');
-  const [showRegPwd, setShowRegPwd] = useState(false);
 
   // Rewards state when authenticated
   const [activeSubTab, setActiveSubTab] = useState<'earn' | 'purchases'>('earn');
@@ -507,27 +491,6 @@ export function GetFreeRewardsSection({
       if (!silent) setLoadingOverview(false);
     }
   }, [currentFreeUser]);
-
-  useEffect(() => {
-    let active = true;
-    apiRequest<{
-      ok: boolean;
-      app_verification_required?: boolean;
-      telegram_bot_url?: string;
-    }>('/api/get-free/auth/config')
-      .then((res) => {
-        if (active) {
-          setAppVerificationRequired(Boolean(res.app_verification_required));
-          setTelegramBotUrl(getSafeHttpUrl(res.telegram_bot_url));
-        }
-      })
-      .catch(() => {
-        // Ignore transient config fetch error
-      });
-    return () => {
-      active = false;
-    };
-  }, [refreshSignal]);
 
   useEffect(() => {
     if (currentFreeUser) {
@@ -575,50 +538,6 @@ export function GetFreeRewardsSection({
       onFreeUserAuthenticated(res.user);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
-    } finally {
-      setAuthLoading(false);
-    }
-  }
-
-  async function handleRegister(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthError(null);
-
-    if (regPassword !== regConfirmPwd) {
-      setAuthError(
-        lang === 'ar'
-          ? 'كلمتا المرور غير متطابقتين.'
-          : lang === 'ru'
-          ? 'Пароли не совпадают.'
-          : 'Passwords do not match.'
-      );
-      return;
-    }
-
-    setAuthLoading(true);
-    try {
-      const deviceSignals = await getDeviceRegistrationPayload();
-      const res = await apiRequest<{ ok: boolean; user: FreeStoreUser }>('/api/get-free/auth/register', {
-        method: 'POST',
-        body: {
-          contactType: regContactType,
-          contactValue: regContactValue.trim(),
-          username: regUsername.trim(),
-          password: regPassword,
-          confirmPassword: regConfirmPwd,
-          clientDeviceId: deviceSignals.clientDeviceId,
-          browserFingerprint: deviceSignals.browserFingerprint,
-          ...(regReferralCode.trim() ? { referralCode: regReferralCode.trim() } : {}),
-          ...(appVerificationRequired
-            ? {
-                appRegistrationCode: regAppVerifyCode.trim(),
-              }
-            : {}),
-        },
-      });
-      onFreeUserAuthenticated(res.user);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setAuthLoading(false);
     }
@@ -761,277 +680,67 @@ export function GetFreeRewardsSection({
           )}
         </div>
 
-        {/* Unauthenticated Sign In / Create Free Account Card */}
+        {/* Unauthenticated Sign In Card */}
         {!currentFreeUser && (
           <div className="rounded-xl bg-white text-[#5F4509] border border-[#D4AF37]/60 p-4 sm:p-5 space-y-4">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setAuthTab('login');
-                }}
-                className={`py-2 px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  authTab === 'login'
-                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
-                    : 'bg-[#FFF7FA] text-[#7A5B11] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
-                }`}
-              >
-                <LogIn className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.signInTab}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setAuthTab('register');
-                }}
-                className={`py-2 px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  authTab === 'register'
-                    ? 'bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] text-[#1A1200] border-[#D4AF37] shadow-xs'
-                    : 'bg-[#FFF7FA] text-[#7A5B11] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
-                }`}
-              >
-                <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.createTab}</span>
-              </button>
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#7A5B11]">
+              <LogIn className="w-3.5 h-3.5 shrink-0 text-[#C69316]" />
+              <span>{t.signInTab}</span>
             </div>
 
-            {authTab === 'login' ? (
-              <form onSubmit={handleSignIn} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    {t.identifierLabel}
-                  </label>
+            <form onSubmit={handleSignIn} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {t.identifierLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={loginId}
+                  onChange={(e) => setLoginId(e.target.value)}
+                  placeholder={t.identifierPlaceholder}
+                  className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {t.password}
+                </label>
+                <div className="relative">
                   <input
-                    type="text"
+                    type={showLoginPwd ? 'text' : 'password'}
                     required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={loginId}
-                    onChange={(e) => setLoginId(e.target.value)}
-                    placeholder={t.identifierPlaceholder}
-                    className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] placeholder:text-[#B59B5C] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                    value={loginPwd}
+                    onChange={(e) => setLoginPwd(e.target.value)}
+                    className="w-full ps-3.5 pe-10 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPwd((v) => !v)}
+                    className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
+                  >
+                    {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    {t.password}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showLoginPwd ? 'text' : 'password'}
-                      required
-                      value={loginPwd}
-                      onChange={(e) => setLoginPwd(e.target.value)}
-                      className="w-full ps-3.5 pe-10 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowLoginPwd((v) => !v)}
-                      className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
-                    >
-                      {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+              </div>
+
+              {authError && (
+                <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
+                  {authError}
                 </div>
+              )}
 
-                {authError && (
-                  <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
-                    {authError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer"
-                >
-                  {authLoading ? '...' : t.signInBtn}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleRegister} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    {t.contactMethod}
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['telegram', 'whatsapp', 'email'] as ContactType[]).map((ct) => (
-                      <button
-                        key={ct}
-                        type="button"
-                        onClick={() => {
-                          setRegContactType(ct);
-                          setAuthError(null);
-                        }}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-bold border cursor-pointer ${
-                          regContactType === ct
-                            ? 'bg-gradient-to-r from-[#C69316] to-[#E5B83B] text-[#1A1200] border-[#D4AF37]'
-                            : 'bg-[#FFF7FA] text-[#8C6D1F] border-[#D4AF37]/50 hover:bg-[#FFF0F6]'
-                        }`}
-                      >
-                        {ct === 'telegram' ? t.telegram : ct === 'whatsapp' ? t.whatsapp : t.email}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      {regContactType === 'telegram'
-                        ? t.telegram
-                        : regContactType === 'whatsapp'
-                        ? t.whatsapp
-                        : t.email}
-                    </label>
-                    <input
-                      type={
-                        regContactType === 'email'
-                          ? 'email'
-                          : regContactType === 'whatsapp'
-                          ? 'tel'
-                          : 'text'
-                      }
-                      required
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={regContactValue}
-                      onChange={(e) => setRegContactValue(e.target.value)}
-                      placeholder={
-                        regContactType === 'telegram'
-                          ? '@username'
-                          : regContactType === 'whatsapp'
-                          ? '+966501234567'
-                          : 'name@example.com'
-                      }
-                      className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      {t.usernameOpt}
-                    </label>
-                    <input
-                      type="text"
-                      value={regUsername}
-                      onChange={(e) => setRegUsername(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      {t.password}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showRegPwd ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={regPassword}
-                        onChange={(e) => setRegPassword(e.target.value)}
-                        className="w-full ps-3.5 pe-10 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowRegPwd((v) => !v)}
-                        className="absolute top-1/2 -translate-y-1/2 end-3 text-[#A68942] hover:text-[#7A5B11] cursor-pointer"
-                      >
-                        {showRegPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                      {t.confirmPassword}
-                    </label>
-                    <input
-                      type={showRegPwd ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      value={regConfirmPwd}
-                      onChange={(e) => setRegConfirmPwd(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                    {t.referralCodeOpt}
-                  </label>
-                  <input
-                    type="text"
-                    value={regReferralCode}
-                    onChange={(e) => setRegReferralCode(e.target.value)}
-                    placeholder="FSRXXXXXXX"
-                    className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-[#FFF7FA] border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                  />
-                </div>
-
-                {appVerificationRequired && (
-                  <div className="p-3.5 rounded-xl border border-[#D4AF37] bg-[#FCFBF7] space-y-3">
-                    <p className="text-[11px] font-medium text-[#7A5B11] leading-relaxed">
-                      {t.appVerifyNotice}
-                    </p>
-                    {telegramBotUrl ? (
-                      <a
-                        href={telegramBotUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full py-2.5 px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-display text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <KeyRound className="w-4 h-4 shrink-0" />
-                        <span>{t.getFreeRegCodeBtn}</span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      </a>
-                    ) : (
-                      <p className="text-[11px] font-semibold text-amber-700">
-                        {t.botNotConfiguredNote}
-                      </p>
-                    )}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
-                        {t.appVerifyCodeReq}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        value={regAppVerifyCode}
-                        onChange={(e) => setRegAppVerifyCode(e.target.value)}
-                        placeholder={t.appVerifyCodePlaceholder}
-                        className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#D4AF37]/70 rounded-xl text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {authError && (
-                  <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-medium">
-                    {authError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer"
-                >
-                  {authLoading ? '...' : t.createBtn}
-                </button>
-              </form>
-            )}
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#C69316] via-[#E5B83B] to-[#C69316] hover:from-[#B48410] hover:via-[#D4A629] hover:to-[#B48410] disabled:opacity-60 text-[#1A1200] font-display text-xs sm:text-sm font-bold tracking-wider uppercase border border-[#D4AF37] shadow-xs cursor-pointer"
+              >
+                {authLoading ? '...' : t.signInBtn}
+              </button>
+            </form>
           </div>
         )}
 

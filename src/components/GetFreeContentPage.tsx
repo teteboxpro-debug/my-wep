@@ -31,6 +31,7 @@ import {
 } from './GetFreeRewardsSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ProtectedFreeMedia } from './ProtectedFreeMedia';
+import { ScreenProtectionGuard } from './ScreenProtectionGuard';
 
 interface GetFreeContentPageProps {
   lang: Language;
@@ -44,6 +45,7 @@ interface GetFreeContentPageProps {
 }
 
 const SAMPLE_SESSION_STORAGE_KEY = 'etebox_fs_sample_session_v1';
+const POINTS_SHOP_SAMPLE_STORAGE_KEY = 'etebox_gf_sample_timer_v1';
 
 function getSafeHttpUrl(raw?: string | null): string {
   const trimmed = (raw || '').trim();
@@ -133,6 +135,11 @@ export function GetFreeContentPage({
     {}
   );
   const [productSampleActiveSlotIdx, setProductSampleActiveSlotIdx] = useState(0);
+  const [productSampleToken, setProductSampleToken] = useState('');
+  const [productSampleDeadlineMs, setProductSampleDeadlineMs] = useState<number>(0);
+  const [productSampleRemainingSec, setProductSampleRemainingSec] = useState<number>(0);
+  const [productSampleExpiredNotice, setProductSampleExpiredNotice] = useState<string | null>(null);
+  const restoredPointsSampleRef = useRef(false);
 
   // Separate Temporary 15-Second Sample Viewing Session state (kept compatible if triggered)
   const [sampleModalOpen, setSampleModalOpen] = useState(false);
@@ -518,7 +525,52 @@ export function GetFreeContentPage({
     }
   }
 
+  const clearPointsShopSampleTimer = useCallback(() => {
+    setProductSampleToken('');
+    setProductSampleDeadlineMs(0);
+    setProductSampleRemainingSec(0);
+    setProductSampleUnlocked(false);
+    setProductSampleSignedUrls({});
+    setProductSampleActiveSlotIdx(0);
+    setSampleLightbox(null);
+    try {
+      window.sessionStorage.removeItem(POINTS_SHOP_SAMPLE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const expirePointsShopSample = useCallback(
+    async (dueToTimeout: boolean) => {
+      const tokenToExpire = productSampleToken;
+      clearPointsShopSampleTimer();
+      setActiveSampleProduct(null);
+      setSubView('points-shop');
+      if (dueToTimeout) {
+        setProductSampleExpiredNotice(
+          lang === 'ar'
+            ? 'انتهت مدة عرض العينة (15 ثانية).'
+            : lang === 'ru'
+            ? 'Время просмотра образца (15 секунд) истекло.'
+            : 'Your 15-second sample preview has ended.'
+        );
+      }
+      if (tokenToExpire) {
+        try {
+          await apiRequest('/api/get-free/points-store/samples-session/expire', {
+            method: 'POST',
+            body: { samplesToken: tokenToExpire },
+          });
+        } catch {
+          // best effort revocation
+        }
+      }
+    },
+    [clearPointsShopSampleTimer, lang, productSampleToken]
+  );
+
   function openProductSampleModal(product: PointsStoreProduct) {
+    setProductSampleExpiredNotice(null);
     setActiveSampleProduct(product);
     setProductSamplePassword('');
     setShowProductSamplePwd(false);
@@ -526,19 +578,123 @@ export function GetFreeContentPage({
     setProductSampleUnlocked(false);
     setProductSampleSignedUrls({});
     setProductSampleActiveSlotIdx(0);
+    setProductSampleToken('');
+    setProductSampleDeadlineMs(0);
+    setProductSampleRemainingSec(0);
     setSampleLightbox(null);
   }
 
   function closeProductSampleModal() {
-    setActiveSampleProduct(null);
-    setProductSamplePassword('');
-    setShowProductSamplePwd(false);
-    setProductSampleError(null);
-    setProductSampleUnlocked(false);
-    setProductSampleSignedUrls({});
-    setProductSampleActiveSlotIdx(0);
-    setSampleLightbox(null);
+    void expirePointsShopSample(false);
   }
+
+  // Restore active 15s Points Shop product sample across reload without resetting timer
+  useEffect(() => {
+    if (restoredPointsSampleRef.current || pointsProducts.length === 0) return;
+    let storedRaw = '';
+    try {
+      storedRaw = window.sessionStorage.getItem(POINTS_SHOP_SAMPLE_STORAGE_KEY) || '';
+    } catch {
+      storedRaw = '';
+    }
+    if (!storedRaw) {
+      restoredPointsSampleRef.current = true;
+      return;
+    }
+
+    let parsed: {
+      productId?: number;
+      samplesToken?: string;
+      samplesGuard?: string;
+      deadlineMs?: number;
+    } = {};
+    try {
+      parsed = JSON.parse(storedRaw) as typeof parsed;
+    } catch {
+      restoredPointsSampleRef.current = true;
+      clearPointsShopSampleTimer();
+      return;
+    }
+
+    restoredPointsSampleRef.current = true;
+    if (
+      !parsed.productId ||
+      !parsed.samplesToken ||
+      !parsed.samplesGuard ||
+      !parsed.deadlineMs ||
+      parsed.deadlineMs <= Date.now()
+    ) {
+      clearPointsShopSampleTimer();
+      return;
+    }
+
+    const matchedProduct = pointsProducts.find((p) => p.id === parsed.productId);
+    if (!matchedProduct) {
+      clearPointsShopSampleTimer();
+      return;
+    }
+
+    void apiRequest<{
+      ok: boolean;
+      valid: boolean;
+      expired: boolean;
+      remainingMs: number;
+      signedUrls?: Record<string, string>;
+    }>('/api/get-free/points-store/samples-session/status', {
+      method: 'POST',
+      headers: {
+        'X-Get-Free-Token': session.token,
+        'X-Points-Samples-Token': parsed.samplesToken,
+      },
+      body: {
+        token: session.token,
+        samplesToken: parsed.samplesToken,
+        samplesGuard: parsed.samplesGuard,
+      },
+    })
+      .then((res) => {
+        if (!res.valid || res.remainingMs <= 0) {
+          clearPointsShopSampleTimer();
+          return;
+        }
+        const remaining = Math.min(15_000, Math.max(1_000, Number(res.remainingMs)));
+        const scopedUrls: Record<string, string> = {};
+        for (const slot of matchedProduct.sample_slots) {
+          const key = `${matchedProduct.id}:${slot}`;
+          if (res.signedUrls?.[key]) {
+            scopedUrls[key] = res.signedUrls[key];
+          }
+        }
+        setSubView('points-shop');
+        setActiveSampleProduct(matchedProduct);
+        setProductSampleSignedUrls(scopedUrls);
+        setProductSampleToken(parsed.samplesToken || '');
+        setProductSampleDeadlineMs(Date.now() + remaining);
+        setProductSampleRemainingSec(Math.ceil(remaining / 1000));
+        setProductSampleUnlocked(true);
+      })
+      .catch(() => {
+        clearPointsShopSampleTimer();
+      });
+  }, [clearPointsShopSampleTimer, pointsProducts, session.token]);
+
+  // Strict 15-second live countdown for Points Shop product sample modal
+  useEffect(() => {
+    if (!productSampleUnlocked || !productSampleDeadlineMs) return;
+
+    const tick = () => {
+      const remainingMs = productSampleDeadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        void expirePointsShopSample(true);
+        return;
+      }
+      setProductSampleRemainingSec(Math.max(1, Math.ceil(remainingMs / 1000)));
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 200);
+    return () => window.clearInterval(interval);
+  }, [expirePointsShopSample, productSampleDeadlineMs, productSampleUnlocked]);
 
   async function handleSubmitProductSamplePassword(e: React.FormEvent) {
     e.preventDefault();
@@ -557,11 +713,15 @@ export function GetFreeContentPage({
 
     setProductSampleVerifying(true);
     setProductSampleError(null);
+    setProductSampleExpiredNotice(null);
     try {
       const targetId = activeSampleProduct.id;
       const res = await apiRequest<{
         ok: boolean;
         productId?: number | null;
+        samplesToken?: string;
+        samplesGuard?: string;
+        remainingMs?: number;
         signedUrls?: Record<string, string>;
       }>('/api/get-free/points-store/verify-samples-code', {
         method: 'POST',
@@ -583,10 +743,32 @@ export function GetFreeContentPage({
         }
       }
 
+      const remaining = Math.min(15_000, Math.max(1_000, Number(res.remainingMs || 15_000)));
+      const deadline = Date.now() + remaining;
+
       setProductSampleSignedUrls(scopedUrls);
+      setProductSampleToken(res.samplesToken || '');
+      setProductSampleDeadlineMs(deadline);
+      setProductSampleRemainingSec(Math.ceil(remaining / 1000));
       setProductSampleUnlocked(true);
       setProductSamplePassword('');
       setProductSampleActiveSlotIdx(0);
+
+      if (res.samplesToken && res.samplesGuard) {
+        try {
+          window.sessionStorage.setItem(
+            POINTS_SHOP_SAMPLE_STORAGE_KEY,
+            JSON.stringify({
+              productId: targetId,
+              samplesToken: res.samplesToken,
+              samplesGuard: res.samplesGuard,
+              deadlineMs: deadline,
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
     } catch (err) {
       setProductSampleUnlocked(false);
       setProductSampleSignedUrls({});
@@ -603,7 +785,7 @@ export function GetFreeContentPage({
 
   async function handleOpenPointsShopPage() {
     setSubView('points-shop');
-    closeProductSampleModal();
+    setProductSampleExpiredNotice(null);
     await Promise.all([fetchShopCatalogAndBalance(), fetchSharedSampleInfo()]);
   }
 
@@ -802,7 +984,8 @@ export function GetFreeContentPage({
     shopBalance !== null ? shopBalance : currentFreeUser?.points_balance ?? 0;
 
   return (
-    <div className="min-h-screen bg-[#FFF8FB] text-[#5F4509] flex flex-col">
+    <ScreenProtectionGuard lang={lang}>
+      <div className="min-h-screen bg-[#FFF8FB] text-[#5F4509] flex flex-col">
       {/* Compact Sticky Header */}
       <header
         dir="ltr"
@@ -1075,14 +1258,30 @@ export function GetFreeContentPage({
               </div>
             </div>
 
+            {productSampleExpiredNotice && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-[#D4AF37] text-xs font-bold text-[#7A5B11] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#C69316] shrink-0" />
+                  <span>{productSampleExpiredNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProductSampleExpiredNotice(null)}
+                  className="p-1 text-[#8C6D1F] hover:text-[#5F4509] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {!currentFreeUser && (
               <div className="p-3 rounded-xl bg-white border border-[#D4AF37]/50 text-xs text-[#7A5B11] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {lang === 'ar'
-                    ? 'يمكنك تصفح جميع المنتجات هنا. لإتمام الشراء بالنقاط يرجى تسجيل الدخول أو إنشاء حساب في بوابة المتجر المجاني.'
+                    ? 'يمكنك تصفح جميع المنتجات هنا. لإتمام الشراء بالنقاط يرجى تسجيل الدخول إلى حسابك في بوابة المتجر المجاني.'
                     : lang === 'ru'
                     ? 'Вы можете просматривать товары. Для оплаты баллами войдите в свой аккаунт FREE STORE.'
-                    : 'Browse available products below. Sign in or create a FREE STORE account on the portal to spend points.'}
+                    : 'Browse available products below. Sign in to your FREE STORE account on the portal to spend points.'}
                 </span>
                 <button
                   type="button"
@@ -1935,6 +2134,37 @@ export function GetFreeContentPage({
 
                 return (
                   <div className="space-y-3">
+                    {productSampleRemainingSec > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-[#D4AF37] text-xs font-bold text-[#7A5B11]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-[#C69316] shrink-0" />
+                            <span>
+                              {lang === 'ar'
+                                ? 'مدة المعاينة المتبقية (15 ثانية كحد أقصى)'
+                                : lang === 'ru'
+                                ? 'Оставшееся время просмотра (15 сек.)'
+                                : '15-second protected preview'}
+                            </span>
+                          </span>
+                          <span className="font-mono-tabular text-[#5F4509]">
+                            {productSampleRemainingSec}s
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-[#F5E6EC] overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-[#C69316] to-[#E5B83B] transition-all duration-200"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(0, (productSampleRemainingSec / 15) * 100)
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <ProtectedFreeMedia
                       src={activeMedia.url}
                       alt={`${activeSampleProduct.name} ${activeMedia.slot}`}
@@ -2017,9 +2247,10 @@ export function GetFreeContentPage({
               <div className="flex items-center justify-between text-white text-xs">
                 <span className="font-bold truncate">{sampleLightbox.title}</span>
                 <div className="flex items-center gap-2 shrink-0">
-                  {subView === 'samples' && sampleRemainingSec > 0 && (
+                  {((subView === 'samples' && sampleRemainingSec > 0) ||
+                    (subView === 'points-shop' && productSampleRemainingSec > 0)) && (
                     <span className="px-2 py-1 rounded bg-amber-500/20 border border-[#D4AF37] font-mono-tabular font-bold">
-                      {sampleRemainingSec}s
+                      {subView === 'points-shop' ? productSampleRemainingSec : sampleRemainingSec}s
                     </span>
                   )}
                   <button
@@ -2049,6 +2280,7 @@ export function GetFreeContentPage({
       <footer className="border-t border-[#D4AF37]/30 bg-white px-4 py-3 text-center text-[11px] text-[#9A7B2C]">
         ETEBOX VIP FOR MOVIES &mdash; FREE STORE
       </footer>
-    </div>
+      </div>
+    </ScreenProtectionGuard>
   );
 }

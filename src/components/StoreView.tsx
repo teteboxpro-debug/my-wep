@@ -31,6 +31,7 @@ import { DownloadModal } from './DownloadModal';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ProfileView } from './ProfileView';
 import { SampleModal } from './SampleModal';
+import { ScreenProtectionGuard } from './ScreenProtectionGuard';
 import { StarPrice } from './StarPrice';
 
 interface StoreViewProps {
@@ -283,7 +284,8 @@ export function StoreView({
   );
 
   return (
-    <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col">
+    <ScreenProtectionGuard lang={lang}>
+      <div className="min-h-screen bg-white text-[#8C6D1F] flex flex-col">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 w-full bg-white border-b border-[#E8DFC8]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
@@ -825,6 +827,7 @@ export function StoreView({
           }}
         />
       )}
-    </div>
+      </div>
+    </ScreenProtectionGuard>
   );
 }

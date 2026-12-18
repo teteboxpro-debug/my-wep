@@ -5,7 +5,7 @@ import {
   requireAuthenticatedFreeUser,
   requireAuthenticatedUser,
 } from '../middleware.ts';
-import { createRateLimiter } from '../security.ts';
+import { createRateLimiter, generateRandomToken, hashToken, setSessionCookie } from '../security.ts';
 import { logAdminAudit } from '../securityDb.ts';
 import {
   createSupportMessage,
@@ -15,12 +15,16 @@ import {
   getAdminSupportConversationById,
   getAdminSupportUnreadCounts,
   getUserSupportThread,
+  getVipRequestSupportThread,
   hideSupportConversationForUser,
+  hideVipRequestConversationForUser,
   listAdminSupportConversations,
   markConversationReadByAdmin,
   markConversationReadByUser,
+  markVipRequestConversationReadByUser,
   normalizeSupportLang,
   softDeleteUserSupportMessages,
+  softDeleteVipRequestSupportMessages,
   type SupportStoreType,
 } from '../supportDb.ts';
 import { translateSupportText } from '../supportTranslation.ts';
@@ -64,11 +68,32 @@ const freeUserSupportSendLimiter = createRateLimiter({
   keyPrefix: 'support_free_user_send',
 });
 
+const vipRequestSupportSendLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 15,
+  keyPrefix: 'support_vip_req_send',
+});
+
 const adminSupportSendLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 60,
   keyPrefix: 'support_admin_send',
 });
+
+const VIP_REQ_COOKIE_NAME = 'etebox_vip_req_session';
+const VIP_REQ_COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function normalizeStrictTelegramHandle(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw
+    .trim()
+    .replace(/^https?:\/\/(www\.)?(t\.me|telegram\.me)\//i, '')
+    .replace(/\/.*$/, '')
+    .trim();
+  if (!trimmed) return null;
+  const withAt = trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+  return /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(withAt) ? withAt : null;
+}
 
 // ============================================================
 // USER SUPPORT ROUTES (/api/support) — Authenticated VIP Users
@@ -295,6 +320,185 @@ supportFreeUserRouter.delete('/conversation', (req, res) => {
 });
 
 // ============================================================
+// REQUEST VIP ACCESS CODE ROUTES (/api/support/vip-request) — Public Visitor Session Cookie
+// ============================================================
+export const supportVipRequestRouter = Router();
+
+supportVipRequestRouter.get('/messages', (req, res) => {
+  try {
+    const rawToken = typeof req.cookies?.[VIP_REQ_COOKIE_NAME] === 'string'
+      ? req.cookies[VIP_REQ_COOKIE_NAME]
+      : '';
+    if (!rawToken) {
+      res.json({
+        ok: true,
+        storeType: 'vip_request',
+        conversation: null,
+        messages: [],
+        unreadCount: 0,
+        telegramUsername: '',
+      });
+      return;
+    }
+    const db = getDb();
+    const preferredLang =
+      typeof req.query.lang === 'string' ? normalizeSupportLang(req.query.lang) : undefined;
+    const thread = getVipRequestSupportThread(hashToken(rawToken), preferredLang, db);
+    res.json({
+      ok: true,
+      storeType: 'vip_request',
+      conversation: thread.conversation,
+      messages: thread.messages,
+      unreadCount: thread.conversation?.unread_for_user || 0,
+      telegramUsername: thread.conversation?.requester_telegram_username || '',
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to load VIP access request messages.' });
+  }
+});
+
+supportVipRequestRouter.post('/messages', vipRequestSupportSendLimiter, async (req, res) => {
+  try {
+    const db = getDb();
+    let rawToken = typeof req.cookies?.[VIP_REQ_COOKIE_NAME] === 'string'
+      ? req.cookies[VIP_REQ_COOKIE_NAME].trim()
+      : '';
+    const isNewCookie = !rawToken;
+    if (!rawToken) {
+      rawToken = `vipreq_${generateRandomToken(24)}`;
+    }
+    const tokenHash = hashToken(rawToken);
+    const existingThread = getVipRequestSupportThread(tokenHash, undefined, db);
+
+    const rawTelegram = req.body?.telegramUsername ?? req.body?.telegram_username ?? '';
+    const normalizedTg = normalizeStrictTelegramHandle(rawTelegram);
+    const existingTg = existingThread.conversation?.requester_telegram_username || '';
+
+    if (rawTelegram && !normalizedTg) {
+      res.status(400).json({
+        error: 'Please enter a valid Telegram @username (e.g. @username, 4–32 letters/numbers/underscores).',
+      });
+      return;
+    }
+
+    const finalTelegram = normalizedTg || existingTg;
+    if (!finalTelegram) {
+      res.status(400).json({
+        error: 'Please enter your Telegram @username to request a VIP Access Code.',
+      });
+      return;
+    }
+
+    const customNote = sanitizeSupportMessageInput(
+      req.body?.supportMessageText ?? req.body?.message ?? ''
+    );
+    if (customNote.length > MAX_MESSAGE_LENGTH) {
+      res.status(400).json({
+        error: `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer.`,
+      });
+      return;
+    }
+
+    const cleanText =
+      customNote ||
+      (existingThread.conversation
+        ? `Updated Telegram username: ${finalTelegram}`
+        : `VIP Access Code Request — Telegram: ${finalTelegram}`);
+
+    const preferredLang = normalizeSupportLang(req.body?.lang);
+    const translation = await translateSupportText(cleanText, 'ar');
+
+    const result = createSupportMessage(
+      {
+        storeType: 'vip_request',
+        vipRequestTokenHash: tokenHash,
+        requesterTelegramUsername: finalTelegram,
+        senderRole: 'user',
+        originalText: cleanText,
+        originalLang: translation.detectedSourceLang,
+        translatedText: translation.translatedText,
+        translatedLang: translation.translatedText ? 'ar' : null,
+        translationStatus: translation.status,
+        preferredLang,
+      },
+      db
+    );
+
+    if (isNewCookie) {
+      setSessionCookie(res, req, VIP_REQ_COOKIE_NAME, rawToken, VIP_REQ_COOKIE_TTL_MS);
+    }
+
+    res.status(201).json({
+      ok: true,
+      storeType: 'vip_request',
+      conversation: result.conversation,
+      message: result.message,
+      telegramUsername: result.conversation.requester_telegram_username || finalTelegram,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to send VIP Access Code request.' });
+  }
+});
+
+supportVipRequestRouter.post('/messages/read', (req, res) => {
+  try {
+    const rawToken = typeof req.cookies?.[VIP_REQ_COOKIE_NAME] === 'string'
+      ? req.cookies[VIP_REQ_COOKIE_NAME]
+      : '';
+    if (rawToken) {
+      markVipRequestConversationReadByUser(hashToken(rawToken), getDb());
+    }
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'Failed to update read status.' });
+  }
+});
+
+supportVipRequestRouter.post('/messages/delete', (req, res) => {
+  try {
+    const rawToken = typeof req.cookies?.[VIP_REQ_COOKIE_NAME] === 'string'
+      ? req.cookies[VIP_REQ_COOKIE_NAME]
+      : '';
+    if (!rawToken) {
+      res.status(400).json({ error: 'No VIP code request conversation found.' });
+      return;
+    }
+    const ids = parseMessageIdArray(req.body?.messageIds);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Please select at least one message to delete.' });
+      return;
+    }
+    const db = getDb();
+    const tokenHash = hashToken(rawToken);
+    const deletedCount = softDeleteVipRequestSupportMessages(tokenHash, ids, db);
+    const thread = getVipRequestSupportThread(tokenHash, undefined, db);
+    res.json({
+      ok: true,
+      deletedCount,
+      conversation: thread.conversation,
+      messages: thread.messages,
+      unreadCount: thread.conversation?.unread_for_user || 0,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to delete selected messages.' });
+  }
+});
+
+supportVipRequestRouter.delete('/conversation', (req, res) => {
+  try {
+    const rawToken = typeof req.cookies?.[VIP_REQ_COOKIE_NAME] === 'string'
+      ? req.cookies[VIP_REQ_COOKIE_NAME]
+      : '';
+    if (rawToken) {
+      hideVipRequestConversationForUser(hashToken(rawToken), getDb());
+    }
+    res.json({ ok: true, unreadCount: 0 });
+  } catch {
+    res.status(500).json({ error: 'Failed to delete conversation.' });
+  }
+});
+
+// ============================================================
 // ADMIN SUPPORT ROUTES (/api/admin/support) — Admin Only
 // ============================================================
 export const supportAdminRouter = Router();
@@ -307,6 +511,7 @@ supportAdminRouter.get('/unread-count', (_req, res) => {
     res.json({
       ok: true,
       unreadCount: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -320,7 +525,9 @@ supportAdminRouter.get('/conversations', (req, res) => {
     const db = getDb();
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const storeFilter: SupportStoreType | undefined =
-      req.query.storeType === 'vip' || req.query.storeType === 'free'
+      req.query.storeType === 'vip' ||
+      req.query.storeType === 'free' ||
+      req.query.storeType === 'vip_request'
         ? req.query.storeType
         : undefined;
     const conversations = listAdminSupportConversations(q, db, storeFilter);
@@ -329,6 +536,7 @@ supportAdminRouter.get('/conversations', (req, res) => {
       ok: true,
       conversations,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -362,6 +570,7 @@ supportAdminRouter.get('/conversations/:id', (req, res) => {
       conversation: detail.conversation,
       messages: detail.messages,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -387,6 +596,7 @@ supportAdminRouter.post('/conversations/:id/read', (req, res) => {
     res.json({
       ok: true,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -430,9 +640,11 @@ supportAdminRouter.post('/conversations/:id/reply', adminSupportSendLimiter, asy
     const created = createSupportMessage(
       {
         storeType: detail.conversation.store_type,
+        conversationId: detail.conversation.id,
         userId: detail.conversation.store_type === 'vip' ? detail.conversation.user_id : null,
         freeUserId:
           detail.conversation.store_type === 'free' ? detail.conversation.free_user_id : null,
+        requesterTelegramUsername: detail.conversation.requester_telegram_username,
         senderRole: 'admin',
         originalText: cleanText,
         originalLang: translation.detectedSourceLang,
@@ -454,6 +666,7 @@ supportAdminRouter.post('/conversations/:id/reply', adminSupportSendLimiter, asy
       conversation: refreshed.conversation || created.conversation,
       message: created.message,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -488,6 +701,7 @@ supportAdminRouter.post('/messages/delete', (req, res) => {
       ok: true,
       deletedCount,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -522,6 +736,7 @@ supportAdminRouter.delete('/messages/:id', (req, res) => {
     res.json({
       ok: true,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });
@@ -556,6 +771,7 @@ supportAdminRouter.delete('/conversations/:id', (req, res) => {
     res.json({
       ok: true,
       totalUnread: counts.totalUnread,
+      vipRequestUnread: counts.vipRequestUnread,
       vipUnread: counts.vipUnread,
       freeUnread: counts.freeUnread,
     });

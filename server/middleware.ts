@@ -69,6 +69,7 @@ export interface AuthenticatedUser {
   activated_at: string | null;
   last_login: string | null;
   created_at: string;
+  has_password?: boolean;
   session_expires_at?: string;
 }
 
@@ -230,10 +231,11 @@ export function requireAuthenticatedUser(
     .prepare(
       `SELECT id, user_code, username, contact_type, contact_value, access_code,
               access_code_used, status, account_stage, failed_attempts,
-              login_failed_attempts, activated_at, last_login, created_at
+              login_failed_attempts, activated_at, last_login, created_at,
+              CASE WHEN password_hash IS NOT NULL AND password_hash != '' THEN 1 ELSE 0 END AS has_password
        FROM users WHERE id = ?`
     )
-    .get(session.subject_id) as AuthenticatedUser | undefined;
+    .get(session.subject_id) as (Omit<AuthenticatedUser, 'has_password'> & { has_password: number }) | undefined;
 
   if (!user) {
     revokeSessionToken(rawToken);
@@ -257,6 +259,7 @@ export function requireAuthenticatedUser(
 
   req.user = {
     ...user,
+    has_password: Boolean(user.has_password),
     session_expires_at: session.expires_at,
   };
   next();

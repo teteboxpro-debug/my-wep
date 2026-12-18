@@ -949,6 +949,7 @@ router.get('/stats', (_req, res) => {
       unreadSupportMessages,
       unreadVipSupportMessages: supportCounts.vipUnread,
       unreadFreeSupportMessages: supportCounts.freeUnread,
+      unreadVipRequestSupportMessages: supportCounts.vipRequestUnread,
       totalCategories,
       totalFiles,
     },
@@ -1215,15 +1216,119 @@ router.get('/users', (_req, res) => {
   const db = getDb();
   const users = db
     .prepare(
-      `SELECT id, user_code, username, contact_type, contact_value,
-              CASE WHEN password_hash IS NOT NULL AND password_hash != '' THEN 'Secured (bcrypt)' ELSE 'Unset' END AS password_status,
-              access_code, access_code_used, status, account_stage, failed_attempts,
-              login_failed_attempts, activated_at, last_login, created_at
-       FROM users
-       ORDER BY id DESC`
+      `SELECT u.id, u.user_code, u.username, u.contact_type, u.contact_value,
+              CASE WHEN u.password_hash IS NOT NULL AND u.password_hash != '' THEN 'Secured (bcrypt)' ELSE 'Access Code Only' END AS password_status,
+              CASE WHEN u.password_hash IS NOT NULL AND u.password_hash != '' THEN 1 ELSE 0 END AS has_password,
+              u.access_code, u.access_code_used, u.status, u.account_stage, u.failed_attempts,
+              u.login_failed_attempts, u.activated_at, u.last_login, u.created_at,
+              COALESCE(ub.balance, 0) AS balance
+       FROM users u
+       LEFT JOIN user_balances ub ON ub.user_id = u.id
+       ORDER BY u.id DESC`
     )
     .all();
   res.json({ users });
+});
+
+router.post('/users/vip-access', (req, res) => {
+  try {
+    const db = getDb();
+    const rawAccessCode =
+      typeof req.body?.accessCode === 'string' ? req.body.accessCode.trim().toUpperCase() : '';
+    const rawTelegram =
+      typeof req.body?.telegramUsername === 'string' ? req.body.telegramUsername.trim() : '';
+
+    if (rawAccessCode) {
+      if (rawAccessCode.length < 4 || rawAccessCode.length > 40 || !/^[A-Z0-9_-]+$/.test(rawAccessCode)) {
+        res.status(400).json({
+          error: 'Custom access code must be 4–40 characters using A-Z, 0-9, hyphens, or underscores.',
+        });
+        return;
+      }
+      const existingCodeUser = db
+        .prepare('SELECT id FROM users WHERE UPPER(access_code) = UPPER(?)')
+        .get(rawAccessCode);
+      const existingPkgCode = db
+        .prepare("SELECT id FROM package_codes WHERE section = 'VIP_ACCESS' AND code_norm = UPPER(?)")
+        .get(rawAccessCode);
+      if (existingCodeUser || existingPkgCode) {
+        res.status(409).json({ error: 'This VIP access code already exists.' });
+        return;
+      }
+    }
+
+    let cleanContactValue = '';
+    if (rawTelegram) {
+      const normalized = normalizeContact('telegram', rawTelegram);
+      if (!normalized.ok) {
+        res.status(400).json({ error: normalized.error });
+        return;
+      }
+      const contactClash = db
+        .prepare('SELECT id FROM users WHERE LOWER(contact_value) = LOWER(?)')
+        .get(normalized.value);
+      if (contactClash) {
+        res.status(409).json({ error: 'A VIP user with this Telegram username already exists.' });
+        return;
+      }
+      cleanContactValue = normalized.value;
+    }
+
+    let userCode = generateSevenDigitUserId();
+    while (db.prepare('SELECT id FROM users WHERE user_code = ?').get(userCode)) {
+      userCode = generateSevenDigitUserId();
+    }
+
+    let accessCode = rawAccessCode;
+    if (!accessCode) {
+      const makeVipCode = () => `VIP-${generateRandomToken(4).toUpperCase()}`;
+      accessCode = makeVipCode();
+      while (
+        db.prepare('SELECT id FROM users WHERE UPPER(access_code) = UPPER(?)').get(accessCode) ||
+        db.prepare("SELECT id FROM package_codes WHERE section = 'VIP_ACCESS' AND code_norm = UPPER(?)").get(accessCode)
+      ) {
+        accessCode = makeVipCode();
+      }
+    }
+
+    const now = new Date().toISOString();
+    const finalUsername = cleanContactValue ? cleanContactValue.slice(0, 50) : `VIP-${userCode}`;
+    const finalContact = cleanContactValue || `vip:${userCode}`;
+
+    const userId = db.transaction(() => {
+      const inserted = db
+        .prepare(
+          `INSERT INTO users
+           (user_code, username, contact_type, contact_value, password_hash, access_code,
+            access_code_used, status, account_stage, failed_attempts, login_failed_attempts, activated_at)
+           VALUES (?, ?, 'telegram', ?, '', ?, 0, 'active', 'active', 0, 0, ?)`
+        )
+        .run(userCode, finalUsername, finalContact, accessCode, now);
+
+      const newId = Number(inserted.lastInsertRowid);
+      db.prepare('INSERT OR IGNORE INTO user_balances (user_id, balance) VALUES (?, 0)').run(newId);
+      return newId;
+    })();
+
+    logAdminAudit(db, {
+      adminId: req.admin?.id,
+      adminUsername: req.admin?.username || 'admin',
+      action: 'VIP_ACCESS_CODE_USER_CREATED',
+      targetType: 'user',
+      targetId: userId,
+      details: `Generated VIP Access Code and permanent 7-digit User ID ${userCode}.`,
+      req,
+    });
+
+    res.status(201).json({
+      ok: true,
+      id: userId,
+      userCode,
+      accessCode,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to generate VIP access code.' });
+  }
 });
 
 router.post('/users', async (req, res) => {
@@ -1293,11 +1398,15 @@ router.get('/users/:id', (req, res) => {
   const db = getDb();
   const user = db
     .prepare(
-      `SELECT id, user_code, username, contact_type, contact_value,
-              CASE WHEN password_hash IS NOT NULL AND password_hash != '' THEN 'Secured (bcrypt)' ELSE 'Unset' END AS password_status,
-              access_code, access_code_used, status, account_stage, failed_attempts,
-              login_failed_attempts, activated_at, last_login, created_at
-       FROM users WHERE id = ?`
+      `SELECT u.id, u.user_code, u.username, u.contact_type, u.contact_value,
+              CASE WHEN u.password_hash IS NOT NULL AND u.password_hash != '' THEN 'Secured (bcrypt)' ELSE 'Access Code Only' END AS password_status,
+              CASE WHEN u.password_hash IS NOT NULL AND u.password_hash != '' THEN 1 ELSE 0 END AS has_password,
+              u.access_code, u.access_code_used, u.status, u.account_stage, u.failed_attempts,
+              u.login_failed_attempts, u.activated_at, u.last_login, u.created_at,
+              COALESCE(ub.balance, 0) AS balance
+       FROM users u
+       LEFT JOIN user_balances ub ON ub.user_id = u.id
+       WHERE u.id = ?`
     )
     .get(id);
 

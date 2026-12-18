@@ -19,6 +19,7 @@ export interface User {
   activated_at: string | null;
   last_login: string | null;
   created_at: string;
+  has_password?: boolean;
   session_expires_at?: string;
 }
 
@@ -109,6 +110,7 @@ export interface AdminManagedUser {
   contact_type: ContactType;
   contact_value: string;
   password_status: string;
+  has_password?: number;
   access_code: string | null;
   access_code_used: number;
   status: 'active' | 'blocked' | 'pending';
@@ -118,6 +120,7 @@ export interface AdminManagedUser {
   activated_at: string | null;
   last_login: string | null;
   created_at: string;
+  balance?: number;
 }
 
 export interface LoginAttemptRow {
@@ -197,17 +200,19 @@ export interface AdminStats {
   unreadSupportMessages?: number;
   unreadVipSupportMessages?: number;
   unreadFreeSupportMessages?: number;
+  unreadVipRequestSupportMessages?: number;
   totalCategories: number;
   totalFiles: number;
 }
 
-export type SupportStoreType = 'vip' | 'free';
+export type SupportStoreType = 'vip' | 'free' | 'vip_request';
 
 export interface SupportConversationSummary {
   id: number;
   store_type: SupportStoreType;
   user_id: number | null;
   free_user_id?: number | null;
+  requester_telegram_username?: string;
   preferred_lang: Language;
   last_message_preview: string;
   last_message_at: string | null;
@@ -220,7 +225,7 @@ export interface SupportConversationSummary {
   contact_type?: ContactType;
   contact_value?: string;
   user_status?: 'active' | 'blocked' | 'pending';
-  account_stage?: AccountStage | 'free';
+  account_stage?: AccountStage | 'free' | 'vip_request';
 }
 
 export interface SupportMessageItem {

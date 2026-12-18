@@ -4,6 +4,7 @@ import {
   Check,
   CheckSquare,
   Crown,
+  KeyRound,
   Languages,
   Loader2,
   MessageSquare,
@@ -25,6 +26,12 @@ import type {
 interface AdminMessagesPanelProps {
   lang: Language;
   onUnreadCountChange: (count: number) => void;
+  onCountsChange?: (counts: {
+    totalUnread: number;
+    vipUnread: number;
+    freeUnread: number;
+    vipRequestUnread: number;
+  }) => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
 }
 
@@ -36,6 +43,7 @@ type ConfirmTarget =
 export function AdminMessagesPanel({
   lang,
   onUnreadCountChange,
+  onCountsChange,
   onNotify,
 }: AdminMessagesPanelProps) {
   const isAr = lang === 'ar';
@@ -45,9 +53,10 @@ export function AdminMessagesPanel({
     [isAr, isRu]
   );
 
-  const [storeTab, setStoreTab] = useState<SupportStoreType>('vip');
+  const [storeTab, setStoreTab] = useState<SupportStoreType>('vip_request');
   const [vipUnread, setVipUnread] = useState(0);
   const [freeUnread, setFreeUnread] = useState(0);
+  const [vipRequestUnread, setVipRequestUnread] = useState(0);
 
   const [conversations, setConversations] = useState<SupportConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -70,12 +79,27 @@ export function AdminMessagesPanel({
   const replyLockRef = useRef(false);
 
   const syncCounts = useCallback(
-    (totalUnread?: number, nextVip?: number, nextFree?: number) => {
+    (totalUnread?: number, nextVip?: number, nextFree?: number, nextVipReq?: number) => {
       if (typeof nextVip === 'number') setVipUnread(nextVip);
       if (typeof nextFree === 'number') setFreeUnread(nextFree);
+      if (typeof nextVipReq === 'number') setVipRequestUnread(nextVipReq);
       if (typeof totalUnread === 'number') onUnreadCountChange(totalUnread);
+      if (
+        onCountsChange &&
+        typeof totalUnread === 'number' &&
+        typeof nextVip === 'number' &&
+        typeof nextFree === 'number' &&
+        typeof nextVipReq === 'number'
+      ) {
+        onCountsChange({
+          totalUnread,
+          vipUnread: nextVip,
+          freeUnread: nextFree,
+          vipRequestUnread: nextVipReq,
+        });
+      }
     },
-    [onUnreadCountChange]
+    [onUnreadCountChange, onCountsChange]
   );
 
   const loadConversations = useCallback(
@@ -90,9 +114,10 @@ export function AdminMessagesPanel({
           totalUnread: number;
           vipUnread?: number;
           freeUnread?: number;
+          vipRequestUnread?: number;
         }>(`/api/admin/support/conversations?${params.toString()}`);
         setConversations(res.conversations || []);
-        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
       } catch (err) {
         if (!silent) {
           onNotify(
@@ -119,10 +144,11 @@ export function AdminMessagesPanel({
           totalUnread: number;
           vipUnread?: number;
           freeUnread?: number;
+          vipRequestUnread?: number;
         }>(`/api/admin/support/conversations/${convId}?markRead=${markRead ? '1' : '0'}`);
         setSelectedConv(res.conversation);
         setMessages(res.messages || []);
-        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
         setConversations((prev) =>
           prev.map((c) => (c.id === convId ? { ...c, unread_for_admin: 0 } : c))
         );
@@ -193,8 +219,9 @@ export function AdminMessagesPanel({
         totalUnread: number;
         vipUnread?: number;
         freeUnread?: number;
+        vipRequestUnread?: number;
       }>(`/api/admin/support/conversations/${convId}/read`, { method: 'POST' });
-      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
       setConversations((prev) =>
         prev.map((c) => (c.id === convId ? { ...c, unread_for_admin: 0 } : c))
       );
@@ -220,13 +247,14 @@ export function AdminMessagesPanel({
         totalUnread: number;
         vipUnread?: number;
         freeUnread?: number;
+        vipRequestUnread?: number;
       }>(`/api/admin/support/conversations/${selectedId}/reply`, {
         method: 'POST',
         body: { supportMessageText: text },
       });
       setMessages((prev) => [...prev, res.message]);
       setSelectedConv(res.conversation);
-      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+      syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
       setReplyDraft('');
       void loadConversations(true);
     } catch (err) {
@@ -266,8 +294,9 @@ export function AdminMessagesPanel({
           totalUnread: number;
           vipUnread?: number;
           freeUnread?: number;
+          vipRequestUnread?: number;
         }>(`/api/admin/support/messages/${confirmTarget.messageId}`, { method: 'DELETE' });
-        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
         setMessages((prev) => prev.filter((m) => m.id !== confirmTarget.messageId));
         setSelectedMsgIds((prev) => prev.filter((id) => id !== confirmTarget.messageId));
         await loadConversations(true);
@@ -279,11 +308,12 @@ export function AdminMessagesPanel({
           totalUnread: number;
           vipUnread?: number;
           freeUnread?: number;
+          vipRequestUnread?: number;
         }>('/api/admin/support/messages/delete', {
           method: 'POST',
           body: { messageIds: confirmTarget.messageIds },
         });
-        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
         const delSet = new Set(confirmTarget.messageIds);
         setMessages((prev) => prev.filter((m) => !delSet.has(m.id)));
         setSelectedMsgIds([]);
@@ -299,10 +329,11 @@ export function AdminMessagesPanel({
           totalUnread: number;
           vipUnread?: number;
           freeUnread?: number;
+          vipRequestUnread?: number;
         }>(`/api/admin/support/conversations/${confirmTarget.convId}`, {
           method: 'DELETE',
         });
-        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread);
+        syncCounts(res.totalUnread || 0, res.vipUnread, res.freeUnread, res.vipRequestUnread);
         setSelectedId(null);
         setSelectedConv(null);
         setMessages([]);
@@ -343,9 +374,9 @@ export function AdminMessagesPanel({
           </h1>
           <p className="text-xs text-[#9A7B2C] mt-0.5">
             {tr(
-              'VIP STORE and FREE STORE support conversations are strictly separated and independent from system notifications.',
-              'محادثات الدعم الفني لمتجر VIP والمتجر المجاني مفصولة تماماً ومستقلة عن إشعارات النظام.',
-              'Чаты VIP STORE и FREE STORE полностью разделены и независимы от системных уведомлений.'
+              'VIP CODE REQUESTS, VIP STORE, and FREE STORE conversations are strictly separated and independent from system notifications.',
+              'طلبات أكواد VIP ومحادثات متجر VIP والمتجر المجاني مفصولة تماماً ومستقلة عن إشعارات النظام.',
+              'Запросы VIP-кодов, чаты VIP STORE и FREE STORE полностью разделены и независимы от системных уведомлений.'
             )}
           </p>
         </div>
@@ -359,8 +390,34 @@ export function AdminMessagesPanel({
         </button>
       </div>
 
-      {/* Store Inbox Separation Tabs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Store Inbox Separation Tabs (3 Independent Sections) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => handleSwitchStoreTab('vip_request')}
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-start transition-colors cursor-pointer ${
+            storeTab === 'vip_request'
+              ? 'bg-[#78350F] border-[#D4AF37] text-[#FEF3C7] shadow-sm'
+              : 'bg-white border-[#E8DFC8] text-[#78350F] hover:bg-[#FFFBEB]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <KeyRound
+              className={`w-4 h-4 shrink-0 ${
+                storeTab === 'vip_request' ? 'text-[#FDE047]' : 'text-[#B45309]'
+              }`}
+            />
+            <span className="text-xs sm:text-sm font-bold tracking-wide truncate">
+              {tr('VIP CODE REQUESTS', 'طلبات كود VIP', 'ЗАПРОСЫ VIP-КОДОВ')}
+            </span>
+          </div>
+          {vipRequestUnread > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full bg-[#DC2626] text-white text-xs font-bold font-mono-tabular shrink-0">
+              {vipRequestUnread}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => handleSwitchStoreTab('vip')}
@@ -504,7 +561,13 @@ export function AdminMessagesPanel({
           <div className="divide-y divide-[#EFE7D4] max-h-[600px] overflow-y-auto">
             {filteredConversations.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#9A7B2C]">
-                {storeTab === 'free'
+                {storeTab === 'vip_request'
+                  ? tr(
+                      'No VIP access code requests yet.',
+                      'لا توجد طلبات رموز دخول VIP حالياً.',
+                      'Запросов VIP-кодов пока нет.'
+                    )
+                  : storeTab === 'free'
                   ? tr(
                       'No FREE STORE conversations yet.',
                       'لا توجد محادثات للمتجر المجاني حالياً.',
@@ -520,6 +583,9 @@ export function AdminMessagesPanel({
               filteredConversations.map((c) => {
                 const active = selectedId === c.id;
                 const hasUnread = c.unread_for_admin > 0;
+                const isVipReq = c.store_type === 'vip_request';
+                const requesterHandle =
+                  c.requester_telegram_username || c.contact_value || c.username || 'Guest';
                 return (
                   <button
                     key={c.id}
@@ -538,25 +604,31 @@ export function AdminMessagesPanel({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                              c.store_type === 'free'
+                              isVipReq
+                                ? 'bg-[#FDE68A] text-[#78350F]'
+                                : c.store_type === 'free'
                                 ? 'bg-[#DBEAFE] text-[#1E3A8A]'
                                 : 'bg-[#FEF3C7] text-[#92400E]'
                             }`}
                           >
-                            {c.store_type === 'free' ? 'FREE' : 'VIP'}
+                            {isVipReq ? 'VIP REQUEST' : c.store_type === 'free' ? 'FREE' : 'VIP'}
                           </span>
-                          <span className="font-mono-tabular text-xs font-bold text-[#7A5B11]">
-                            #{c.user_code || '—'}
-                          </span>
+                          {!isVipReq && (
+                            <span className="font-mono-tabular text-xs font-bold text-[#7A5B11]">
+                              #{c.user_code || '—'}
+                            </span>
+                          )}
                           <span className="text-xs font-bold text-[#5F4509] truncate">
-                            {c.username || 'User'}
+                            {isVipReq ? requesterHandle : c.username || 'User'}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-black text-[#ECD06F] text-[10px] font-bold uppercase">
                             {c.preferred_lang}
                           </span>
                         </div>
                         <p className="mt-0.5 text-[11px] font-mono-tabular text-[#8C6D1F] truncate">
-                          {(c.contact_type || '').toUpperCase()}: {c.contact_value || '—'}
+                          {isVipReq
+                            ? `TELEGRAM: ${requesterHandle}`
+                            : `${(c.contact_type || '').toUpperCase()}: ${c.contact_value || '—'}`}
                         </p>
                       </div>
                       {hasUnread && (
@@ -614,25 +686,46 @@ export function AdminMessagesPanel({
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            selectedConv.store_type === 'free'
+                            selectedConv.store_type === 'vip_request'
+                              ? 'bg-[#78350F] text-[#FDE68A]'
+                              : selectedConv.store_type === 'free'
                               ? 'bg-[#1E3A8A] text-white'
                               : 'bg-black text-[#D4AF37]'
                           }`}
                         >
-                          {selectedConv.store_type === 'free' ? 'FREE STORE' : 'VIP STORE'}
+                          {selectedConv.store_type === 'vip_request'
+                            ? 'VIP CODE REQUEST'
+                            : selectedConv.store_type === 'free'
+                            ? 'FREE STORE'
+                            : 'VIP STORE'}
                         </span>
-                        <span className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
-                          ID {selectedConv.user_code}
-                        </span>
+                        {selectedConv.store_type !== 'vip_request' && (
+                          <span className="font-mono-tabular text-sm font-bold text-[#7A5B11]">
+                            ID {selectedConv.user_code}
+                          </span>
+                        )}
                         <span className="text-sm font-bold text-[#5F4509]">
-                          {selectedConv.username}
+                          {selectedConv.store_type === 'vip_request'
+                            ? selectedConv.requester_telegram_username ||
+                              selectedConv.contact_value ||
+                              selectedConv.username ||
+                              'Guest'
+                            : selectedConv.username}
                         </span>
                         <span className="px-2 py-0.5 rounded bg-black text-[#ECD06F] text-[10px] font-bold uppercase">
                           {langLabel(selectedConv.preferred_lang)}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs font-mono-tabular text-[#8C6D1F] break-all">
-                        {(selectedConv.contact_type || '').toUpperCase()}: {selectedConv.contact_value}
+                        {selectedConv.store_type === 'vip_request'
+                          ? `TELEGRAM: ${
+                              selectedConv.requester_telegram_username ||
+                              selectedConv.contact_value ||
+                              '—'
+                            }`
+                          : `${(selectedConv.contact_type || '').toUpperCase()}: ${
+                              selectedConv.contact_value
+                            }`}
                       </p>
                     </div>
                   </div>
@@ -777,6 +870,10 @@ export function AdminMessagesPanel({
                               <span className="text-[11px] font-bold">
                                 {isAdmin
                                   ? tr('Admin Reply', 'رد الإدارة', 'Ответ админа')
+                                  : selectedConv.store_type === 'vip_request'
+                                  ? selectedConv.requester_telegram_username ||
+                                    selectedConv.contact_value ||
+                                    'Guest'
                                   : `${selectedConv.username || 'User'} (${selectedConv.user_code})`}
                               </span>
                               <button

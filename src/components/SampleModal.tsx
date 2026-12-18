@@ -14,6 +14,7 @@ import {
 import { apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
 import type { Language, StoreFile } from '../types';
+import { ScreenProtectionGuard } from './ScreenProtectionGuard';
 
 interface SampleModalProps {
   file: StoreFile;
@@ -209,19 +210,20 @@ export function SampleModal({ file, lang, onClose }: SampleModalProps) {
   const progressPct = Math.max(0, Math.min(100, (secondsLeft / 25) * 100));
 
   return (
-    <AnimatePresence>
-      <motion.div
-        key="sample-viewer-overlay"
-        initial={{ y: '100%' }}
-        animate={{ y: 0 }}
-        exit={{ y: '100%' }}
-        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-        drag={enlarged ? false : 'y'}
-        dragConstraints={{ top: 0, bottom: 0 }}
-        dragElastic={{ top: 0, bottom: 0.45 }}
-        onDragEnd={handleDragEnd}
-        className="fixed inset-0 z-50 bg-black text-[#D4AF37] flex flex-col select-none"
-      >
+    <ScreenProtectionGuard enabled={Boolean(sampleToken)} lang={lang}>
+      <AnimatePresence>
+        <motion.div
+          key="sample-viewer-overlay"
+          initial={{ y: '100%' }}
+          animate={{ y: 0 }}
+          exit={{ y: '100%' }}
+          transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+          drag={enlarged ? false : 'y'}
+          dragConstraints={{ top: 0, bottom: 0 }}
+          dragElastic={{ top: 0, bottom: 0.45 }}
+          onDragEnd={handleDragEnd}
+          className="fixed inset-0 z-50 bg-black text-[#D4AF37] flex flex-col select-none"
+        >
         {/* Top Countdown Bar */}
         <div className="w-full px-4 sm:px-8 pt-4 pb-3 border-b border-[#292317] bg-black/95 shrink-0">
           <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
@@ -366,5 +368,6 @@ export function SampleModal({ file, lang, onClose }: SampleModalProps) {
         </div>
       </motion.div>
     </AnimatePresence>
+    </ScreenProtectionGuard>
   );
 }

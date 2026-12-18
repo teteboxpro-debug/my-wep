@@ -63,200 +63,353 @@ router.get('/me', requireAuthenticatedUser, (req, res) => {
   res.json({ user: req.user });
 });
 
-// ================= USER REGISTRATION (7-DIGIT AUTO ID) =================
+// ================= VIP STORE ACCESS-CODE LOGIN (REUSABLE ACCOUNT BINDING) =================
 
-router.post('/register', registerLimiter, async (req, res) => {
-  let lockContactKey = '';
+router.post('/vip-access', authLimiter, (req, res) => {
   try {
-    const contactType =
-      typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
-    const rawContact =
-      typeof req.body?.contactValue === 'string' ? req.body.contactValue : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const confirmPassword =
-      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
-    const rawUsername =
-      typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-    const rawClientRequestId =
-      typeof req.body?.clientRequestId === 'string'
-        ? req.body.clientRequestId.trim().slice(0, 80)
+    const rawCode =
+      typeof req.body?.accessCode === 'string'
+        ? req.body.accessCode.trim()
+        : typeof req.body?.code === 'string'
+        ? req.body.code.trim()
         : '';
 
-    // For WhatsApp, require an explicit international calling code (+ or 00)
-    if (contactType === 'whatsapp') {
-      const stripped = rawContact.trim().replace(/[\s\-().]/g, '');
-      if (!stripped.startsWith('+') && !stripped.startsWith('00')) {
-        res.status(400).json({
-          error:
-            'WhatsApp phone number must include the international country calling code (e.g. +967, +966, +971, +20).',
-        });
-        return;
-      }
-    }
-
-    const normalized = normalizeContact(contactType, rawContact);
-    if (!normalized.ok) {
-      res.status(400).json({ error: normalized.error });
-      return;
-    }
-
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      res.status(400).json({ error: 'Passwords do not match.' });
-      return;
-    }
-
-    const username = rawUsername || normalized.value.slice(0, 50);
-    if (username.length < 2 || username.length > 50) {
-      res.status(400).json({ error: 'Username must be between 2 and 50 characters.' });
+    if (!rawCode || rawCode.length < 3 || rawCode.length > 64 || /[\r\n\t\x00-\x1f]/.test(rawCode)) {
+      res.status(400).json({ error: 'Please enter a valid VIP Access Code.' });
       return;
     }
 
     const db = getDb();
-
-    // Cleanup expired idempotency entries
-    const nowMs = Date.now();
-    for (const [k, v] of recentRegisterKeys.entries()) {
-      if (v.expiresAt <= nowMs) recentRegisterKeys.delete(k);
-    }
-
-    const dedupKey = rawClientRequestId
-      ? `${rawClientRequestId}:${normalized.value.toLowerCase()}`
-      : '';
-    if (dedupKey) {
-      const cached = recentRegisterKeys.get(dedupKey);
-      if (cached && cached.expiresAt > nowMs) {
-        const existingCreated = db
-          .prepare(
-            `SELECT id, user_code, username, contact_type, contact_value, access_code,
-                    access_code_used, status, account_stage, failed_attempts,
-                    login_failed_attempts, activated_at, last_login, created_at
-             FROM users WHERE id = ?`
-          )
-          .get(cached.userId) as Record<string, unknown> | undefined;
-        if (existingCreated) {
-          res.status(200).json({ ok: true, deduplicated: true, user: existingCreated });
-          return;
-        }
-      }
-    }
-
-    lockContactKey = normalized.value.toLowerCase();
-    if (inFlightRegisterContacts.has(lockContactKey)) {
-      res.status(409).json({
-        duplicate: true,
-        error: 'Registration is already being processed for this contact. Please wait.',
-      });
-      return;
-    }
-    inFlightRegisterContacts.add(lockContactKey);
-
-    // Prevent duplicate registrations using normalized contact value
-    const existing = db
-      .prepare('SELECT id FROM users WHERE LOWER(contact_value) = LOWER(?)')
-      .get(normalized.value);
-    if (existing) {
-      res.status(409).json({
-        duplicate: true,
-        error:
-          normalized.type === 'whatsapp'
-            ? 'This WhatsApp phone number is already registered.'
-            : normalized.type === 'email'
-            ? 'This email address is already registered.'
-            : 'This Telegram username is already registered.',
-      });
-      return;
-    }
-
-    // Generate permanent unique 7-digit VIP User ID
-    let userCode = generateSevenDigitUserId();
-    while (db.prepare('SELECT id FROM users WHERE user_code = ?').get(userCode)) {
-      userCode = generateSevenDigitUserId();
-    }
-
-    const passwordHash = await bcrypt.hash(password, 12);
+    const settings = getSettingsMap(db);
+    const supportLink = settings.support_link || settings.telegram_link || '';
+    const clientIp = getClientIp(req);
     const now = new Date().toISOString();
 
-    const tx = db.transaction(() => {
+    interface VipUserRow {
+      id: number;
+      user_code: string;
+      username: string;
+      contact_type: 'telegram' | 'whatsapp' | 'email';
+      contact_value: string;
+      password_hash: string;
+      access_code: string | null;
+      access_code_used: number;
+      status: 'active' | 'blocked' | 'pending';
+      account_stage: 'new' | 'paid' | 'active' | 'rejected';
+      failed_attempts: number;
+      login_failed_attempts: number;
+      activated_at: string | null;
+      last_login: string | null;
+      created_at: string;
+    }
+
+    const selectUserById = db.prepare(
+      `SELECT id, user_code, username, contact_type, contact_value, password_hash,
+              access_code, access_code_used, status, account_stage, failed_attempts,
+              login_failed_attempts, activated_at, last_login, created_at
+       FROM users WHERE id = ?`
+    );
+
+    const existingUser = db
+      .prepare(
+        `SELECT id, user_code, username, contact_type, contact_value, password_hash,
+                access_code, access_code_used, status, account_stage, failed_attempts,
+                login_failed_attempts, activated_at, last_login, created_at
+         FROM users WHERE UPPER(access_code) = UPPER(?)`
+      )
+      .get(rawCode) as VipUserRow | undefined;
+
+    if (existingUser) {
+      if (existingUser.status === 'blocked' || existingUser.account_stage === 'rejected') {
+        res.status(403).json({
+          ok: false,
+          blocked: true,
+          showSupport: true,
+          supportLink,
+          error: 'This VIP account has been blocked. Please contact support.',
+        });
+        return;
+      }
+
+      const balance = db.transaction(() => {
+        db.prepare(
+          `UPDATE users
+           SET status = 'active',
+               account_stage = 'active',
+               access_code_used = 1,
+               activated_at = COALESCE(activated_at, ?),
+               last_login = ?,
+               login_failed_attempts = 0
+           WHERE id = ?`
+        ).run(now, now, existingUser.id);
+
+        db.prepare(
+          `INSERT OR IGNORE INTO user_balances (user_id, balance) VALUES (?, 0)`
+        ).run(existingUser.id);
+
+        const balRow = db
+          .prepare('SELECT COALESCE(balance, 0) AS balance FROM user_balances WHERE user_id = ?')
+          .get(existingUser.id) as { balance: number } | undefined;
+        return Number(balRow?.balance || 0);
+      })();
+
+      const { token, expiresAt } = createSession(
+        'user',
+        existingUser.id,
+        USER_SESSION_TTL_MS,
+        clientIp
+      );
+      setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
+
+      res.json({
+        ok: true,
+        firstTime: existingUser.access_code_used === 0,
+        balance,
+        user: {
+          id: existingUser.id,
+          user_code: existingUser.user_code,
+          username: existingUser.username,
+          contact_type: existingUser.contact_type,
+          contact_value: existingUser.contact_value,
+          access_code: existingUser.access_code,
+          access_code_used: 1,
+          status: 'active',
+          account_stage: 'active',
+          failed_attempts: existingUser.failed_attempts,
+          login_failed_attempts: 0,
+          activated_at: existingUser.activated_at || now,
+          last_login: now,
+          created_at: existingUser.created_at,
+          has_password: Boolean(existingUser.password_hash),
+          session_expires_at: expiresAt,
+        },
+      });
+      return;
+    }
+
+    interface PackageCodeVipRow {
+      id: number;
+      section: string;
+      package_ref_key: string;
+      batch_id: number | null;
+      code: string;
+      code_norm: string;
+      status: string;
+      payment_method: string;
+      payment_reference: string;
+      assigned_customer_id: number | null;
+      assigned_customer_code: string;
+      telegram_user_id: string;
+      credit_balance_value: number;
+      generation_source: string;
+    }
+
+    const pkgRow = db
+      .prepare(
+        `SELECT id, section, package_ref_key, batch_id, code, code_norm, status,
+                payment_method, payment_reference, assigned_customer_id,
+                assigned_customer_code, telegram_user_id, credit_balance_value, generation_source
+         FROM package_codes
+         WHERE section = 'VIP_ACCESS'
+           AND (code_norm = UPPER(?) OR UPPER(code) = UPPER(?))`
+      )
+      .get(rawCode, rawCode) as PackageCodeVipRow | undefined;
+
+    const isRedeemablePkg =
+      pkgRow &&
+      (pkgRow.status === 'DELIVERED' ||
+        pkgRow.status === 'SOLD' ||
+        pkgRow.status === 'REDEEMED' ||
+        (pkgRow.status === 'AVAILABLE' && pkgRow.generation_source === 'MANUAL'));
+
+    if (!pkgRow || !isRedeemablePkg) {
+      logSecurityEvent(db, {
+        severity: 'info',
+        eventType: 'VIP_ACCESS_CODE_REJECTED',
+        actorType: 'anonymous',
+        actorIdentifier: rawCode.slice(0, 12),
+        ipAddress: clientIp,
+        path: req.originalUrl,
+        details: 'Invalid, unissued, or disabled VIP access code attempt.',
+      });
+      res.status(401).json({
+        ok: false,
+        error: 'Invalid or inactive VIP Access Code. Please check your code or request a VIP Access Code.',
+      });
+      return;
+    }
+
+    const txResult = db.transaction(() => {
+      // If already linked to a customer record, always return that exact permanent user + balance
+      if (pkgRow.assigned_customer_id && pkgRow.assigned_customer_id > 0) {
+        const linkedUser = selectUserById.get(pkgRow.assigned_customer_id) as VipUserRow | undefined;
+        if (linkedUser) {
+          if (linkedUser.status === 'blocked' || linkedUser.account_stage === 'rejected') {
+            return { blocked: true as const };
+          }
+          db.prepare(
+            `UPDATE users
+             SET access_code = COALESCE(access_code, ?),
+                 access_code_used = 1,
+                 status = 'active',
+                 account_stage = 'active',
+                 activated_at = COALESCE(activated_at, ?),
+                 last_login = ?,
+                 login_failed_attempts = 0
+             WHERE id = ?`
+          ).run(pkgRow.code, now, now, linkedUser.id);
+          db.prepare(
+            `INSERT OR IGNORE INTO user_balances (user_id, balance) VALUES (?, 0)`
+          ).run(linkedUser.id);
+          const balRow = db
+            .prepare('SELECT COALESCE(balance, 0) AS balance FROM user_balances WHERE user_id = ?')
+            .get(linkedUser.id) as { balance: number } | undefined;
+          return {
+            blocked: false as const,
+            firstTime: false,
+            user: {
+              ...linkedUser,
+              access_code: linkedUser.access_code || pkgRow.code,
+              access_code_used: 1,
+              status: 'active' as const,
+              account_stage: 'active' as const,
+              activated_at: linkedUser.activated_at || now,
+              last_login: now,
+            },
+            balance: Number(balRow?.balance || 0),
+          };
+        }
+      }
+
+      if (pkgRow.status === 'REDEEMED' && !pkgRow.assigned_customer_id) {
+        return { invalidRedeemed: true as const };
+      }
+
+      let userCode = generateSevenDigitUserId();
+      while (db.prepare('SELECT id FROM users WHERE user_code = ?').get(userCode)) {
+        userCode = generateSevenDigitUserId();
+      }
+
+      const username = `VIP-${userCode}`;
+      const contactValue = `vip:${userCode}`;
+      const initialBalance = Math.max(0, Number(pkgRow.credit_balance_value) || 0);
+
       const inserted = db
         .prepare(
           `INSERT INTO users
            (user_code, username, contact_type, contact_value, password_hash, access_code,
-            access_code_used, status, account_stage, failed_attempts, login_failed_attempts, last_login)
-           VALUES (?, ?, ?, ?, ?, NULL, 0, 'pending', 'new', 0, 0, ?)`
+            access_code_used, status, account_stage, failed_attempts, login_failed_attempts,
+            activated_at, last_login)
+           VALUES (?, ?, 'telegram', ?, '', ?, 1, 'active', 'active', 0, 0, ?, ?)`
         )
-        .run(
-          userCode,
-          username,
-          normalized.type,
-          normalized.value,
-          passwordHash,
-          now
-        );
+        .run(userCode, username, contactValue, pkgRow.code, now, now);
 
-      const userId = Number(inserted.lastInsertRowid);
+      const newUserId = Number(inserted.lastInsertRowid);
 
       db.prepare(
-        `INSERT INTO notifications (type, message, is_read)
-         VALUES ('access_request', ?, 0)`
+        `INSERT OR IGNORE INTO user_balances (user_id, balance) VALUES (?, ?)`
+      ).run(newUserId, initialBalance);
+
+      db.prepare(
+        `UPDATE package_codes
+         SET status = 'REDEEMED',
+             assigned_customer_id = ?,
+             assigned_customer_code = ?,
+             redeemed_at = COALESCE(redeemed_at, ?),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(newUserId, userCode, now, pkgRow.id);
+
+      db.prepare(
+        `INSERT INTO package_code_delivery_history
+         (code_id, section, package_ref_key, batch_id, action, customer_id, customer_code,
+          telegram_user_id, payment_method, payment_reference, admin_username, details)
+         VALUES (?, 'VIP_ACCESS', ?, ?, 'REDEEMED_VIP_LOGIN', ?, ?, ?, ?, ?, '', ?)`
       ).run(
-        `New VIP user registered: ID ${userCode} (${normalized.type.toUpperCase()}: ${normalized.value}). Awaiting access code.`
+        pkgRow.id,
+        pkgRow.package_ref_key,
+        pkgRow.batch_id ?? null,
+        newUserId,
+        userCode,
+        pkgRow.telegram_user_id || '',
+        pkgRow.payment_method || '',
+        pkgRow.payment_reference || '',
+        `VIP Access Code redeemed on store login; linked permanent User ID ${userCode}.`
       );
 
-      return { userId };
-    });
+      const createdUser = selectUserById.get(newUserId) as VipUserRow;
+      return {
+        blocked: false as const,
+        firstTime: true,
+        user: createdUser,
+        balance: initialBalance,
+      };
+    })();
 
-    const { userId } = tx();
-    if (dedupKey) {
-      recentRegisterKeys.set(dedupKey, { userId, expiresAt: Date.now() + 5 * 60_000 });
-    }
-    const { token, expiresAt } = createSession(
-      'user',
-      userId,
-      USER_SESSION_TTL_MS,
-      getClientIp(req)
-    );
-    setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
-
-    res.status(201).json({
-      ok: true,
-      user: {
-        id: userId,
-        user_code: userCode,
-        username,
-        contact_type: normalized.type,
-        contact_value: normalized.value,
-        access_code: null,
-        access_code_used: 0,
-        status: 'pending',
-        account_stage: 'new',
-        failed_attempts: 0,
-        login_failed_attempts: 0,
-        activated_at: null,
-        last_login: now,
-        created_at: now,
-        session_expires_at: expiresAt,
-      },
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({
-        duplicate: true,
-        error: 'An account with this contact already exists.',
+    if ('blocked' in txResult && txResult.blocked) {
+      res.status(403).json({
+        ok: false,
+        blocked: true,
+        showSupport: true,
+        supportLink,
+        error: 'This VIP account has been blocked. Please contact support.',
       });
       return;
     }
-    res.status(500).json({ error: 'Unable to complete registration.' });
-  } finally {
-    if (lockContactKey) {
-      inFlightRegisterContacts.delete(lockContactKey);
+
+    if ('invalidRedeemed' in txResult && txResult.invalidRedeemed) {
+      res.status(401).json({
+        ok: false,
+        error: 'This VIP Access Code is no longer valid.',
+      });
+      return;
     }
+
+    const activeUser = txResult.user;
+    const { token, expiresAt } = createSession(
+      'user',
+      activeUser.id,
+      USER_SESSION_TTL_MS,
+      clientIp
+    );
+    setSessionCookie(res, req, USER_COOKIE_NAME, token, USER_SESSION_TTL_MS);
+
+    res.json({
+      ok: true,
+      firstTime: txResult.firstTime,
+      balance: txResult.balance,
+      user: {
+        id: activeUser.id,
+        user_code: activeUser.user_code,
+        username: activeUser.username,
+        contact_type: activeUser.contact_type,
+        contact_value: activeUser.contact_value,
+        access_code: activeUser.access_code,
+        access_code_used: activeUser.access_code_used,
+        status: activeUser.status,
+        account_stage: activeUser.account_stage,
+        failed_attempts: activeUser.failed_attempts,
+        login_failed_attempts: 0,
+        activated_at: activeUser.activated_at,
+        last_login: activeUser.last_login,
+        created_at: activeUser.created_at,
+        has_password: Boolean(activeUser.password_hash),
+        session_expires_at: expiresAt,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to sign in with VIP access code right now.' });
   }
+});
+
+// ================= DISABLED SELF-REGISTRATION ENDPOINT =================
+
+router.post('/register', registerLimiter, (_req, res) => {
+  res.status(410).json({
+    ok: false,
+    disabled: true,
+    error: 'Account registration has been disabled. Please enter your VIP Access Code to continue.',
+  });
 });
 
 // ================= UNIFIED USER LOGIN (7-DIGIT ID / TELEGRAM / WHATSAPP) =================
@@ -490,6 +643,7 @@ router.post('/login', authLimiter, async (req, res) => {
         activated_at: user.activated_at,
         last_login: now,
         created_at: user.created_at,
+        has_password: Boolean(user.password_hash),
         session_expires_at: expiresAt,
       },
     });
@@ -668,136 +822,14 @@ router.post('/change-password', requireAuthenticatedUser, authLimiter, async (re
   }
 });
 
-// ================= PRESERVED EXISTING ACCESS REQUEST & RECOVERY ROUTES =================
+// ================= DISABLED LEGACY ACCESS REQUEST & RECOVERY ROUTES =================
 
-router.post('/request-access', registerLimiter, async (req, res) => {
-  try {
-    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-    const contactType =
-      typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
-    const rawContact =
-      typeof req.body?.contactValue === 'string' ? req.body.contactValue : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    const normalized = normalizeContact(contactType, rawContact);
-    if (!normalized.ok) {
-      res.status(400).json({ error: normalized.error });
-      return;
-    }
-
-    const username = rawUsername || normalized.value.slice(0, 50);
-    if (username.length < 2 || username.length > 50) {
-      res.status(400).json({ error: 'Username must be between 2 and 50 characters.' });
-      return;
-    }
-
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-      return;
-    }
-
-    const db = getDb();
-
-    const existingUser = db
-      .prepare('SELECT id FROM users WHERE LOWER(contact_value) = LOWER(?)')
-      .get(normalized.value);
-    if (existingUser) {
-      res.status(409).json({
-        duplicate: true,
-        error: 'An account with this Telegram username or WhatsApp number already exists.',
-      });
-      return;
-    }
-
-    const existingReq = db
-      .prepare('SELECT id FROM access_requests WHERE LOWER(contact_value) = LOWER(?)')
-      .get(normalized.value);
-    if (existingReq) {
-      res.status(409).json({
-        duplicate: true,
-        error:
-          'An access request with this Telegram username or WhatsApp number already exists.',
-      });
-      return;
-    }
-
-    const passwordHash = await bcrypt.hash(password, 12);
-    const invoicePayload = `etebox_access_${generateRandomToken(12)}`;
-    const statusToken = generateRandomToken(24);
-    const statusTokenHash = hashToken(statusToken);
-
-    const invoiceRes = await createTelegramStarsInvoiceLink({
-      payload: invoicePayload,
-      username,
-    });
-
-    const tx = db.transaction(() => {
-      const insertReq = db
-        .prepare(
-          `INSERT INTO access_requests
-           (username, contact_type, contact_value, password_hash, payment_status, request_status, status_token_hash, invoice_payload)
-           VALUES (?, ?, ?, ?, 'pending', 'pending', ?, ?)`
-        )
-        .run(
-          username,
-          normalized.type,
-          normalized.value,
-          passwordHash,
-          statusTokenHash,
-          invoicePayload
-        );
-
-      const requestId = Number(insertReq.lastInsertRowid);
-
-      db.prepare(
-        `INSERT INTO payment_transactions
-         (access_request_id, invoice_payload, amount_stars, currency, status)
-         VALUES (?, ?, ?, ?, 'created')`
-      ).run(requestId, invoicePayload, ACCESS_FEE_STARS, STARS_CURRENCY);
-
-      return requestId;
-    });
-
-    const requestId = tx();
-
-    if (invoiceRes.ok) {
-      res.status(201).json({
-        ok: true,
-        requestId,
-        statusToken,
-        invoiceUrl: invoiceRes.invoiceUrl,
-        amountStars: ACCESS_FEE_STARS,
-        currency: STARS_CURRENCY,
-        paymentStatus: 'pending',
-        requestStatus: 'pending',
-        telegramConfigured: true,
-      });
-      return;
-    }
-
-    res.status(201).json({
-      ok: true,
-      requestId,
-      statusToken,
-      invoiceUrl: null,
-      amountStars: ACCESS_FEE_STARS,
-      currency: STARS_CURRENCY,
-      paymentStatus: 'pending',
-      requestStatus: 'pending',
-      telegramConfigured: invoiceRes.configured,
-      paymentNotice: invoiceRes.error,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : '';
-    if (message.includes('UNIQUE')) {
-      res.status(409).json({
-        duplicate: true,
-        error: 'An account or request with this contact already exists.',
-      });
-      return;
-    }
-    res.status(500).json({ error: 'Unable to submit access request.' });
-  }
+router.post('/request-access', registerLimiter, (_req, res) => {
+  res.status(410).json({
+    ok: false,
+    disabled: true,
+    error: 'Legacy registration access requests have been replaced by VIP Access Code login.',
+  });
 });
 
 router.get('/request-access/:id/status', (req, res) => {
@@ -835,43 +867,12 @@ router.get('/request-access/:id/status', (req, res) => {
   });
 });
 
-router.post('/forgot-password', registerLimiter, (req, res) => {
-  try {
-    const contactType =
-      typeof req.body?.contactType === 'string' ? req.body.contactType.trim() : '';
-    const rawContact =
-      typeof req.body?.contactValue === 'string' ? req.body.contactValue : '';
-
-    const normalized = normalizeContact(contactType, rawContact);
-    if (!normalized.ok) {
-      res.status(400).json({ error: normalized.error });
-      return;
-    }
-
-    const db = getDb();
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO password_recovery_requests (contact_type, contact_value, request_status)
-         VALUES (?, ?, 'pending')`
-      ).run(normalized.type, normalized.value);
-
-      db.prepare(
-        `INSERT INTO notifications (type, message, is_read)
-         VALUES ('password_recovery', ?, 0)`
-      ).run(
-        `Password recovery request submitted for ${normalized.type.toUpperCase()}: ${normalized.value}`
-      );
-    });
-    tx();
-
-    res.status(201).json({
-      ok: true,
-      message:
-        'Your password recovery request has been sent to the administrator. They will contact you once reset.',
-    });
-  } catch {
-    res.status(500).json({ error: 'Unable to submit password recovery request.' });
-  }
+router.post('/forgot-password', registerLimiter, (_req, res) => {
+  res.status(410).json({
+    ok: false,
+    disabled: true,
+    error: 'Password recovery requests have been disabled. Please contact support via Messages.',
+  });
 });
 
 export default router;

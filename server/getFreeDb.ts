@@ -5,7 +5,7 @@ import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
 import { hashToken, validateSafeUrl } from './security.ts';
 
 export const SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second temporary sample access window
-export const POINTS_STORE_SAMPLE_SESSION_TTL_MS = 3 * 60 * 60 * 1000; // Matches FREE STORE entry session lifetime
+export const POINTS_STORE_SAMPLE_SESSION_TTL_MS = 15_000; // Strict 15-second FREE STORE product sample window
 
 export interface GetFreeSettingsRow {
   id: number;
@@ -198,6 +198,8 @@ export function ensureGetFreeTables(db: Database.Database): void {
     "TEXT NOT NULL DEFAULT 'TikTok#ETEBOXVIP'"
   );
   ensureColumn(db, 'get_free_sample_sessions', 'scope', "TEXT NOT NULL DEFAULT 'SAMPLE_15S'");
+  ensureColumn(db, 'get_free_sample_sessions', 'product_id', 'INTEGER');
+  ensureColumn(db, 'get_free_sample_sessions', 'entry_token_hash', 'TEXT');
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
   // Reads existing telegram_link / support_link purely as initial default fallbacks if available.
@@ -508,6 +510,8 @@ export function createFreeSampleSession(input: {
 export function createPointsStoreSampleSession(input: {
   freeUserId?: number | null;
   fsUserCode?: string | null;
+  productId?: number | null;
+  entryTokenHash?: string | null;
   sampleRequired: boolean;
   ipHash?: string | null;
   ttlMs?: number;
@@ -517,27 +521,68 @@ export function createPointsStoreSampleSession(input: {
   createdAtMs: number;
   expiresAtMs: number;
   remainingMs: number;
+  productId: number | null;
 } {
   const db = getGetFreeDb();
   const ttlMs = Math.min(
     POINTS_STORE_SAMPLE_SESSION_TTL_MS,
-    Math.max(5000, Number(input.ttlMs || POINTS_STORE_SAMPLE_SESSION_TTL_MS))
+    Math.max(1000, Number(input.ttlMs || POINTS_STORE_SAMPLE_SESSION_TTL_MS))
   );
   const rawToken = `fps_${crypto.randomBytes(24).toString('hex')}`;
   const tokenHash = hashToken(rawToken);
   const nowMs = Date.now();
-  const expiresAtMs = nowMs + ttlMs;
+  const scopedProductId =
+    typeof input.productId === 'number' && Number.isInteger(input.productId) && input.productId > 0
+      ? input.productId
+      : null;
+  const entryTokenHash = (input.entryTokenHash || '').trim() || null;
 
+  if (scopedProductId && entryTokenHash) {
+    const activeExisting = db
+      .prepare(
+        `SELECT id, created_at_ms, expires_at_ms
+         FROM get_free_sample_sessions
+         WHERE scope = 'POINTS_STORE'
+           AND product_id = ?
+           AND entry_token_hash = ?
+           AND revoked_at_ms IS NULL
+           AND expires_at_ms > ?
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(scopedProductId, entryTokenHash, nowMs) as
+      | { id: number; created_at_ms: number; expires_at_ms: number }
+      | undefined;
+
+    if (activeExisting) {
+      db.prepare('UPDATE get_free_sample_sessions SET session_token_hash = ? WHERE id = ?').run(
+        tokenHash,
+        activeExisting.id
+      );
+      return {
+        sessionId: activeExisting.id,
+        samplesToken: rawToken,
+        createdAtMs: activeExisting.created_at_ms,
+        expiresAtMs: activeExisting.expires_at_ms,
+        remainingMs: Math.max(0, activeExisting.expires_at_ms - nowMs),
+        productId: scopedProductId,
+      };
+    }
+  }
+
+  const expiresAtMs = nowMs + ttlMs;
   const info = db
     .prepare(
       `INSERT INTO get_free_sample_sessions
-       (session_token_hash, free_user_id, fs_user_code, sample_required, scope, created_at_ms, expires_at_ms, ip_hash)
-       VALUES (?, ?, ?, ?, 'POINTS_STORE', ?, ?, ?)`
+       (session_token_hash, free_user_id, fs_user_code, product_id, entry_token_hash, sample_required, scope, created_at_ms, expires_at_ms, ip_hash)
+       VALUES (?, ?, ?, ?, ?, ?, 'POINTS_STORE', ?, ?, ?)`
     )
     .run(
       tokenHash,
       input.freeUserId ?? null,
       input.fsUserCode || null,
+      scopedProductId,
+      entryTokenHash,
       input.sampleRequired ? 1 : 0,
       nowMs,
       expiresAtMs,
@@ -550,6 +595,7 @@ export function createPointsStoreSampleSession(input: {
     createdAtMs: nowMs,
     expiresAtMs,
     remainingMs: ttlMs,
+    productId: scopedProductId,
   };
 }
 
@@ -643,6 +689,7 @@ export function validatePointsStoreSampleSession(rawToken: string): {
   remainingMs: number;
   fsUserCode?: string | null;
   freeUserId?: number | null;
+  productId?: number | null;
 } {
   const clean = (rawToken || '').trim();
   if (!clean) {
@@ -652,7 +699,7 @@ export function validatePointsStoreSampleSession(rawToken: string): {
   const tokenHash = hashToken(clean);
   const row = db
     .prepare(
-      `SELECT id, free_user_id, fs_user_code, expires_at_ms, revoked_at_ms
+      `SELECT id, free_user_id, fs_user_code, product_id, expires_at_ms, revoked_at_ms
        FROM get_free_sample_sessions
        WHERE session_token_hash = ? AND scope = 'POINTS_STORE'`
     )
@@ -661,6 +708,7 @@ export function validatePointsStoreSampleSession(rawToken: string): {
         id: number;
         free_user_id: number | null;
         fs_user_code: string | null;
+        product_id: number | null;
         expires_at_ms: number;
         revoked_at_ms: number | null;
       }
@@ -677,6 +725,7 @@ export function validatePointsStoreSampleSession(rawToken: string): {
       sessionId: row.id,
       expiresAtMs: row.expires_at_ms,
       remainingMs: 0,
+      productId: row.product_id,
     };
   }
 
@@ -688,6 +737,7 @@ export function validatePointsStoreSampleSession(rawToken: string): {
     remainingMs: Math.max(0, row.expires_at_ms - nowMs),
     fsUserCode: row.fs_user_code,
     freeUserId: row.free_user_id,
+    productId: row.product_id,
   };
 }
 

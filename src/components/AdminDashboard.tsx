@@ -35,22 +35,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiRequest } from '../api';
+import { ApiError, apiRequest } from '../api';
 import { TRANSLATIONS } from '../i18n';
 import type {
-  AccessRequestRow,
   AdminFileRow,
   AdminManagedUser,
   AdminNotification,
   AdminStats,
   AdminUser,
   Category,
-  ContactType,
   Language,
   LoginAttemptRow,
   PaymentTransactionRow,
   PublicSettings,
-  RecoveryRequestRow,
 } from '../types';
 import {
   AdminBalanceHistoryPanel,
@@ -100,7 +97,7 @@ type AdminSection =
   | 'settings'
   | 'admin-account';
 
-type UserSubTab = 'new' | 'paid' | 'active' | 'all' | 'access' | 'recovery' | 'payments';
+type UserSubTab = 'all' | 'active' | 'payments';
 
 export function AdminDashboard({
   admin,
@@ -124,12 +121,13 @@ export function AdminDashboard({
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [users, setUsers] = useState<AdminManagedUser[]>([]);
   const [loginAttempts, setLoginAttempts] = useState<LoginAttemptRow[]>([]);
-  const [accessRequests, setAccessRequests] = useState<AccessRequestRow[]>([]);
-  const [recoveryRequests, setRecoveryRequests] = useState<RecoveryRequestRow[]>([]);
   const [payments, setPayments] = useState<PaymentTransactionRow[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [files, setFiles] = useState<AdminFileRow[]>([]);
   const [unreadSupportMessages, setUnreadSupportMessages] = useState(0);
+  const [unreadVipMessages, setUnreadVipMessages] = useState(0);
+  const [unreadFreeMessages, setUnreadFreeMessages] = useState(0);
+  const [unreadVipReqMessages, setUnreadVipReqMessages] = useState(0);
   const [selectedNotifIds, setSelectedNotifIds] = useState<number[]>([]);
   const [notifConfirmAction, setNotifConfirmAction] = useState<
     { kind: 'single'; id: number } | { kind: 'selected' } | { kind: 'read' } | null
@@ -156,7 +154,7 @@ export function AdminDashboard({
   });
 
   // User sub-tab, search & copied code feedback
-  const [userSubTab, setUserSubTab] = useState<UserSubTab>('new');
+  const [userSubTab, setUserSubTab] = useState<UserSubTab>('all');
   const [userSearch, setUserSearch] = useState('');
   const [copiedCodeUserId, setCopiedCodeUserId] = useState<number | null>(null);
 
@@ -217,15 +215,21 @@ export function AdminDashboard({
 
   // Modals
   const [detailUser, setDetailUser] = useState<AdminManagedUser | null>(null);
-  const [resetPwdUser, setResetPwdUser] = useState<AdminManagedUser | null>(null);
-  const [resetPwdValue, setResetPwdValue] = useState('');
-  const [showAddUser, setShowAddUser] = useState(false);
-  const [newUserForm, setNewUserForm] = useState<{
-    username: string;
-    contactType: ContactType;
-    contactValue: string;
-    password: string;
-  }>({ username: '', contactType: 'telegram', contactValue: '', password: '' });
+  const [vipCodeModalOpen, setVipCodeModalOpen] = useState(false);
+  const [vipCodeTelegram, setVipCodeTelegram] = useState('');
+  const [vipCodeCustom, setVipCodeCustom] = useState('');
+  const [generatedVipResult, setGeneratedVipResult] = useState<{
+    userCode: string;
+    accessCode: string;
+  } | null>(null);
+  const [addBalanceUser, setAddBalanceUser] = useState<AdminManagedUser | null>(null);
+  const [addBalanceAmount, setAddBalanceAmount] = useState('');
+  const [addBalanceNote, setAddBalanceNote] = useState('');
+  const [balanceReauthRequired, setBalanceReauthRequired] = useState(false);
+  const [balanceReauthTotpRequired, setBalanceReauthTotpRequired] = useState(false);
+  const [balanceReauthPassword, setBalanceReauthPassword] = useState('');
+  const [balanceReauthTotp, setBalanceReauthTotp] = useState('');
+  const [balanceModalError, setBalanceModalError] = useState<string | null>(null);
 
   // Category modal state
   const [catModal, setCatModal] = useState<{
@@ -282,13 +286,11 @@ export function AdminDashboard({
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, nt, us, la, ar, rr, pm, ct, fl, sg] = await Promise.all([
+      const [st, nt, us, la, pm, ct, fl, sg] = await Promise.all([
         apiRequest<{ stats: AdminStats }>('/api/admin/stats'),
         apiRequest<{ notifications: AdminNotification[] }>('/api/admin/notifications'),
         apiRequest<{ users: AdminManagedUser[] }>('/api/admin/users'),
         apiRequest<{ attempts: LoginAttemptRow[] }>('/api/admin/login-attempts'),
-        apiRequest<{ requests: AccessRequestRow[] }>('/api/admin/access-requests'),
-        apiRequest<{ requests: RecoveryRequestRow[] }>('/api/admin/recovery-requests'),
         apiRequest<{ transactions: PaymentTransactionRow[] }>('/api/admin/payments'),
         apiRequest<{ categories: Category[] }>('/api/admin/categories'),
         apiRequest<{ files: AdminFileRow[] }>('/api/admin/files'),
@@ -296,11 +298,12 @@ export function AdminDashboard({
       ]);
       setStats(st.stats);
       setUnreadSupportMessages(st.stats.unreadSupportMessages || 0);
+      setUnreadVipMessages(st.stats.unreadVipSupportMessages || 0);
+      setUnreadFreeMessages(st.stats.unreadFreeSupportMessages || 0);
+      setUnreadVipReqMessages(st.stats.unreadVipRequestSupportMessages || 0);
       setNotifications(nt.notifications);
       setUsers(us.users);
       setLoginAttempts(la.attempts);
-      setAccessRequests(ar.requests);
-      setRecoveryRequests(rr.requests);
       setPayments(pm.transactions);
       setCategories(ct.categories);
       setFiles(fl.files);
@@ -398,10 +401,25 @@ export function AdminDashboard({
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      apiRequest<{ ok: boolean; unreadCount: number }>('/api/admin/support/unread-count')
+      apiRequest<{
+        ok: boolean;
+        unreadCount: number;
+        vipUnread?: number;
+        freeUnread?: number;
+        vipRequestUnread?: number;
+      }>('/api/admin/support/unread-count')
         .then((res) => {
           if (typeof res.unreadCount === 'number') {
             setUnreadSupportMessages(res.unreadCount);
+          }
+          if (typeof res.vipUnread === 'number') {
+            setUnreadVipMessages(res.vipUnread);
+          }
+          if (typeof res.freeUnread === 'number') {
+            setUnreadFreeMessages(res.freeUnread);
+          }
+          if (typeof res.vipRequestUnread === 'number') {
+            setUnreadVipReqMessages(res.vipRequestUnread);
           }
         })
         .catch(() => {
@@ -493,106 +511,118 @@ export function AdminDashboard({
     }
   }
 
-  async function handleAddAccessCode(userId: number) {
+  async function handleGenerateVipAccessCode(e: React.FormEvent) {
+    e.preventDefault();
     setBusy(true);
     try {
-      const res = await apiRequest<{ accessCode: string; userCode: string }>(
-        `/api/admin/users/${userId}/add-access-code`,
-        { method: 'POST' }
-      );
+      const res = await apiRequest<{
+        ok: boolean;
+        id: number;
+        userCode: string;
+        accessCode: string;
+      }>('/api/admin/users/vip-access', {
+        method: 'POST',
+        body: {
+          telegramUsername: vipCodeTelegram.trim() || undefined,
+          accessCode: vipCodeCustom.trim() || undefined,
+        },
+      });
+      setGeneratedVipResult({ userCode: res.userCode, accessCode: res.accessCode });
+      setVipCodeTelegram('');
+      setVipCodeCustom('');
       notify(
         'ok',
         isAr
-          ? `تم تعيين كود الدخول ${res.accessCode} للمستخدم ${res.userCode} ونقله إلى المستخدمين المدفوعين.`
-          : `Access code ${res.accessCode} assigned to User ID ${res.userCode}. Moved to PAID USERS.`
+          ? `تم إنشاء كود VIP: ${res.accessCode} · معرف المستخدم: ${res.userCode}`
+          : `VIP Access Code created: ${res.accessCode} · User ID: ${res.userCode}`
       );
       await refreshAll();
     } catch (err) {
       notify(
         'err',
-        err instanceof Error ? err.message : tr('Failed to assign access code.', 'فشل تعيين كود الدخول.')
+        err instanceof Error
+          ? err.message
+          : tr('Failed to generate VIP access code.', 'فشل إنشاء كود دخول VIP.')
       );
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleRejectUser(userId: number) {
-    setBusy(true);
-    try {
-      await apiRequest(`/api/admin/users/${userId}/reject`, { method: 'POST' });
-      notify('ok', tr('User rejected.', 'تم رفض المستخدم.'));
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Failed to reject user.', 'فشل رفض المستخدم.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApproveAccessRequest(id: number) {
-    setBusy(true);
-    try {
-      const res = await apiRequest<{ accessCode: string; userCode?: string }>(
-        `/api/admin/access-requests/${id}/approve`,
-        { method: 'POST' }
-      );
-      notify(
-        'ok',
-        isAr
-          ? `تمت الموافقة! معرف المستخدم: ${res.userCode || '—'} · كود الدخول: ${res.accessCode}`
-          : `Approved! User ID: ${res.userCode || '—'} · Generated Access Code: ${res.accessCode}`
-      );
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Approval failed.', 'فشلت الموافقة.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRejectAccessRequest(id: number) {
-    setBusy(true);
-    try {
-      await apiRequest(`/api/admin/access-requests/${id}/reject`, { method: 'POST' });
-      notify('ok', t.savedSuccessfully);
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Rejection failed.', 'فشل الرفض.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResolveRecovery(id: number) {
-    try {
-      await apiRequest(`/api/admin/recovery-requests/${id}/resolve`, { method: 'POST' });
-      notify('ok', t.savedSuccessfully);
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
-    }
-  }
-
-  async function handleCreateUser(e: React.FormEvent) {
+  async function handleAddUserBalanceSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!addBalanceUser) return;
+    const amountNum = Number(addBalanceAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setBalanceModalError(
+        tr('Enter a valid positive balance amount.', 'أدخل مبلغ رصيد موجباً وصحيحاً.')
+      );
+      return;
+    }
+
     setBusy(true);
+    setBalanceModalError(null);
     try {
-      const res = await apiRequest<{ accessCode: string; userCode: string }>('/api/admin/users', {
-        method: 'POST',
-        body: newUserForm,
-      });
-      setShowAddUser(false);
-      setNewUserForm({ username: '', contactType: 'telegram', contactValue: '', password: '' });
+      if (balanceReauthRequired) {
+        await apiRequest('/api/admin/verify-reauth', {
+          method: 'POST',
+          body: {
+            currentPassword: balanceReauthPassword,
+            totpCode: balanceReauthTotp.trim() || undefined,
+          },
+        });
+      }
+
+      const res = await apiRequest<{ ok: boolean; newBalance: number }>(
+        '/api/admin/balance/adjust',
+        {
+          method: 'POST',
+          body: {
+            userId: addBalanceUser.id,
+            direction: 'add',
+            amount: amountNum,
+            note: addBalanceNote.trim() || 'Admin direct balance credit',
+          },
+        }
+      );
+
       notify(
         'ok',
         isAr
-          ? `تم إنشاء المستخدم. المعرف: ${res.userCode} · كود الدخول: ${res.accessCode}`
-          : `User created. User ID: ${res.userCode} · Access Code: ${res.accessCode}`
+          ? `تمت إضافة الرصيد للمستخدم ${addBalanceUser.user_code}. الرصيد الجديد: $${Number(
+              res.newBalance ?? 0
+            ).toFixed(2)}`
+          : `Added $${amountNum.toFixed(2)} to User ${addBalanceUser.user_code}. New balance: $${Number(
+              res.newBalance ?? 0
+            ).toFixed(2)}`
       );
+      setAddBalanceUser(null);
+      setAddBalanceAmount('');
+      setAddBalanceNote('');
+      setBalanceReauthRequired(false);
+      setBalanceReauthTotpRequired(false);
+      setBalanceReauthPassword('');
+      setBalanceReauthTotp('');
       await refreshAll();
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Failed to create user.', 'فشل إنشاء المستخدم.'));
+      if (err instanceof ApiError && err.status === 403 && Boolean(err.data?.reauthRequired)) {
+        setBalanceReauthRequired(true);
+        setBalanceReauthTotpRequired(Boolean(err.data?.totpRequired));
+        setBalanceModalError(
+          tr(
+            'Confirm your administrator password to add balance.',
+            'يرجى تأكيد كلمة مرور المدير لإضافة الرصيد.'
+          )
+        );
+      } else if (err instanceof ApiError && err.status === 403 && Boolean(err.data?.totpRequired)) {
+        setBalanceReauthRequired(true);
+        setBalanceReauthTotpRequired(true);
+        setBalanceModalError(err.message);
+      } else {
+        setBalanceModalError(
+          err instanceof Error ? err.message : tr('Failed to add balance.', 'فشل إضافة الرصيد.')
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -608,8 +638,8 @@ export function AdminDashboard({
       notify(
         'ok',
         isAr
-          ? `كود الدخول الجديد (5 أحرف): ${res.accessCode}`
-          : `New 5-Character Access Code: ${res.accessCode}`
+          ? `كود الدخول الجديد: ${res.accessCode}`
+          : `New Access Code: ${res.accessCode}`
       );
       await refreshAll();
     } catch (err) {
@@ -634,26 +664,6 @@ export function AdminDashboard({
               'تم إلغاء حظر المستخدم وتصفير المحاولات الفاشلة واستعادة حالة الحساب السابقة.'
             )
       );
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResetUserPassword(e: React.FormEvent) {
-    e.preventDefault();
-    if (!resetPwdUser) return;
-    setBusy(true);
-    try {
-      await apiRequest(`/api/admin/users/${resetPwdUser.id}/reset-password`, {
-        method: 'POST',
-        body: { newPassword: resetPwdValue },
-      });
-      setResetPwdUser(null);
-      setResetPwdValue('');
-      notify('ok', t.passwordUpdated);
       await refreshAll();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : tr('Failed.', 'فشل الإجراء.'));
@@ -1188,13 +1198,8 @@ export function AdminDashboard({
     );
   }
 
-  const newUsersList = users.filter((u) => u.account_stage === 'new' && matchesUserSearch(u));
-  const paidUsersList = users.filter((u) => u.account_stage === 'paid' && matchesUserSearch(u));
   const activeUsersList = users.filter((u) => u.account_stage === 'active' && matchesUserSearch(u));
   const allFilteredUsers = users.filter(matchesUserSearch);
-
-  const newUsersCount = users.filter((u) => u.account_stage === 'new').length;
-  const paidUsersCount = users.filter((u) => u.account_stage === 'paid').length;
   const activeUsersCount = users.filter((u) => u.account_stage === 'active').length;
 
   const sampleCategoryFiles = files.filter((f) => f.category_id === selectedSampleCategoryId);
@@ -1234,7 +1239,7 @@ export function AdminDashboard({
           ? 'VIP ПОЛЬЗОВАТЕЛИ'
           : 'VIP USERS',
       icon: Users,
-      count: newUsersCount,
+      count: activeUsersCount,
     },
     {
       id: 'login-attempts',
@@ -1358,14 +1363,53 @@ export function AdminDashboard({
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </span>
-              {item.count !== undefined && item.count > 0 && (
-                <span
-                  className={`font-mono-tabular text-xs font-bold shrink-0 ${
-                    active ? 'text-blue-100' : 'text-[#1D4ED8]'
-                  }`}
-                >
-                  {item.count}
-                </span>
+              {item.id === 'messages' ? (
+                unreadSupportMessages > 0 && (
+                  <span className="flex items-center gap-1 shrink-0 font-mono-tabular text-[10px] font-bold">
+                    {unreadVipReqMessages > 0 && (
+                      <span
+                        title={tr('VIP Code Requests Unread', 'طلبات كود VIP غير مقروءة')}
+                        className="px-1.5 py-0.5 rounded bg-amber-500 text-black"
+                      >
+                        R:{unreadVipReqMessages}
+                      </span>
+                    )}
+                    {unreadVipMessages > 0 && (
+                      <span
+                        title={tr('VIP Store Messages Unread', 'رسائل متجر VIP غير مقروءة')}
+                        className="px-1.5 py-0.5 rounded bg-black text-[#D4AF37]"
+                      >
+                        V:{unreadVipMessages}
+                      </span>
+                    )}
+                    {unreadFreeMessages > 0 && (
+                      <span
+                        title={tr('Free Store Messages Unread', 'رسائل المتجر المجاني غير مقروءة')}
+                        className="px-1.5 py-0.5 rounded bg-emerald-600 text-white"
+                      >
+                        F:{unreadFreeMessages}
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 rounded ${
+                        active ? 'bg-white text-[#1D4ED8]' : 'bg-[#1D4ED8] text-white'
+                      }`}
+                    >
+                      {unreadSupportMessages}
+                    </span>
+                  </span>
+                )
+              ) : (
+                item.count !== undefined &&
+                item.count > 0 && (
+                  <span
+                    className={`font-mono-tabular text-xs font-bold shrink-0 ${
+                      active ? 'text-blue-100' : 'text-[#1D4ED8]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )
               )}
             </button>
           );
@@ -1459,12 +1503,21 @@ export function AdminDashboard({
               </h1>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
                 {[
-                  { label: tr('NEW USERS', 'مستخدمون جدد'), value: newUsersCount },
-                  { label: tr('PAID USERS', 'مستخدمون مدفوعون'), value: paidUsersCount },
-                  { label: tr('ACTIVE USERS', 'مستخدمون نشطون'), value: activeUsersCount },
+                  { label: tr('ACTIVE VIP USERS', 'مستخدمو VIP النشطون'), value: activeUsersCount },
                   { label: t.blockedUsers, value: stats?.blockedUsers ?? 0 },
                   { label: t.unreadAlerts, value: stats?.unreadNotifications ?? 0 },
-                  { label: `${t.totalCategories} / ${t.totalFiles}`, value: `${stats?.totalCategories ?? 0} / ${stats?.totalFiles ?? 0}` },
+                  {
+                    label: tr('VIP CODE REQUESTS (UNREAD)', 'طلبات كود VIP (غير مقروءة)'),
+                    value: unreadVipReqMessages,
+                  },
+                  {
+                    label: `${tr('VIP / FREE UNREAD', 'رسائل VIP / المجاني')}`,
+                    value: `${unreadVipMessages} / ${unreadFreeMessages}`,
+                  },
+                  {
+                    label: `${t.totalCategories} / ${t.totalFiles}`,
+                    value: `${stats?.totalCategories ?? 0} / ${stats?.totalFiles ?? 0}`,
+                  },
                 ].map((metric) => (
                   <div
                     key={metric.label}
@@ -1596,13 +1649,11 @@ export function AdminDashboard({
                           <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-xs text-[#A68942]">
                               <span className="font-semibold text-[#7A5B11]">
-                                {n.type === 'access_request'
-                                  ? t.accessRequests
-                                  : n.type === 'blocked_user'
+                                {n.type === 'blocked_user'
                                   ? t.blockedUsers
                                   : n.type === 'security_alert'
                                   ? tr('Security Alert', 'تنبيه أمني')
-                                  : t.recoveryRequests}
+                                  : tr('System Notification', 'إشعار النظام')}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono-tabular">
@@ -1654,11 +1705,17 @@ export function AdminDashboard({
             <AdminMessagesPanel
               lang={lang}
               onUnreadCountChange={setUnreadSupportMessages}
+              onCountsChange={(counts) => {
+                setUnreadSupportMessages(counts.totalUnread);
+                setUnreadVipMessages(counts.vipUnread);
+                setUnreadFreeMessages(counts.freeUnread);
+                setUnreadVipReqMessages(counts.vipRequestUnread);
+              }}
               onNotify={notify}
             />
           )}
 
-          {/* ================= USER MANAGEMENT (NEW / PAID / ACTIVE + EXISTING) ================= */}
+          {/* ================= USER MANAGEMENT (SIMPLIFIED VIP USERS) ================= */}
           {section === 'users' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1672,31 +1729,31 @@ export function AdminDashboard({
                   </h1>
                   <p className="text-xs text-[#9A7B2C] mt-0.5">
                     {tr(
-                      'VIP Store accounts only (separate from FREE STORE USERS).',
-                      'حسابات متجر VIP فقط (منفصلة تماماً عن مستخدمي المتجر المجاني).'
+                      'VIP Store accounts, 7-digit User IDs, reusable Access Codes, Balances, and Account Controls.',
+                      'حسابات متجر VIP ومعرفات الـ 7 أرقام وأكواد الدخول المتكررة والأرصدة وإدارة الحسابات.'
                     )}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowAddUser(true)}
+                  onClick={() => {
+                    setGeneratedVipResult(null);
+                    setVipCodeTelegram('');
+                    setVipCodeCustom('');
+                    setVipCodeModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-semibold cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>{t.addUser}</span>
+                  <KeyRound className="w-4 h-4" />
+                  <span>{tr('Generate VIP Access Code', 'إنشاء كود دخول VIP')}</span>
                 </button>
               </div>
 
-              {/* Sub-tabs: 3 Dedicated User Management Sections + All + Existing Tabs */}
               <div className="flex flex-wrap items-center gap-2 border-b border-[#E8DFC8] pb-3">
                 {(
                   [
-                    ['new', `${tr('NEW USERS', 'مستخدمون جدد')} (${newUsersCount})`],
-                    ['paid', `${tr('PAID USERS', 'مستخدمون مدفوعون')} (${paidUsersCount})`],
-                    ['active', `${tr('ACTIVE USERS', 'مستخدمون نشطون')} (${activeUsersCount})`],
-                    ['all', `${tr('All Users', 'جميع المستخدمين')} (${users.length})`],
-                    ['access', `${t.accessRequests} (${accessRequests.length})`],
-                    ['recovery', `${t.recoveryRequests} (${recoveryRequests.length})`],
+                    ['all', `${tr('All VIP Users', 'جميع مستخدمي VIP')} (${users.length})`],
+                    ['active', `${tr('Active Users', 'المستخدمون النشطون')} (${activeUsersCount})`],
                     ['payments', `${t.paymentsLog} (${payments.length})`],
                   ] as const
                 ).map(([id, label]) => (
@@ -1715,10 +1772,7 @@ export function AdminDashboard({
                 ))}
               </div>
 
-              {(userSubTab === 'new' ||
-                userSubTab === 'paid' ||
-                userSubTab === 'active' ||
-                userSubTab === 'all') && (
+              {(userSubTab === 'all' || userSubTab === 'active') && (
                 <div className="relative max-w-sm">
                   <Search className="w-4 h-4 text-[#A68942] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                   <input
@@ -1726,592 +1780,168 @@ export function AdminDashboard({
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
                     placeholder={tr(
-                      'Search 7-digit ID, username, contact, code...',
-                      'ابحث بالمعرف من 7 أرقام أو الاسم أو جهة الاتصال أو الكود...'
+                      'Search 7-digit ID, Telegram, access code...',
+                      'ابحث بالمعرف من 7 أرقام أو تيليجرام أو كود الدخول...'
                     )}
                     className="w-full ps-9 pe-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
               )}
 
-              {/* A. NEW USERS */}
-              {userSubTab === 'new' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactMethod}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactValue}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.registrationDate}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {newUsersList.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            {tr(
-                              'No new users awaiting access code assignment.',
-                              'لا يوجد مستخدمون جدد بانتظار تعيين كود الدخول.'
-                            )}
-                          </td>
+              {(userSubTab === 'all' || userSubTab === 'active') && (() => {
+                const rows = userSubTab === 'active' ? activeUsersList : allFilteredUsers;
+                return (
+                  <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
+                    <table className="w-full text-xs text-start border-collapse">
+                      <thead>
+                        <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
+                          <th className="py-3 px-3 text-start font-bold">
+                            {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
+                          </th>
+                          <th className="py-3 px-3 text-start font-bold">
+                            {tr('Access Code', 'كود الدخول')}
+                          </th>
+                          <th className="py-3 px-3 text-start font-bold">
+                            {tr('Balance', 'الرصيد')}
+                          </th>
+                          <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
+                          <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
                         </tr>
-                      ) : (
-                        newUsersList.map((u) => (
-                          <tr key={u.id} className="hover:bg-[#FCFBF7]">
-                            <td className="py-3 px-3 font-mono-tabular font-bold text-[#7A5B11]">
-                              {u.user_code}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                              {u.username}
-                            </td>
-                            <td className="py-3 px-3 uppercase">{u.contact_type}</td>
-                            <td className="py-3 px-3 font-mono-tabular">{u.contact_value}</td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {new Date(u.created_at).toLocaleString()}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-amber-700">
-                              {tr('NEW (Awaiting Code)', 'جديد (بانتظار الكود)')}
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleAddAccessCode(u.id)}
-                                  className="px-3 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  {tr('ADD ACCESS CODE', 'تعيين كود دخول')}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleRejectUser(u.id)}
-                                  className="px-3 py-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  {tr('REJECT USER', 'رفض المستخدم')}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailUser(u)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" />
-                                  <span>{t.viewDetails}</span>
-                                </button>
-                              </div>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFE7D4]">
+                        {rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-8 text-center text-[#9A7B2C]">
+                              {tr('No VIP users found.', 'لا يوجد مستخدمو VIP حالياً.')}
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* B. PAID USERS */}
-              {userSubTab === 'paid' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('Assigned Access Code', 'كود الدخول المعين')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {paidUsersList.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            {tr(
-                              'No paid users currently awaiting activation.',
-                              'لا يوجد مستخدمون مدفوعون بانتظار التفعيل حالياً.'
-                            )}
-                          </td>
-                        </tr>
-                      ) : (
-                        paidUsersList.map((u) => (
-                          <tr key={u.id} className="hover:bg-[#FCFBF7]">
-                            <td className="py-3 px-3 font-mono-tabular font-bold text-[#7A5B11]">
-                              {u.user_code}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                              {u.username}
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {u.contact_type.toUpperCase()}: {u.contact_value}
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="inline-flex items-center gap-2">
-                                <code className="px-2.5 py-1 rounded bg-black text-[#ECD06F] font-mono-tabular font-bold tracking-widest">
-                                  {u.access_code || '—'}
-                                </code>
-                                {u.access_code && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopyText(u.access_code!, u.id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
-                                  >
-                                    {copiedCodeUserId === u.id ? (
-                                      <>
-                                        <Check className="w-3 h-3" />
-                                        <span>{t.copied}</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3" />
-                                        <span>{tr('COPY', 'نسخ')}</span>
-                                      </>
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 font-semibold">
-                              <span
-                                className={
-                                  u.status === 'blocked' ? 'text-red-700' : 'text-[#1D4ED8]'
-                                }
-                              >
-                                {u.status === 'blocked'
-                                  ? tr('BLOCKED', 'محظور')
-                                  : tr('PAID (Awaiting Activation)', 'مدفوع (بانتظار التفعيل)')}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleGenerateCode(u.id)}
-                                  className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  {t.generateCode}
-                                </button>
-                                {u.status === 'blocked' ? (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, false)}
-                                    className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    {t.unblockUser}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, true)}
-                                    className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    {t.blockUser}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailUser(u)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" />
-                                  <span>{t.viewDetails}</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* C. ACTIVE USERS */}
-              {userSubTab === 'active' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('7-Digit User ID', 'معرف المستخدم (7 أرقام)')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.accountStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('Activated At', 'تاريخ التفعيل')}
-                        </th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {activeUsersList.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            {tr('No active users yet.', 'لا يوجد مستخدمون نشطون بعد.')}
-                          </td>
-                        </tr>
-                      ) : (
-                        activeUsersList.map((u) => (
-                          <tr key={u.id} className="hover:bg-[#FCFBF7]">
-                            <td className="py-3 px-3 font-mono-tabular font-bold text-[#7A5B11]">
-                              {u.user_code}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                              {u.username}
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {u.contact_type.toUpperCase()}: {u.contact_value}
-                            </td>
-                            <td className="py-3 px-3 font-semibold">
-                              <span
-                                className={
-                                  u.status === 'blocked' ? 'text-red-700' : 'text-emerald-700'
-                                }
-                              >
-                                {u.status === 'blocked'
-                                  ? `${t.statusBlocked}`
-                                  : tr('ACTIVE', 'نشط')}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {u.activated_at
-                                ? new Date(u.activated_at).toLocaleString()
-                                : new Date(u.created_at).toLocaleDateString()}
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                {u.status === 'blocked' ? (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, false)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    <ShieldCheck className="w-3 h-3" />
-                                    <span>{t.unblockUser}</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, true)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    <ShieldAlert className="w-3 h-3" />
-                                    <span>{t.blockUser}</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setResetPwdUser(u);
-                                    setResetPwdValue('');
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <KeyRound className="w-3 h-3" />
-                                  <span>{t.resetPassword}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailUser(u)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" />
-                                  <span>{t.viewDetails}</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* ALL USERS TABLE */}
-              {userSubTab === 'all' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('7-Digit ID', 'معرف المستخدم')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactInfo}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.accessCode}</th>
-                        <th className="py-3 px-3 text-start font-bold">
-                          {tr('Stage / Status', 'المرحلة / الحالة')}
-                        </th>
-                        <th className="py-3 px-3 text-start font-bold">{t.registrationDate}</th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {allFilteredUsers.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            {tr('No users found.', 'لا يوجد مستخدمون.')}
-                          </td>
-                        </tr>
-                      ) : (
-                        allFilteredUsers.map((u) => (
-                          <tr key={u.id} className="hover:bg-[#FCFBF7]">
-                            <td className="py-3 px-3 font-mono-tabular font-bold text-[#7A5B11]">
-                              {u.user_code}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                              {u.username}
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {u.contact_type.toUpperCase()}: {u.contact_value}
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular font-bold text-[#5F4509]">
-                              {u.access_code || '—'}
-                            </td>
-                            <td className="py-3 px-3 font-semibold">
-                              <span
-                                className={
-                                  u.status === 'blocked'
-                                    ? 'text-red-700'
-                                    : u.account_stage === 'active'
-                                    ? 'text-emerald-700'
-                                    : 'text-amber-700'
-                                }
-                              >
-                                {u.account_stage.toUpperCase()} · {u.status.toUpperCase()}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {new Date(u.created_at).toLocaleDateString()}
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                {u.status === 'blocked' ? (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, false)}
-                                    className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
-                                  >
-                                    {t.unblockUser}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleToggleBlock(u.id, true)}
-                                    className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
-                                  >
-                                    {t.blockUser}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setResetPwdUser(u);
-                                    setResetPwdValue('');
-                                  }}
-                                  className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
-                                >
-                                  {t.resetPassword}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailUser(u)}
-                                  className="px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold cursor-pointer"
-                                >
-                                  {t.viewDetails}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {userSubTab === 'access' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactType}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactValue}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.paymentStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.requestStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">
-                          {t.registrationDate}
-                        </th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {accessRequests.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="py-8 text-center text-[#9A7B2C]">
-                            {tr('No access requests yet.', 'لا توجد طلبات دخول بعد.')}
-                          </td>
-                        </tr>
-                      ) : (
-                        accessRequests.map((r) => (
-                          <tr key={r.id} className="hover:bg-[#FCFBF7]">
-                            <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                              {r.username}
-                            </td>
-                            <td className="py-3 px-3 uppercase">{r.contact_type}</td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {r.contact_value}
-                            </td>
-                            <td className="py-3 px-3 font-semibold">
-                              <span
-                                className={
-                                  r.payment_status === 'paid'
-                                    ? 'text-emerald-700'
-                                    : 'text-amber-700'
-                                }
-                              >
-                                {r.payment_status === 'paid' ? t.paid : t.unpaid}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 font-semibold">
-                              {r.request_status === 'approved'
-                                ? t.approved
-                                : r.request_status === 'rejected'
-                                ? t.rejected
-                                : t.statusPending}
-                            </td>
-                            <td className="py-3 px-3 font-mono-tabular">
-                              {new Date(r.created_at).toLocaleString()}
-                            </td>
-                            <td className="py-3 px-3">
-                              {r.request_status === 'pending' && (
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={busy || r.payment_status !== 'paid'}
-                                    onClick={() => handleApproveAccessRequest(r.id)}
-                                    className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-40 text-white font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    {t.approveAndGenerate}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleRejectAccessRequest(r.id)}
-                                    className="px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    {t.reject}
-                                  </button>
+                        ) : (
+                          rows.map((u) => (
+                            <tr key={u.id} className="hover:bg-[#FCFBF7]">
+                              <td className="py-3 px-3">
+                                <div className="font-mono-tabular font-bold text-[#7A5B11]">
+                                  {u.user_code}
                                 </div>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {userSubTab === 'recovery' && (
-                <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
-                  <table className="w-full text-xs text-start border-collapse">
-                    <thead>
-                      <tr className="bg-[#FCFBF7] border-b border-[#E8DFC8] text-[#7A5B11]">
-                        <th className="py-3 px-3 text-start font-bold">{t.contactType}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.contactValue}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.username}</th>
-                        <th className="py-3 px-3 text-start font-bold">{t.requestStatus}</th>
-                        <th className="py-3 px-3 text-start font-bold">
-                          {t.registrationDate}
-                        </th>
-                        <th className="py-3 px-3 text-end font-bold">{t.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE7D4]">
-                      {recoveryRequests.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-[#9A7B2C]">
-                            {tr(
-                              'No password recovery requests yet.',
-                              'لا توجد طلبات استعادة كلمة مرور بعد.'
-                            )}
-                          </td>
-                        </tr>
-                      ) : (
-                        recoveryRequests.map((r) => {
-                          const matchedUser = r.user_id
-                            ? users.find((u) => u.id === r.user_id) || null
-                            : null;
-                          return (
-                            <tr key={r.id} className="hover:bg-[#FCFBF7]">
-                              <td className="py-3 px-3 uppercase">{r.contact_type}</td>
-                              <td className="py-3 px-3 font-mono-tabular">
-                                {r.contact_value}
-                              </td>
-                              <td className="py-3 px-3 font-semibold text-[#5F4509]">
-                                {r.username || '—'}
-                              </td>
-                              <td className="py-3 px-3 font-semibold">
-                                {r.request_status === 'resolved'
-                                  ? t.resolved
-                                  : t.statusPending}
-                              </td>
-                              <td className="py-3 px-3 font-mono-tabular">
-                                {new Date(r.created_at).toLocaleString()}
+                                {u.contact_value && !u.contact_value.startsWith('vip:') && (
+                                  <div className="text-[11px] font-mono-tabular text-[#9A7B2C]">
+                                    {u.contact_value}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-3">
-                                <div className="flex items-center justify-end gap-1.5">
-                                  {matchedUser && (
+                                <div className="inline-flex items-center gap-2">
+                                  <code className="px-2.5 py-1 rounded bg-black text-[#ECD06F] font-mono-tabular font-bold tracking-wider">
+                                    {u.access_code || '—'}
+                                  </code>
+                                  {u.access_code && (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setResetPwdUser(matchedUser);
-                                        setResetPwdValue('');
-                                      }}
-                                      className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
+                                      onClick={() => handleCopyText(u.access_code!, u.id)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold cursor-pointer"
                                     >
-                                      {t.resetPassword}
+                                      {copiedCodeUserId === u.id ? (
+                                        <>
+                                          <Check className="w-3 h-3" />
+                                          <span>{t.copied}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          <span>{tr('COPY', 'نسخ')}</span>
+                                        </>
+                                      )}
                                     </button>
                                   )}
-                                  {r.request_status === 'pending' && (
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 font-mono-tabular font-bold text-emerald-700">
+                                ${Number(u.balance ?? 0).toFixed(2)}
+                              </td>
+                              <td className="py-3 px-3 font-semibold">
+                                <span
+                                  className={
+                                    u.status === 'blocked'
+                                      ? 'text-red-700'
+                                      : u.status === 'active'
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
+                                  }
+                                >
+                                  {u.status === 'blocked'
+                                    ? t.statusBlocked
+                                    : u.status === 'active'
+                                    ? tr('ACTIVE', 'نشط')
+                                    : t.statusPending}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setAddBalanceUser(u);
+                                      setAddBalanceAmount('');
+                                      setAddBalanceNote('');
+                                      setBalanceReauthRequired(false);
+                                      setBalanceReauthTotpRequired(false);
+                                      setBalanceReauthPassword('');
+                                      setBalanceReauthTotp('');
+                                      setBalanceModalError(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>{tr('Add Balance', 'إضافة رصيد')}</span>
+                                  </button>
+                                  {u.status === 'blocked' ? (
                                     <button
                                       type="button"
-                                      onClick={() => handleResolveRecovery(r.id)}
-                                      className="px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
+                                      disabled={busy}
+                                      onClick={() => handleToggleBlock(u.id, false)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
                                     >
-                                      {t.resolve}
+                                      <ShieldCheck className="w-3 h-3" />
+                                      <span>{t.unblockUser}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => handleToggleBlock(u.id, true)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold whitespace-nowrap cursor-pointer"
+                                    >
+                                      <ShieldAlert className="w-3 h-3" />
+                                      <span>{t.blockUser}</span>
                                     </button>
                                   )}
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleGenerateCode(u.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2B2] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-3 h-3" />
+                                    <span>{tr('New Code', 'كود جديد')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailUser(u)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E8DFC8] text-[#7A5B11] hover:bg-[#FAF7F0] font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    <span>{t.viewDetails}</span>
+                                  </button>
                                 </div>
                               </td>
                             </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
 
               {userSubTab === 'payments' && (
                 <div className="overflow-x-auto border border-[#E8DFC8] rounded-xl">
@@ -4035,6 +3665,12 @@ export function AdminDashboard({
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
+                <dt className="text-[#A68942]">{tr('Balance', 'الرصيد')}</dt>
+                <dd className="font-mono-tabular font-bold text-emerald-700">
+                  ${Number(detailUser.balance ?? 0).toFixed(2)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
                 <dt className="text-[#A68942]">{t.contactType}</dt>
                 <dd className="font-semibold uppercase">{detailUser.contact_type}</dd>
               </div>
@@ -4043,25 +3679,14 @@ export function AdminDashboard({
                 <dd className="font-mono-tabular font-semibold">{detailUser.contact_value}</dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">{t.passwordStatus}</dt>
-                <dd className="font-semibold">{detailUser.password_status}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
                 <dt className="text-[#A68942]">{t.accessCode}</dt>
                 <dd className="font-mono-tabular font-bold">
                   {detailUser.access_code || '—'}
-                  {detailUser.access_code && detailUser.access_code_used === 1
-                    ? tr(' (Used)', ' (مستخدم)')
-                    : ''}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
-                <dt className="text-[#A68942]">
-                  {tr('Account Stage / Status', 'مرحلة / حالة الحساب')}
-                </dt>
-                <dd className="font-semibold uppercase">
-                  {detailUser.account_stage} · {detailUser.status}
-                </dd>
+                <dt className="text-[#A68942]">{t.accountStatus}</dt>
+                <dd className="font-semibold uppercase">{detailUser.status}</dd>
               </div>
               <div className="flex justify-between gap-2 py-1.5 border-b border-[#EFE7D4]">
                 <dt className="text-[#A68942]">
@@ -4111,46 +3736,107 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* Reset User Password Modal */}
-      {resetPwdUser && (
+      {/* Generate VIP Access Code Modal */}
+      {vipCodeModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[#7A5B11]">
-                {t.resetPassword} · {resetPwdUser.username} ({resetPwdUser.user_code})
+                {tr('Generate VIP Access Code', 'إنشاء كود دخول VIP')}
               </h3>
               <button
                 type="button"
-                onClick={() => setResetPwdUser(null)}
+                onClick={() => setVipCodeModalOpen(false)}
                 className="p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleResetUserPassword} className="space-y-4">
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={resetPwdValue}
-                onChange={(e) => setResetPwdValue(e.target.value)}
-                placeholder={t.newPassword}
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-              />
-              <div className="flex gap-2">
+
+            {generatedVipResult && (
+              <div className="p-4 rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/60 text-white space-y-2.5">
+                <p className="text-xs font-semibold text-[#FDE68A]">
+                  {tr(
+                    'VIP Access Code Ready (reusable across logins/devices):',
+                    'كود دخول VIP جاهز (قابل لإعادة الاستخدام):'
+                  )}
+                </p>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-neutral-400">
+                    {tr('7-Digit User ID:', 'معرف المستخدم:')}
+                  </span>
+                  <code className="font-mono-tabular font-bold text-white">
+                    {generatedVipResult.userCode}
+                  </code>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <code className="font-mono-tabular text-base font-bold text-[#ECD06F] tracking-widest">
+                    {generatedVipResult.accessCode}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(generatedVipResult.accessCode, -999)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {copiedCodeUserId === -999 ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t.copied}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{tr('COPY', 'نسخ')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleGenerateVipAccessCode} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr('Telegram @username (Optional)', 'حساب تيليجرام @username (اختياري)')}
+                </label>
+                <input
+                  type="text"
+                  value={vipCodeTelegram}
+                  onChange={(e) => setVipCodeTelegram(e.target.value)}
+                  placeholder="@username"
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr(
+                    'Custom Access Code (Optional — leave blank to auto-generate)',
+                    'كود مخصص (اختياري — اتركه فارغاً للتوليد التلقائي)'
+                  )}
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={vipCodeCustom}
+                  onChange={(e) => setVipCodeCustom(e.target.value.toUpperCase())}
+                  placeholder="VIP-XXXX"
+                  className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
                   disabled={busy}
                   className="flex-1 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold cursor-pointer"
                 >
-                  {t.saveChanges}
+                  {tr('Generate Code', 'توليد الكود')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setResetPwdUser(null)}
+                  onClick={() => setVipCodeModalOpen(false)}
                   className="px-4 py-2.5 rounded-lg border border-[#E8DFC8] text-[#7A5B11] text-sm font-semibold cursor-pointer"
                 >
-                  {t.cancel}
+                  {t.close}
                 </button>
               </div>
             </form>
@@ -4158,83 +3844,100 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* Add User Modal */}
-      {showAddUser && (
+      {/* + Add Balance Modal */}
+      {addBalanceUser && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-[#7A5B11]">{t.addUser}</h3>
+          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#7A5B11]">
+                {tr('Add Balance', 'إضافة رصيد')} · ID {addBalanceUser.user_code}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowAddUser(false)}
+                onClick={() => setAddBalanceUser(null)}
                 className="p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateUser} className="space-y-3.5">
-              <input
-                type="text"
-                required
-                value={newUserForm.username}
-                onChange={(e) =>
-                  setNewUserForm((p) => ({ ...p, username: e.target.value }))
-                }
-                placeholder={t.username}
-                className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
-              <select
-                value={newUserForm.contactType}
-                onChange={(e) =>
-                  setNewUserForm((p) => ({
-                    ...p,
-                    contactType: e.target.value as ContactType,
-                  }))
-                }
-                className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              >
-                <option value="telegram">{t.telegramUsername}</option>
-                <option value="whatsapp">{t.whatsappNumber}</option>
-                <option value="email">{tr('Email', 'البريد الإلكتروني')}</option>
-              </select>
-              <input
-                type={newUserForm.contactType === 'email' ? 'email' : 'text'}
-                required
-                value={newUserForm.contactValue}
-                onChange={(e) =>
-                  setNewUserForm((p) => ({ ...p, contactValue: e.target.value }))
-                }
-                placeholder={
-                  newUserForm.contactType === 'telegram'
-                    ? '@username'
-                    : newUserForm.contactType === 'whatsapp'
-                    ? '+967771234567'
-                    : tr('Enter your email address.', 'أدخل البريد الإلكتروني.')
-                }
-                className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={newUserForm.password}
-                onChange={(e) =>
-                  setNewUserForm((p) => ({ ...p, password: e.target.value }))
-                }
-                placeholder={t.password}
-                className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
+            <p className="text-xs text-[#9A7B2C]">
+              {tr('Current Balance:', 'الرصيد الحالي:')}{' '}
+              <strong className="font-mono-tabular text-emerald-700">
+                ${Number(addBalanceUser.balance ?? 0).toFixed(2)}
+              </strong>
+            </p>
+            {balanceModalError && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
+                {balanceModalError}
+              </div>
+            )}
+            <form onSubmit={handleAddUserBalanceSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr('Amount to Add ($)', 'المبلغ المراد إضافته ($)')}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={addBalanceAmount}
+                  onChange={(e) => setAddBalanceAmount(e.target.value)}
+                  placeholder="10.00"
+                  className="w-full px-3.5 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#7A5B11] mb-1">
+                  {tr('Note (Optional)', 'ملاحظة (اختياري)')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={addBalanceNote}
+                  onChange={(e) => setAddBalanceNote(e.target.value)}
+                  placeholder={tr('Manual VIP top-up credit', 'شحن رصيد VIP')}
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                />
+              </div>
+
+              {balanceReauthRequired && (
+                <div className="p-3 rounded-lg bg-[#FFFBEB] border border-[#F59E0B] space-y-2.5">
+                  <p className="text-xs font-bold text-[#78350F]">
+                    {tr('Admin Security Verification', 'التحقق الأمني للمدير')}
+                  </p>
+                  <input
+                    type="password"
+                    required
+                    value={balanceReauthPassword}
+                    onChange={(e) => setBalanceReauthPassword(e.target.value)}
+                    placeholder={tr('Administrator password', 'كلمة مرور المدير')}
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                  />
+                  {balanceReauthTotpRequired && (
+                    <input
+                      type="text"
+                      required
+                      value={balanceReauthTotp}
+                      onChange={(e) => setBalanceReauthTotp(e.target.value)}
+                      placeholder={tr('6-digit 2FA / recovery code', 'رمز التحقق بخطوتين')}
+                      className="w-full px-3 py-2 text-sm font-mono-tabular bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
+                    />
+                  )}
+                </div>
+              )}
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex-1 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold cursor-pointer"
+                  className="flex-1 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
                 >
-                  {t.addUser}
+                  {tr('Add Balance', 'إضافة رصيد')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowAddUser(false)}
+                  onClick={() => setAddBalanceUser(null)}
                   className="px-4 py-2.5 rounded-lg border border-[#E8DFC8] text-[#7A5B11] text-sm font-semibold cursor-pointer"
                 >
                   {t.cancel}

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Coins,
   Crown,
@@ -15,7 +14,6 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Star,
   Trash2,
   Wallet,
@@ -25,14 +23,13 @@ import {
 import { ApiError, apiRequest } from '../api';
 import type { Language } from '../types';
 
-type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS' | 'FREE_ACCESS';
+type PackageCodeSection = 'STARS' | 'USDT' | 'VIP_ACCESS';
 type PackageAutoGenSection = 'STARS' | 'USDT' | 'VIP_ACCESS';
 type PackageAutoGenStatus = 'IDLE' | 'GENERATED' | 'AT_TARGET' | 'PACKAGE_DISABLED' | 'ERROR';
 type PanelSubTab =
   | 'stars'
   | 'usdt'
   | 'vip_access'
-  | 'free_access'
   | 'app_connection'
   | 'crypto_settings'
   | 'crypto_history';
@@ -45,7 +42,6 @@ interface PackageCodeSettings {
   usdt_rounding_mode: UsdtRoundingMode;
   vip_stars_price: number;
   vip_usdt_price: number;
-  free_store_app_verification_enabled: number;
   free_app_code_ttl_minutes: number;
   updated_at: string;
 }
@@ -359,11 +355,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
   const [deliverPkgRef, setDeliverPkgRef] = useState('');
   const [deliverCreditNow, setDeliverCreditNow] = useState(true);
 
-  // FREE STORE ACCESS (10 codes + verification toggle)
-  const [freeBatchInputs, setFreeBatchInputs] = useState<string[]>(Array(10).fill(''));
-  const [freeBatchNote, setFreeBatchNote] = useState('');
-  const [confirmEnableFreeVerifyOpen, setConfirmEnableFreeVerifyOpen] = useState(false);
-
   // Per-package auto-generation form drafts
   const [autoGenDrafts, setAutoGenDrafts] = useState<
     Record<string, { enabled: boolean; target: string }>
@@ -418,8 +409,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
       ? 'USDT'
       : subTab === 'vip_access'
       ? 'VIP_ACCESS'
-      : subTab === 'free_access'
-      ? 'FREE_ACCESS'
       : null;
 
   const loadOverviewAndCodes = useCallback(async () => {
@@ -847,34 +836,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
     }
   }
 
-  async function applyFreeVerificationToggle(enabled: boolean) {
-    setBusy(true);
-    try {
-      await apiRequest('/api/admin/package-codes/free-verification', {
-        method: 'PUT',
-        body: { enabled },
-      });
-      setConfirmEnableFreeVerifyOpen(false);
-      notify(
-        'ok',
-        enabled
-          ? tr(
-              'FREE STORE APP REGISTRATION VERIFICATION is now ON.',
-              'تم تفعيل التحقق من تسجيل المتجر المجاني عبر التطبيق.'
-            )
-          : tr(
-              'FREE STORE APP REGISTRATION VERIFICATION is now OFF.',
-              'تم إيقاف التحقق من تسجيل المتجر المجاني عبر التطبيق.'
-            )
-      );
-      await loadOverviewAndCodes();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to toggle verification setting.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleSaveAutoGen(stat: PerPackageInventoryStat) {
     const key = `${stat.section}:${stat.package_ref_key}`;
     const draft = autoGenDrafts[key] || {
@@ -1231,7 +1192,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
   const activeStats = sectionForTab
     ? overview?.statsBySection?.[sectionForTab] || EMPTY_STATS
     : EMPTY_STATS;
-  const freeVerifyEnabled = overview?.settings.free_store_app_verification_enabled === 1;
   const appConn = overview?.appConnection;
 
   const renderStatsBar = (stats: SectionStats) => (
@@ -1242,8 +1202,8 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
         { label: tr('Reserved', 'محجوزة'), val: stats.reserved, cls: 'text-sky-700' },
         { label: tr('Delivered', 'المُسلّمة'), val: stats.delivered, cls: 'text-blue-700' },
         {
-          label: sectionForTab === 'FREE_ACCESS' ? tr('Used / Expired', 'مستخدم / منتهي') : tr('Redeemed', 'المُستردة'),
-          val: sectionForTab === 'FREE_ACCESS' ? stats.redeemed + stats.expired : stats.redeemed,
+          label: tr('Redeemed', 'المُستردة'),
+          val: stats.redeemed,
           cls: 'text-amber-700',
         },
       ].map((card) => (
@@ -1272,34 +1232,32 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               className="ps-9 pe-3 py-1.5 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
             />
           </div>
-          {section !== 'FREE_ACCESS' && (
-            <select
-              aria-label={tr('Filter by Package', 'تصفية حسب الباقة')}
-              value={pkgFilter}
-              onChange={(e) => setPkgFilter(e.target.value)}
-              className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] max-w-[230px]"
-            >
-              <option value="">{tr('All Packages', 'جميع الباقات')}</option>
-              {section === 'STARS' &&
-                (overview?.starsPackages || []).map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name} ({p.stars_amount} TG ★)
-                  </option>
-                ))}
-              {section === 'USDT' &&
-                (overview?.usdtPackages || []).map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name} (${p.usdt_amount})
-                  </option>
-                ))}
-              {section === 'VIP_ACCESS' &&
-                (overview?.vipOptions || []).map((opt) => (
-                  <option key={opt.key} value={opt.key}>
-                    {opt.label}
-                  </option>
-                ))}
-            </select>
-          )}
+          <select
+            aria-label={tr('Filter by Package', 'تصفية حسب الباقة')}
+            value={pkgFilter}
+            onChange={(e) => setPkgFilter(e.target.value)}
+            className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509] max-w-[230px]"
+          >
+            <option value="">{tr('All Packages', 'جميع الباقات')}</option>
+            {section === 'STARS' &&
+              (overview?.starsPackages || []).map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name} ({p.stars_amount} TG ★)
+                </option>
+              ))}
+            {section === 'USDT' &&
+              (overview?.usdtPackages || []).map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name} (${p.usdt_amount})
+                </option>
+              ))}
+            {section === 'VIP_ACCESS' &&
+              (overview?.vipOptions || []).map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.label}
+                </option>
+              ))}
+          </select>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -1323,9 +1281,7 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               <th className="py-2.5 px-3 text-start font-bold">Code</th>
               <th className="py-2.5 px-3 text-start font-bold">Package / Target</th>
               <th className="py-2.5 px-3 text-start font-bold">Status</th>
-              <th className="py-2.5 px-3 text-start font-bold">
-                {section === 'FREE_ACCESS' ? 'Telegram ID / Account' : 'Customer / Payment Ref'}
-              </th>
+              <th className="py-2.5 px-3 text-start font-bold">Customer / Payment Ref</th>
               <th className="py-2.5 px-3 text-start font-bold">Timestamps</th>
               <th className="py-2.5 px-3 text-end font-bold">Actions</th>
             </tr>
@@ -1358,25 +1314,14 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 font-mono-tabular text-[#8C6D1F]">
-                      {section === 'FREE_ACCESS' ? (
-                        <div>
-                          <div>TG: {item.telegram_user_id || '—'}</div>
-                          {item.assigned_customer_code && (
-                            <div className="text-[11px] text-emerald-700 font-bold">
-                              Account: {item.assigned_customer_code}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div>
-                          <div>{item.assigned_customer_code || '—'}</div>
-                          {item.payment_reference && (
-                            <div className="text-[11px] text-[#9A7B2C]">
-                              Ref: {item.payment_reference}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      <div>
+                        <div>{item.assigned_customer_code || '—'}</div>
+                        {item.payment_reference && (
+                          <div className="text-[11px] text-[#9A7B2C]">
+                            Ref: {item.payment_reference}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-[11px] text-[#9A7B2C] whitespace-nowrap">
                       <div>Added: {new Date(item.created_at).toLocaleDateString()}</div>
@@ -1810,7 +1755,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
             { id: 'stars', label: tr('STARS PACKAGES', 'باقات النجوم'), icon: Star },
             { id: 'usdt', label: tr('USDT PACKAGES', 'باقات USDT'), icon: Coins },
             { id: 'vip_access', label: tr('VIP ACCESS', 'وصول VIP'), icon: Crown },
-            { id: 'free_access', label: tr('FREE STORE ACCESS', 'دخول المتجر المجاني'), icon: Sparkles },
             { id: 'app_connection', label: tr('APP CONNECTION', 'ربط التطبيق'), icon: Link2 },
             { id: 'crypto_settings', label: tr('CRYPTO PAYMENT SETTINGS', 'إعدادات الدفع بالعملات الرقمية'), icon: Wallet },
             { id: 'crypto_history', label: tr('CRYPTO PAYMENT HISTORY', 'سجل المدفوعات الرقمية'), icon: History },
@@ -2420,238 +2364,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
           {renderAutoGenerationSection('VIP_ACCESS')}
           {renderCodesTable('VIP_ACCESS')}
           {renderDeliveryHistory('VIP_ACCESS')}
-        </div>
-      )}
-
-      {/* ================= 4. FREE STORE ACCESS ================= */}
-      {subTab === 'free_access' && (
-        <div className="space-y-5">
-          {renderStatsBar(activeStats)}
-
-          {/* Toggle Card: FREE STORE APP REGISTRATION VERIFICATION */}
-          <section className="bg-white border-2 border-[#D4AF37]/70 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                {freeVerifyEnabled ? (
-                  <ShieldCheck className="w-5 h-5 text-emerald-700" />
-                ) : (
-                  <ShieldAlert className="w-5 h-5 text-amber-700" />
-                )}
-                <h2 className="text-base font-bold text-[#7A5B11]">
-                  {tr(
-                    'FREE STORE APP REGISTRATION VERIFICATION',
-                    'التحقق من تسجيل المتجر المجاني عبر التطبيق'
-                  )}
-                </h2>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                    freeVerifyEnabled
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                      : 'bg-neutral-100 text-neutral-700 border-neutral-300'
-                  }`}
-                >
-                  {freeVerifyEnabled ? 'ON' : 'OFF'}
-                </span>
-              </div>
-              <p className="text-xs text-[#9A7B2C]">
-                {freeVerifyEnabled
-                  ? tr(
-                      'ON: Create Free Account requires a single-use registration code issued through our Telegram bot (1 code per Telegram account, never expires).',
-                      'مفعّل: يتطلب إنشاء حساب مجاني رمز تسجيل أحادي الاستخدام من بوت تيليجرام (رمز واحد لكل حساب تيليجرام ولا تنتهي صلاحيته).'
-                    )
-                  : tr(
-                      'OFF (Default): Existing Create Free Account registration works directly without a registration code. Existing accounts, points, referrals, and purchases remain untouched.',
-                      'متوقف (الافتراضي): يعمل إنشاء الحساب المجاني بالطريقة الحالية دون طلب كود تسجيل.'
-                    )}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if (!freeVerifyEnabled) {
-                    setConfirmEnableFreeVerifyOpen(true);
-                  } else {
-                    void applyFreeVerificationToggle(false);
-                  }
-                }}
-                className={`px-4 py-2.5 rounded-lg text-xs font-bold uppercase cursor-pointer ${
-                  freeVerifyEnabled
-                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                }`}
-              >
-                {freeVerifyEnabled
-                  ? tr('TURN OFF VERIFICATION', 'إيقاف التحقق (OFF)')
-                  : tr('TURN ON VERIFICATION', 'تفعيل التحقق (ON)')}
-              </button>
-            </div>
-          </section>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveBatch(
-                  'FREE_ACCESS',
-                  'FREE_APP_REGISTRATION',
-                  freeBatchInputs,
-                  freeBatchNote,
-                  () => {
-                    setFreeBatchInputs(Array(10).fill(''));
-                    setFreeBatchNote('');
-                  }
-                );
-              }}
-              className="lg:col-span-8 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE7D4] pb-2">
-                <div>
-                  <h2 className="text-base font-bold text-[#7A5B11]">
-                    {tr('FREE STORE ACCESS — Add Batch (10 Codes)', 'دخول المتجر المجاني — إضافة دفعة (10 أكواد)')}
-                  </h2>
-                  <p className="text-xs text-[#9A7B2C]">
-                    {tr(
-                      'Add shared single-use Free Store registration codes. The Telegram bot automatically assigns 1 unique code per Telegram User ID when requested.',
-                      'أضف أكواد تسجيل المتجر المجاني إلى المخزون المشترك. يقوم بوت تيليجرام بتسليم كود واحد فقط لكل معرّف تيليجرام.'
-                    )}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFreeBatchInputs(
-                      Array.from({ length: 10 }, () => generateClientRandomCode('FSAPP'))
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-[#FCFBF7] hover:bg-[#FAF3DC] text-xs font-bold text-[#7A5B11] cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  <span>{tr('Generate 10 Random Codes', 'توليد 10 أكواد عشوائية')}</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {freeBatchInputs.map((val, idx) => (
-                  <input
-                    key={idx}
-                    type="text"
-                    maxLength={128}
-                    value={val}
-                    onChange={(e) =>
-                      setFreeBatchInputs((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
-                    }
-                    placeholder={`${tr('Verification Code', 'كود التحقق')} #${idx + 1} (min 8 chars)`}
-                    className="px-3 py-2 text-xs font-mono-tabular bg-[#FCFBF7] border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-                  />
-                ))}
-              </div>
-
-              <input
-                type="text"
-                maxLength={200}
-                value={freeBatchNote}
-                onChange={(e) => setFreeBatchNote(e.target.value)}
-                placeholder={tr('Optional batch note...', 'ملاحظة اختيارية للدفعة...')}
-                className="w-full px-3 py-2 text-xs bg-white border border-[#DFD2B2] rounded-lg text-[#5F4509]"
-              />
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold uppercase cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{tr('SAVE CODES', 'حفظ الأكواد')}</span>
-              </button>
-            </form>
-
-            <div className="lg:col-span-4 bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3 self-start">
-              <h3 className="text-sm font-bold text-[#7A5B11] border-b border-[#EFE7D4] pb-2">
-                {tr('Telegram Bot Pool Rules', 'قواعد توزيع أكواد المتجر المجاني')}
-              </h3>
-              <ul className="text-xs text-[#8C6D1F] space-y-2 list-disc ps-4">
-                <li>
-                  {tr(
-                    'Batch codes enter the shared pool and are issued on demand via the Telegram bot.',
-                    'تدخل الأكواد المضافة في المخزون المشترك ويوزعها بوت تيليجرام عند الطلب.'
-                  )}
-                </li>
-                <li>
-                  {tr(
-                    'Strictly 1 registration code per Telegram User ID; repeat requests return the same code.',
-                    'كود واحد فقط لكل حساب تيليجرام؛ الطلب المتكرر يعيد نفس الكود.'
-                  )}
-                </li>
-                <li>
-                  {tr(
-                    'Registration codes are single-use and do not expire automatically.',
-                    'الأكواد أحادية الاستخدام ولا تنتهي صلاحيتها تلقائياً.'
-                  )}
-                </li>
-                <li>
-                  {tr(
-                    'Verified registration always starts with 0 points.',
-                    'يبدأ الحساب الجديد الموثق برصيد 0 نقطة دائماً.'
-                  )}
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          {renderCodesTable('FREE_ACCESS')}
-
-          {/* Verification Audit Log */}
-          <section className="bg-white border border-[#E8DFC8] rounded-xl p-5 space-y-3">
-            <h3 className="text-sm font-bold text-[#7A5B11]">
-              {tr('Verification Code Audit Log', 'سجل تدقيق أكواد التحقق')}
-            </h3>
-            <div className="overflow-x-auto border border-[#EFE7D4] rounded-xl max-h-72">
-              <table className="w-full text-start border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[#FCFBF7] border-b border-[#EFE7D4] text-[#7A5B11]">
-                    <th className="py-2 px-3 text-start font-bold">Hint</th>
-                    <th className="py-2 px-3 text-start font-bold">Source</th>
-                    <th className="py-2 px-3 text-start font-bold">Telegram ID</th>
-                    <th className="py-2 px-3 text-start font-bold">Status</th>
-                    <th className="py-2 px-3 text-start font-bold">Resulting Account</th>
-                    <th className="py-2 px-3 text-start font-bold">Created / Redeemed</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EFE7D4]">
-                  {(overview?.freeVerificationLogs || []).map((log) => (
-                    <tr key={log.id}>
-                      <td className="py-2 px-3 font-mono-tabular font-bold">{log.code_hint}</td>
-                      <td className="py-2 px-3 text-[#8C6D1F]">{log.code_source}</td>
-                      <td className="py-2 px-3 font-mono-tabular text-[#5F4509]">
-                        {log.telegram_user_id || 'Pool (Unissued)'}
-                      </td>
-                      <td className="py-2 px-3">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded text-[11px] font-bold border ${getStatusBadgeClass(
-                            log.status
-                          )}`}
-                        >
-                          {log.status}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 font-mono-tabular text-emerald-700 font-bold">
-                        {log.resulting_free_user_code || '—'}
-                      </td>
-                      <td className="py-2 px-3 text-[#9A7B2C]">
-                        <div>Added: {new Date(log.created_at).toLocaleString()}</div>
-                        {log.redeemed_at && (
-                          <div>Used: {new Date(log.redeemed_at).toLocaleString()}</div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
         </div>
       )}
 
@@ -3448,50 +3160,6 @@ export function AdminPackageCodesPanel({ lang = 'en' }: { lang?: Language }) {
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Explicit Confirmation Modal before Turning ON Free Store Verification */}
-      {confirmEnableFreeVerifyOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
-            <div className="flex items-center gap-2.5 text-amber-700">
-              <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h3 className="text-base font-bold text-[#7A5B11]">
-                {tr(
-                  'Enable FREE STORE App Registration Verification?',
-                  'تفعيل التحقق من التسجيل في المتجر المجاني؟'
-                )}
-              </h3>
-            </div>
-            <p className="text-xs text-[#7A5B11] leading-relaxed">
-              {tr(
-                'When turned ON, visitors using "Create Free Account" will be required to enter a single-use registration code obtained from our Telegram bot (1 code per Telegram account). Existing FREE STORE accounts, points, referrals, and purchases will NOT be altered.',
-                'عند التفعيل، سيتطلب إنشاء أي حساب مجاني جديد إدخال رمز تسجيل أحادي الاستخدام من بوت تيليجرام (رمز واحد لكل حساب تيليجرام). لن تتأثر الحسابات أو النقاط أو الإحالات الحالية.'
-              )}
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmEnableFreeVerifyOpen(false)}
-                className="px-4 py-2 rounded-lg border border-[#DFD2B2] text-[#7A5B11] text-xs font-semibold hover:bg-[#FAF7F0] cursor-pointer"
-              >
-                {tr('Cancel', 'إلغاء')}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void applyFreeVerificationToggle(true)}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-              >
-                {tr('CONFIRM TURN ON', 'تأكيد التفعيل')}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

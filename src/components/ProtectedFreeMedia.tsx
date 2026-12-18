@@ -207,9 +207,12 @@ export function ProtectedFreeMedia({
 
       {/* Opaque protective overlay shown during capture signals / tab blur / focus loss */}
       {shieldActive && (
-        <div className="absolute inset-0 z-30 bg-[#FFF0F6] border border-[#D4AF37] flex flex-col items-center justify-center gap-2 p-3 text-center">
-          <ShieldAlert className="w-5 h-5 text-[#9A7B2C] shrink-0" />
-          <span className="text-[10px] sm:text-xs font-bold text-[#5F4509] leading-snug max-w-xs">
+        <div className="absolute inset-0 z-30 bg-black/95 border border-[#D4AF37] flex flex-col items-center justify-center gap-2 p-3 text-center">
+          <span className="text-4xl sm:text-5xl leading-none select-none" role="img" aria-label="Prohibited">
+            🚫
+          </span>
+          <ShieldAlert className="w-4 h-4 text-[#D4AF37] shrink-0" />
+          <span className="text-[10px] sm:text-xs font-bold text-[#ECD06F] leading-snug max-w-xs">
             {hiddenLabel}
           </span>
           {requiresReconfirm && (

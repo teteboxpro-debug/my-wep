@@ -28,6 +28,7 @@ import {
   supportAdminRouter,
   supportFreeUserRouter,
   supportUserRouter,
+  supportVipRequestRouter,
 } from './server/routes/support.ts';
 import { ensureSupportTables } from './server/supportDb.ts';
 import {
@@ -159,6 +160,7 @@ async function startServer() {
   // API Routes
   app.use('/api/auth', authRouter);
   app.use('/api', storeRouter);
+  app.use('/api/support/vip-request', supportVipRequestRouter);
   app.use('/api/support/free', supportFreeUserRouter);
   app.use('/api/support', supportUserRouter);
   app.use('/api/payments', paymentsRouter);

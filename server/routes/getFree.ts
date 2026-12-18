@@ -558,9 +558,11 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
   const storeSampleSession = createPointsStoreSampleSession({
     freeUserId: freeUser.freeUserId,
     fsUserCode: freeUser.fsUserCode,
+    productId: scopedProductId ?? null,
+    entryTokenHash: hashToken(entryToken),
     sampleRequired: sampleAccessRequired,
     ipHash: hashSignal(getClientIp(req)),
-    ttlMs: POINTS_STORE_SAMPLE_SESSION_TTL_MS,
+    ttlMs: SAMPLE_SESSION_TTL_MS,
   });
 
   const signedUrls = buildPointsStoreSampleUrls({
@@ -575,6 +577,7 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
     {
       purpose: 'points_store_sample_guard',
       sampleSessionId: storeSampleSession.sessionId,
+      productId: scopedProductId ?? null,
       entryDigest: sha256Hex((settings.access_code || '').trim()),
       sampleDigest: sha256Hex(settings.sample_access_password_hash || ''),
       freeUserId: freeUser.freeUserId ?? null,
@@ -590,6 +593,8 @@ getFreePublicRouter.post('/points-store/verify-samples-code', verifyAccessLimite
     samplesGuard,
     expiresAtMs: storeSampleSession.expiresAtMs,
     remainingMs: storeSampleSession.remainingMs,
+    ttlMs: SAMPLE_SESSION_TTL_MS,
+    serverNowMs: Date.now(),
     signedUrls,
   });
 });
@@ -669,21 +674,33 @@ getFreePublicRouter.post('/points-store/samples-session/status', (req, res) => {
     return;
   }
 
+  const scopedId = check.productId ?? (parsedGuard.productId ? Number(parsedGuard.productId) : undefined);
   const signedUrls = buildPointsStoreSampleUrls({
     settings,
     sampleSessionId: check.sessionId,
     remainingMs: check.remainingMs,
     sampleAccessRequired,
+    productId: scopedId || undefined,
   });
 
   res.json({
     ok: true,
     valid: true,
     expired: false,
+    productId: scopedId ?? null,
     expiresAtMs: check.expiresAtMs,
     remainingMs: check.remainingMs,
+    serverNowMs: Date.now(),
     signedUrls,
   });
+});
+
+getFreePublicRouter.post('/points-store/samples-session/expire', (req, res) => {
+  const rawSamplesToken = String(
+    req.body?.samplesToken || req.headers['x-points-samples-token'] || ''
+  ).trim();
+  const revoked = revokeFreeSampleSession(rawSamplesToken);
+  res.json({ ok: true, revoked });
 });
 
 /**
