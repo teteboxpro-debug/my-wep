@@ -45,13 +45,14 @@ import {
 } from '../security.ts';
 import {
   bindVideoRecordToEntity,
-  cleanupUnreferencedVideo,
   createVideoUploadMiddleware,
+  deleteVideoFromLibrary,
   getVideoRecordById,
-  isVideoReferencedAnywhere,
+  listVideoLibrary,
   normalizeBoolInt,
   normalizeDeliveryMode,
   normalizePreferredDelivery,
+  normalizeUploadSource,
   saveUploadedVideoFromMulter,
   streamVideoWithRange,
   toVideoAdminMeta,
@@ -1804,6 +1805,7 @@ router.post(
           'video'
         ),
         deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+        uploadSource: normalizeUploadSource(req.body?.uploadSource ?? req.body?.upload_source, 'PHONE'),
       });
       res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
     } catch (err) {
@@ -1814,6 +1816,71 @@ router.post(
     }
   }
 );
+
+router.post(
+  '/videos/upload',
+  createVideoUploadMiddleware('vip-store'),
+  (req, res) => {
+    try {
+      const db = getDb();
+      const record = saveUploadedVideoFromMulter(db, {
+        storeCategory: 'vip-store',
+        file: req.file,
+        playbackEnabled: normalizeBoolInt(req.body?.playbackEnabled ?? req.body?.playback_enabled, 1),
+        downloadEnabled: normalizeBoolInt(req.body?.downloadEnabled ?? req.body?.download_enabled, 1),
+        preferredDelivery: normalizePreferredDelivery(
+          req.body?.preferredDelivery ?? req.body?.preferred_delivery,
+          'video'
+        ),
+        deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+        uploadSource: normalizeUploadSource(req.body?.uploadSource ?? req.body?.upload_source, 'PHONE'),
+      });
+      logAdminAudit(db, {
+        adminId: req.admin?.id,
+        adminUsername: req.admin?.username || 'admin',
+        action: 'VIDEO_LIBRARY_UPLOAD',
+        targetType: 'video',
+        targetId: record.id,
+        details: `Uploaded "${record.original_display_name}" (${(record.file_size_bytes / (1024 * 1024)).toFixed(2)} MB) to Shared Video Library.`,
+        req,
+      });
+      res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload MP4 video file.',
+      });
+    }
+  }
+);
+
+const handleListVideoLibrary = (
+  req: import('express').Request,
+  res: import('express').Response
+) => {
+  const db = getDb();
+  const search = typeof req.query.search === 'string' ? req.query.search : '';
+  const source = typeof req.query.source === 'string' ? req.query.source : '';
+  const videos = listVideoLibrary(db, { search, source });
+  const allVideos = search || (source && source.toUpperCase() !== 'ALL')
+    ? listVideoLibrary(db)
+    : videos;
+  const totalStorageBytes = allVideos.reduce((acc, v) => acc + v.file_size_bytes, 0);
+  const linkedCount = allVideos.filter((v) => v.usage_count > 0).length;
+  res.json({
+    ok: true,
+    videos,
+    summary: {
+      totalCount: allVideos.length,
+      linkedCount,
+      unlinkedCount: allVideos.length - linkedCount,
+      totalStorageBytes,
+    },
+  });
+};
+
+router.get('/videos/library', handleListVideoLibrary);
+router.get('/videos', handleListVideoLibrary);
 
 router.get('/videos/:id/stream', (req, res) => {
   const id = Number(req.params.id);
@@ -1838,19 +1905,30 @@ router.delete('/videos/:id', (req, res) => {
     return;
   }
   const db = getDb();
-  const record = getVideoRecordById(db, id);
-  if (!record) {
-    res.status(404).json({ error: 'Video not found.' });
-    return;
-  }
-  if (isVideoReferencedAnywhere(db, id)) {
+  const outcome = deleteVideoFromLibrary(db, id);
+  if (!outcome.deleted) {
+    if (outcome.reason === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Video not found.' });
+      return;
+    }
     res.status(409).json({
+      ok: false,
+      code: 'VIDEO_IN_USE',
       error:
-        'This video is attached to an active item. Switch delivery mode to External Link or remove the item first.',
+        'This video is currently linked to one or more products. Remove or unlink it from all products before deleting.',
+      linkedProducts: outcome.linkedProducts,
     });
     return;
   }
-  cleanupUnreferencedVideo(db, id);
+  logAdminAudit(db, {
+    adminId: req.admin?.id,
+    adminUsername: req.admin?.username || 'admin',
+    action: 'VIDEO_LIBRARY_DELETE',
+    targetType: 'video',
+    targetId: id,
+    details: `Permanently deleted unused video "${outcome.record.original_display_name}" from Shared Video Library.`,
+    req,
+  });
   res.json({ ok: true });
 });
 
@@ -1988,9 +2066,9 @@ router.post('/files', async (req, res) => {
         return;
       }
       const videoRec = getVideoRecordById(db, finalVideoId);
-      if (!videoRec || videoRec.store_category !== 'vip-store') {
+      if (!videoRec) {
         res.status(400).json({
-          error: 'Uploaded video must belong to VIP Store (max 500 MB MP4).',
+          error: 'Selected video could not be found in the Shared Video Library.',
         });
         return;
       }
@@ -2145,9 +2223,9 @@ router.put('/files/:id', async (req, res) => {
         return;
       }
       const videoRec = getVideoRecordById(db, nextVideoId);
-      if (!videoRec || videoRec.store_category !== 'vip-store') {
+      if (!videoRec) {
         res.status(400).json({
-          error: 'Uploaded video must belong to VIP Store (max 500 MB MP4).',
+          error: 'Selected video could not be found in the Shared Video Library.',
         });
         return;
       }
@@ -2218,10 +2296,6 @@ router.put('/files/:id', async (req, res) => {
       });
     }
 
-    if (existing.video_id && existing.video_id !== nextVideoId) {
-      cleanupUnreferencedVideo(db, existing.video_id);
-    }
-
     if (finalDownloadLink) {
       syncProductDeliveryReference(id, finalDownloadLink);
     }
@@ -2258,12 +2332,9 @@ router.delete('/files/:id', (req, res) => {
 
   db.prepare('DELETE FROM files WHERE id = ?').run(id);
 
-  // Clean up unreferenced uploaded sample files safely
+  // Clean up unreferenced uploaded sample files safely (shared videos are NEVER auto-deleted on product delete)
   for (const fname of allSampleFilenames) {
     cleanupUnreferencedSampleFile(db, fname);
-  }
-  if (existing.video_id) {
-    cleanupUnreferencedVideo(db, existing.video_id);
   }
 
   res.json({ ok: true });

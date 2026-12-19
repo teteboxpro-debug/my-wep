@@ -7,6 +7,15 @@ export type AccountStage = 'new' | 'paid' | 'active' | 'rejected';
 export type DeliveryMode = 'link' | 'video' | 'both';
 export type PreferredDelivery = 'video' | 'link';
 export type VideoStoreCategory = 'vip-store' | 'free-store' | 'points-store';
+export type VideoUploadSource = 'PHONE' | 'MEGA' | 'VPS';
+export type VideoEntityType = 'vip_file' | 'free_video_code' | 'points_product';
+
+export interface VideoUsageRef {
+  entityType: VideoEntityType;
+  storeLabel: 'VIP STORE' | 'FREE STORE' | 'FREE VIDEOS';
+  id: number;
+  name: string;
+}
 
 export interface VideoPublicMeta {
   id: number;
@@ -29,7 +38,24 @@ export interface VideoAdminMeta {
   download_enabled: number;
   preferred_delivery: PreferredDelivery;
   delivery_mode: DeliveryMode;
+  upload_source?: VideoUploadSource;
   uploaded_at: string;
+}
+
+export interface VideoLibraryItem extends VideoAdminMeta {
+  storage_rel_path: string;
+  available: boolean;
+  usage_count: number;
+  linked_products: VideoUsageRef[];
+  can_delete: boolean;
+  updated_at: string;
+}
+
+export interface VideoLibrarySummary {
+  totalCount: number;
+  linkedCount: number;
+  unlinkedCount: number;
+  totalStorageBytes: number;
 }
 
 export interface User {

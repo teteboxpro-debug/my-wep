@@ -86,6 +86,7 @@ import {
   normalizeBoolInt,
   normalizeDeliveryMode,
   normalizePreferredDelivery,
+  normalizeUploadSource,
   saveUploadedVideoFromMulter,
   streamVideoWithRange,
   toVideoAdminMeta,
@@ -713,8 +714,8 @@ function handlePointsStoreVideoRequest(
 
   const db = getDb();
   const record = getVideoRecordById(db, product.video_id);
-  if (!record || record.store_category !== 'points-store') {
-    res.status(403).json({ error: 'Video does not belong to FREE STORE Points Shop.' });
+  if (!record) {
+    res.status(404).json({ error: 'Video file not found in Video Library.' });
     return;
   }
 
@@ -807,6 +808,7 @@ getFreeRewardsAdminRouter.post(
           'video'
         ),
         deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+        uploadSource: normalizeUploadSource(req.body?.uploadSource ?? req.body?.upload_source, 'PHONE'),
       });
       res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
     } catch (err) {

@@ -399,7 +399,7 @@ router.post('/files/:id/verify-download', requireUser, verifyLimiter, async (req
       if ((deliveryMode === 'video' || deliveryMode === 'both') && file.video_id) {
         const videoRec = getVideoRecordById(db, file.video_id);
         const meta = toVideoPublicMeta(videoRec);
-        if (videoRec && videoRec.store_category === 'vip-store' && meta) {
+        if (videoRec && meta) {
           const vt = signServerPayload(
             {
               purpose: 'vip_video_access',
@@ -540,8 +540,8 @@ function handleVipVideoRequest(
   }
 
   const record = getVideoRecordById(db, file.video_id);
-  if (!record || record.store_category !== 'vip-store') {
-    res.status(403).json({ error: 'Video does not belong to VIP Store.' });
+  if (!record) {
+    res.status(404).json({ error: 'Video file not found in Video Library.' });
     return;
   }
 

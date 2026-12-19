@@ -45,6 +45,7 @@ import {
   normalizeBoolInt,
   normalizeDeliveryMode,
   normalizePreferredDelivery,
+  normalizeUploadSource,
   saveUploadedVideoFromMulter,
   streamVideoWithRange,
   toVideoAdminMeta,
@@ -919,7 +920,7 @@ getFreePublicRouter.post('/verify-video', verifyVideoLimiter, (req, res) => {
     const db = getDb();
     const videoRec = getVideoRecordById(db, row.video_id);
     const meta = toVideoPublicMeta(videoRec);
-    if (videoRec && videoRec.store_category === 'free-store' && meta) {
+    if (videoRec && meta) {
       const ft = signServerPayload(
         {
           purpose: 'free_video_code_access',
@@ -997,7 +998,7 @@ function handleFreeVideoStreamRequest(
   }
 
   const record = getVideoRecordById(getDb(), row.video_id);
-  if (!record || record.store_category !== 'free-store' || record.id !== Number(parsed.videoId)) {
+  if (!record || record.id !== Number(parsed.videoId)) {
     res.status(403).json({ error: 'Video does not match this FREE VIDEOS code.' });
     return;
   }
@@ -1316,6 +1317,7 @@ getFreeAdminRouter.post(
           'video'
         ),
         deliveryMode: normalizeDeliveryMode(req.body?.deliveryMode ?? req.body?.delivery_mode, 'video'),
+        uploadSource: normalizeUploadSource(req.body?.uploadSource ?? req.body?.upload_source, 'PHONE'),
       });
       res.status(201).json({ ok: true, video: toVideoAdminMeta(record) });
     } catch (err) {
@@ -1371,9 +1373,9 @@ getFreeAdminRouter.post('/video-codes', (req, res) => {
   if (deliveryMode === 'video' || deliveryMode === 'both') {
     const db = getDb();
     const rec = finalVideoId ? getVideoRecordById(db, finalVideoId) : undefined;
-    if (!rec || rec.store_category !== 'free-store') {
+    if (!rec) {
       res.status(400).json({
-        error: 'Please upload a valid MP4 video (max 100 MB) for FREE VIDEOS.',
+        error: 'Please upload or select a valid MP4 video from the Video Library.',
       });
       return;
     }
@@ -1454,9 +1456,9 @@ getFreeAdminRouter.put('/video-codes/:id', (req, res) => {
   if (deliveryMode === 'video' || deliveryMode === 'both') {
     const db = getDb();
     const rec = nextVideoId ? getVideoRecordById(db, nextVideoId) : undefined;
-    if (!rec || rec.store_category !== 'free-store') {
+    if (!rec) {
       res.status(400).json({
-        error: 'Please upload a valid MP4 video (max 100 MB) for FREE VIDEOS.',
+        error: 'Please upload or select a valid MP4 video from the Video Library.',
       });
       return;
     }

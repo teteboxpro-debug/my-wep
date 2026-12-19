@@ -1,12 +1,23 @@
 import { useRef, useState } from 'react';
-import { Film, Link as LinkIcon, Loader2, Upload, X } from 'lucide-react';
-import { apiRequest } from '../api';
+import {
+  CloudDownload,
+  Eye,
+  Film,
+  FolderOpen,
+  Info,
+  Link2,
+  Loader2,
+  Unlink,
+  Upload,
+} from 'lucide-react';
 import type {
   DeliveryMode,
   Language,
   PreferredDelivery,
   VideoAdminMeta,
+  VideoLibraryItem,
 } from '../types';
+import { SharedVideoLibraryModal } from './SharedVideoLibraryModal';
 
 interface VideoDeliveryFieldProps {
   uploadEndpoint: string;
@@ -19,7 +30,7 @@ interface VideoDeliveryFieldProps {
   onExternalUrlChange: (value: string) => void;
   externalUrlLabel: string;
   externalUrlPlaceholder: string;
-  externalUrlType: 'text' | 'url';
+  externalUrlType?: 'text' | 'url';
   externalUrlHint?: string;
   video: VideoAdminMeta | null;
   onVideoChange: (video: VideoAdminMeta | null) => void;
@@ -27,8 +38,13 @@ interface VideoDeliveryFieldProps {
   onPlaybackEnabledChange: (value: boolean) => void;
   downloadEnabled: boolean;
   onDownloadEnabledChange: (value: boolean) => void;
-  onUploadBusyChange: (busy: boolean) => void;
+  onUploadBusyChange?: (busy: boolean) => void;
   lang: Language;
+}
+
+function formatMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.00 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function VideoDeliveryField({
@@ -42,7 +58,7 @@ export function VideoDeliveryField({
   onExternalUrlChange,
   externalUrlLabel,
   externalUrlPlaceholder,
-  externalUrlType,
+  externalUrlType = 'text',
   externalUrlHint,
   video,
   onVideoChange,
@@ -53,226 +69,450 @@ export function VideoDeliveryField({
   onUploadBusyChange,
   lang,
 }: VideoDeliveryFieldProps) {
-  const inputRef = useRef<HTMLInputElement>(null);
+  const tr = (en: string, ar: string, ru: string) =>
+    lang === 'ar' ? ar : lang === 'ru' ? ru : en;
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState('');
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const [showMegaInfo, setShowMegaInfo] = useState(false);
 
-  const isAr = lang === 'ar';
-  const isRu = lang === 'ru';
+  const showLink = deliveryMode === 'link' || deliveryMode === 'both';
+  const showVideo = deliveryMode === 'video' || deliveryMode === 'both';
 
-  const labels = {
-    video: isAr ? 'ملف الفيديو MP4' : isRu ? 'Видеофайл MP4' : 'MP4 Video File',
-    upload: isAr ? 'رفع فيديو' : isRu ? 'Загрузить видео' : 'Upload Video',
-    uploading: isAr ? 'جارٍ رفع الفيديو...' : isRu ? 'Загрузка видео...' : 'Uploading video...',
-    remove: isAr ? 'إزالة الفيديو' : isRu ? 'Удалить видео' : 'Remove video',
-    mode: isAr ? 'طريقة التسليم' : isRu ? 'Способ доставки' : 'Delivery Mode',
-    link: isAr ? 'رابط فقط' : isRu ? 'Только ссылка' : 'Link only',
-    videoOnly: isAr ? 'فيديو فقط' : isRu ? 'Только видео' : 'Video only',
-    both: isAr ? 'فيديو ورابط' : isRu ? 'Видео и ссылка' : 'Video and link',
-    preferred: isAr ? 'طريقة التسليم المفضلة' : isRu ? 'Предпочтительный способ' : 'Preferred Delivery',
-    playback: isAr ? 'السماح بتشغيل الفيديو' : isRu ? 'Разрешить воспроизведение' : 'Allow video playback',
-    download: isAr ? 'السماح بتحميل الفيديو' : isRu ? 'Разрешить скачивание' : 'Allow video download',
-    noVideo: isAr ? 'لم يتم رفع فيديو بعد' : isRu ? 'Видео еще не загружено' : 'No video uploaded yet',
-    max: isAr ? `الحد الأقصى ${maxSizeMb} MB` : isRu ? `Максимум ${maxSizeMb} МБ` : `Maximum ${maxSizeMb} MB`,
-  };
-
-  const handleUpload = async (file?: File) => {
+  const handleUploadFile = (file: File | undefined) => {
     if (!file) return;
+    setUploadError('');
 
-    setError('');
-
-    if (!file.name.toLowerCase().endsWith('.mp4')) {
-      setError(
-        isAr ? 'يُسمح بملفات MP4 فقط.' : isRu ? 'Разрешены только файлы MP4.' : 'Only MP4 files are allowed.'
+    const isMp4 =
+      file.type === 'video/mp4' || file.name.toLowerCase().endsWith('.mp4');
+    if (!isMp4) {
+      setUploadError(
+        tr(
+          'Only MP4 video files are supported.',
+          'يُدعم رفع ملفات MP4 فقط.',
+          'Поддерживаются только видеофайлы MP4.'
+        )
       );
       return;
     }
 
-    if (file.size > maxSizeMb * 1024 * 1024) {
-      setError(
-        isAr
-          ? `حجم الفيديو يتجاوز الحد المسموح (${maxSizeMb} MB).`
-          : isRu
-            ? `Размер видео превышает лимит (${maxSizeMb} МБ).`
-            : `Video exceeds the maximum size (${maxSizeMb} MB).`
+    const maxBytes = maxSizeMb * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setUploadError(
+        tr(
+          `Video exceeds maximum allowed size (${maxSizeMb} MB).`,
+          `حجم الفيديو يتجاوز الحد المسموح (${maxSizeMb} ميجابايت).`,
+          `Размер видео превышает лимит (${maxSizeMb} МБ).`
+        )
       );
       return;
     }
 
     const formData = new FormData();
     formData.append('video', file);
+    formData.append('uploadSource', 'PHONE');
 
     setUploading(true);
-    onUploadBusyChange(true);
+    setUploadProgress(0);
+    onUploadBusyChange?.(true);
 
-    try {
-      const result = await apiRequest<{
-        ok: boolean;
-        video: VideoAdminMeta;
-        error?: string;
-      }>(uploadEndpoint, {
-        method: 'POST',
-        formData,
-      });
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', uploadEndpoint, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
-      if (!result?.ok || !result.video) {
-        throw new Error(result?.error || 'Video upload failed.');
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        setUploadProgress(Math.round((evt.loaded / evt.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      setUploading(false);
+      onUploadBusyChange?.(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        payload = {};
       }
 
-      onVideoChange(result.video);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Video upload failed.';
-      setError(message);
-    } finally {
+      if (xhr.status >= 200 && xhr.status < 300 && payload.video) {
+        onVideoChange(payload.video as VideoAdminMeta);
+        setShowPreview(false);
+        setUploadProgress(100);
+      } else {
+        const message =
+          (typeof payload.error === 'string' && payload.error) ||
+          tr('Video upload failed.', 'فشل رفع الفيديو.', 'Не удалось загрузить видео.');
+        setUploadError(message);
+      }
+    };
+
+    xhr.onerror = () => {
       setUploading(false);
-      onUploadBusyChange(false);
-      if (inputRef.current) inputRef.current.value = '';
-    }
+      onUploadBusyChange?.(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setUploadError(
+        tr(
+          'Network error while uploading video.',
+          'حدث خطأ في الشبكة أثناء رفع الفيديو.',
+          'Сетевая ошибка при загрузке видео.'
+        )
+      );
+    };
+
+    xhr.send(formData);
   };
 
-  const inputClass =
-    'w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500';
-
-  const labelClass = 'mb-1.5 block text-xs font-semibold text-gray-700';
+  const handleSelectExisting = (selected: VideoLibraryItem) => {
+    setUploadError('');
+    setShowPreview(false);
+    // Preserve the original video record ID without re-uploading or duplicating the file.
+    onVideoChange({
+      id: selected.id,
+      store_category: selected.store_category,
+      original_display_name: selected.original_display_name,
+      file_size_bytes: selected.file_size_bytes,
+      mime_type: selected.mime_type,
+      playback_enabled: playbackEnabled ? 1 : 0,
+      download_enabled: downloadEnabled ? 1 : 0,
+      preferred_delivery: preferredDelivery,
+      delivery_mode: deliveryMode,
+      upload_source: selected.upload_source || 'PHONE',
+      uploaded_at: selected.uploaded_at,
+    });
+  };
 
   return (
-    <section
-      className="space-y-4 rounded-xl border border-gray-200 bg-gray-50 p-4"
-      dir={isAr ? 'rtl' : 'ltr'}
+    <div
+      className="space-y-3 rounded-xl border border-[#EFE7D4] bg-[#FCFBF7] p-3.5"
+      dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      <div className="flex items-center gap-2">
-        <Film className="h-4 w-4 text-blue-600" />
-        <h3 className="text-sm font-bold text-gray-800">{labels.video}</h3>
-      </div>
-
-      <div className="space-y-2">
-        <label className={labelClass}>{labels.mode}</label>
-        <select
-          className={inputClass}
-          value={deliveryMode}
-          onChange={(event) =>
-            onDeliveryModeChange(event.target.value as DeliveryMode)
-          }
-        >
-          <option value="link">{labels.link}</option>
-          <option value="video">{labels.videoOnly}</option>
-          <option value="both">{labels.both}</option>
-        </select>
-      </div>
-
-      <div className="space-y-2">
-        <label className={labelClass}>
-          <LinkIcon className="mr-1 inline h-3.5 w-3.5" />
-          {externalUrlLabel}
+      {/* Delivery Mode Selector */}
+      <div className="space-y-1.5">
+        <label className="block text-xs font-bold text-[#7A5B11]">
+          {tr('Delivery Method', 'طريقة التسليم', 'Способ доставки')}
         </label>
-        <input
-          type={externalUrlType}
-          className={inputClass}
-          value={externalUrl}
-          onChange={(event) => onExternalUrlChange(event.target.value)}
-          placeholder={externalUrlPlaceholder}
-        />
-        {externalUrlHint && (
-          <p className="text-xs leading-5 text-gray-500">{externalUrlHint}</p>
-        )}
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { id: 'link', label: tr('Link Only', 'رابط فقط', 'Только ссылка') },
+              { id: 'video', label: tr('Video Only', 'فيديو فقط', 'Только видео') },
+              { id: 'both', label: tr('Video + Link', 'فيديو + رابط', 'Видео + ссылка') },
+            ] as { id: DeliveryMode; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onDeliveryModeChange(opt.id)}
+              className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                deliveryMode === opt.id
+                  ? 'bg-[#9E7618] text-white border-[#9E7618]'
+                  : 'bg-white text-[#7A5B11] border-[#DFD2B2] hover:bg-[#FAF7F0]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {(deliveryMode === 'video' || deliveryMode === 'both') && (
-        <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-3">
-          {video ? (
-            <div className="flex items-center justify-between gap-3 rounded-lg bg-green-50 p-3">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-green-800">
-                  {video.original_display_name}
+      {/* External URL / Delivery Ref */}
+      {showLink && (
+        <div className="space-y-1">
+          <label className="block text-xs font-semibold text-[#7A5B11]">
+            {externalUrlLabel}
+          </label>
+          <input
+            type={externalUrlType}
+            value={externalUrl}
+            onChange={(e) => onExternalUrlChange(e.target.value)}
+            placeholder={externalUrlPlaceholder}
+            className="w-full px-3 py-2 rounded-lg border border-[#DFD2B2] bg-white text-xs text-[#3D2E0A] focus:outline-none focus:ring-2 focus:ring-[#9E7618]/40"
+          />
+          {externalUrlHint && (
+            <p className="text-[11px] text-[#7A5B11]/80">{externalUrlHint}</p>
+          )}
+        </div>
+      )}
+
+      {/* Video Options */}
+      {showVideo && (
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#7A5B11] inline-flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5" />
+              {tr('Video Source', 'مصدر الفيديو', 'Источник видео')}
+            </span>
+            <span className="text-[10px] font-semibold text-[#7A5B11]/80">
+              {tr(
+                `MP4 • Max ${maxSizeMb} MB`,
+                `MP4 • الحد الأقصى ${maxSizeMb} ميجابايت`,
+                `MP4 • Макс. ${maxSizeMb} МБ`
+              )}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {/* Option A — Direct MP4 Upload */}
+            <label
+              className={`flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border text-center transition-colors ${
+                uploading
+                  ? 'bg-amber-50 border-[#DFD2B2] text-[#7A5B11] cursor-wait'
+                  : 'bg-white border-[#DFD2B2] hover:border-[#9E7618] hover:bg-[#FAF7F0] text-[#3D2E0A] cursor-pointer'
+              }`}
+            >
+              {uploading ? (
+                <Loader2 className="w-4 h-4 text-[#9E7618] animate-spin" />
+              ) : (
+                <Upload className="w-4 h-4 text-[#9E7618]" />
+              )}
+              <span className="text-[11px] font-bold">
+                {tr('Upload New Video', 'رفع فيديو جديد', 'Загрузить видео')}
+              </span>
+              <span className="text-[10px] text-[#7A5B11]">
+                {tr('Option A • Phone / PC', 'الخيار أ • هاتف / حاسوب', 'Вариант A • Телефон / ПК')}
+              </span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,.mp4"
+                className="hidden"
+                disabled={uploading}
+                onChange={(e) => handleUploadFile(e.target.files?.[0])}
+              />
+            </label>
+
+            {/* Option B — MEGA External Link Guidance */}
+            <button
+              type="button"
+              onClick={() => setShowMegaInfo((prev) => !prev)}
+              className={`flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border text-center transition-colors ${
+                showMegaInfo
+                  ? 'bg-rose-50 border-rose-300 text-rose-800'
+                  : 'bg-white border-[#DFD2B2] hover:border-rose-300 hover:bg-rose-50/40 text-[#3D2E0A]'
+              }`}
+            >
+              <CloudDownload className="w-4 h-4 text-rose-600" />
+              <span className="text-[11px] font-bold">
+                {tr('MEGA External Link', 'رابط MEGA خارجي', 'Внешняя ссылка MEGA')}
+              </span>
+              <span className="text-[10px] text-[#7A5B11]">
+                {tr('Option B • Link Guide', 'الخيار ب • إرشادات الرابط', 'Вариант B • Ссылка')}
+              </span>
+            </button>
+
+            {/* Option C — Select Existing Video */}
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => setLibraryOpen(true)}
+              className="flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#9E7618]/50 bg-amber-50/60 hover:bg-amber-50 text-[#3D2E0A] text-center transition-colors disabled:opacity-50"
+            >
+              <FolderOpen className="w-4 h-4 text-[#9E7618]" />
+              <span className="text-[11px] font-bold text-[#7A5B11]">
+                {tr('SELECT EXISTING VIDEO', 'اختيار فيديو موجود', 'ВЫБРАТЬ СУЩЕСТВУЮЩЕЕ ВИДЕО')}
+              </span>
+              <span className="text-[10px] text-[#7A5B11]/90">
+                {tr('Option C • Video Library', 'الخيار ج • مكتبة الفيديو', 'Вариант C • Видеотека')}
+              </span>
+            </button>
+          </div>
+
+          {showMegaInfo && (
+            <div className="p-2.5 rounded-lg border border-rose-200 bg-rose-50/70 text-[11px] text-rose-900 flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  {tr(
+                    'Direct server-side MEGA importing is not available in this environment.',
+                    'الاستيراد المباشر من MEGA إلى الخادم غير متاح في هذه البيئة.',
+                    'Прямой серверный импорт из MEGA недоступен в этой среде.'
+                  )}
                 </p>
-                <p className="text-xs text-green-700">
-                  {(video.file_size_bytes / (1024 * 1024)).toFixed(2)} MB
+                <p>
+                  {tr(
+                    'To deliver a MEGA link, switch to "Video + Link" or "Link Only" and paste the MEGA URL into the link field. To store an MP4 file on the server, use "Upload New Video" or reuse one with "SELECT EXISTING VIDEO".',
+                    'لتسليم رابط MEGA، اختر "فيديو + رابط" أو "رابط فقط" وألصق الرابط في حقل الرابط. ولحفظ ملف MP4 على الخادم استخدم "رفع فيديو جديد" أو "اختيار فيديو موجود".',
+                    'Чтобы выдать ссылку MEGA, выберите «Видео + ссылка» или «Только ссылка» и вставьте URL. Чтобы хранить MP4 на сервере, используйте «Загрузить видео» или «ВЫБРАТЬ СУЩЕСТВУЮЩЕЕ ВИДЕО».'
+                  )}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onVideoChange(null)}
-                disabled={uploading}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-200 px-2 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
-              >
-                <X className="h-3.5 w-3.5" />
-                {labels.remove}
-              </button>
             </div>
-          ) : (
-            <p className="text-xs text-gray-500">{labels.noVideo}</p>
           )}
 
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".mp4,video/mp4"
-            className="hidden"
-            onChange={(event) => handleUpload(event.target.files?.[0])}
-          />
+          {/* Upload Progress */}
+          {uploading && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#7A5B11] font-semibold">
+                <span>
+                  {tr(
+                    'Uploading MP4 to server...',
+                    'جاري رفع ملف MP4 إلى الخادم...',
+                    'Загрузка MP4 на сервер...'
+                  )}
+                </span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-[#EFE7D4] overflow-hidden">
+                <div
+                  className="h-full bg-[#9E7618] transition-all duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            disabled={uploading}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {uploading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Upload className="h-4 w-4" />
-            )}
-            {uploading ? labels.uploading : labels.upload}
-          </button>
+          {uploadError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700 font-medium">
+              {uploadError}
+            </div>
+          )}
 
-          <p className="text-center text-xs text-gray-500">{labels.max}</p>
+          {/* Currently Linked Video */}
+          {video && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Link2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <div className="min-w-0">
+                    <p
+                      className="text-xs font-bold text-[#3D2E0A] truncate max-w-[260px]"
+                      title={video.original_display_name}
+                    >
+                      {video.original_display_name}
+                    </p>
+                    <p className="text-[10px] text-[#7A5B11]">
+                      #{video.id} • {formatMb(video.file_size_bytes)} •{' '}
+                      {video.upload_source || 'PHONE'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowPreview((p) => !p)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#DFD2B2] bg-white text-[11px] font-semibold text-[#7A5B11] hover:bg-[#FAF7F0]"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {showPreview
+                      ? tr('Hide', 'إخفاء', 'Скрыть')
+                      : tr('Preview', 'معاينة', 'Предпросмотр')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => {
+                      setShowPreview(false);
+                      onVideoChange(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-200 bg-white text-[11px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                    title={tr(
+                      'Unlink from this item (video stays safely in the Video Library)',
+                      'إلغاء الربط (يبقى الفيديو محفوظاً في المكتبة)',
+                      'Отвязать от товара (файл останется в видеотеке)'
+                    )}
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    {tr('Unlink', 'إلغاء الربط', 'Отвязать')}
+                  </button>
+                </div>
+              </div>
 
-          <div className="space-y-2 border-t border-gray-100 pt-3">
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-700">
+              {showPreview && (
+                <div className="rounded-lg overflow-hidden bg-black border border-[#DFD2B2]">
+                  <video
+                    src={`/api/admin/videos/${video.id}/stream`}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-56 block"
+                  />
+                </div>
+              )}
+
+              <p className="text-[10px] text-emerald-800/90">
+                {tr(
+                  'Unlinking or deleting this product never deletes the video file from the Shared Video Library.',
+                  'إلغاء الربط أو حذف هذا المنتج لا يحذف ملف الفيديو من المكتبة المشتركة.',
+                  'Отвязка или удаление товара не удаляет видеофайл из общей видеотеки.'
+                )}
+              </p>
+            </div>
+          )}
+
+          {/* Playback & Download Toggles */}
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-[#3D2E0A] cursor-pointer">
               <input
                 type="checkbox"
                 checked={playbackEnabled}
-                onChange={(event) => onPlaybackEnabledChange(event.target.checked)}
-                className="h-4 w-4 rounded border-gray-300"
+                onChange={(e) => onPlaybackEnabledChange(e.target.checked)}
+                className="rounded border-[#DFD2B2] accent-[#9E7618]"
               />
-              {labels.playback}
+              <span>
+                {tr('Allow Video Playback', 'السماح بتشغيل الفيديو', 'Разрешить воспроизведение')}
+              </span>
             </label>
-
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-700">
+            <label className="inline-flex items-center gap-2 text-xs text-[#3D2E0A] cursor-pointer">
               <input
                 type="checkbox"
                 checked={downloadEnabled}
-                onChange={(event) => onDownloadEnabledChange(event.target.checked)}
-                className="h-4 w-4 rounded border-gray-300"
+                onChange={(e) => onDownloadEnabledChange(e.target.checked)}
+                className="rounded border-[#DFD2B2] accent-[#9E7618]"
               />
-              {labels.download}
+              <span>
+                {tr('Allow Video Download', 'السماح بتحميل الفيديو', 'Разрешить скачивание')}
+              </span>
             </label>
           </div>
+
+          {deliveryMode === 'both' && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px] font-semibold text-[#7A5B11]">
+                {tr('Preferred Delivery:', 'العرض المفضل:', 'Предпочтительный способ:')}
+              </span>
+              <button
+                type="button"
+                onClick={() => onPreferredDeliveryChange('video')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold border ${
+                  preferredDelivery === 'video'
+                    ? 'bg-[#9E7618] text-white border-[#9E7618]'
+                    : 'bg-white text-[#7A5B11] border-[#DFD2B2]'
+                }`}
+              >
+                {tr('Video First', 'الفيديو أولاً', 'Сначала видео')}
+              </button>
+              <button
+                type="button"
+                onClick={() => onPreferredDeliveryChange('link')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold border ${
+                  preferredDelivery === 'link'
+                    ? 'bg-[#9E7618] text-white border-[#9E7618]'
+                    : 'bg-white text-[#7A5B11] border-[#DFD2B2]'
+                }`}
+              >
+                {tr('Link First', 'الرابط أولاً', 'Сначала ссылка')}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      {(deliveryMode === 'video' || deliveryMode === 'both') && video && (
-        <div className="space-y-2">
-          <label className={labelClass}>{labels.preferred}</label>
-          <select
-            className={inputClass}
-            value={preferredDelivery}
-            onChange={(event) =>
-              onPreferredDeliveryChange(event.target.value as PreferredDelivery)
-            }
-          >
-            <option value="video">{labels.videoOnly}</option>
-            <option value="link">{labels.link}</option>
-          </select>
-        </div>
-      )}
-
-      {error && (
-        <p className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs leading-5 text-red-700">
-          {error}
-        </p>
-      )}
-    </section>
+      <SharedVideoLibraryModal
+        open={libraryOpen}
+        selectedVideoId={video?.id ?? null}
+        onSelect={handleSelectExisting}
+        onClose={() => setLibraryOpen(false)}
+        lang={lang}
+      />
+    </div>
   );
 }

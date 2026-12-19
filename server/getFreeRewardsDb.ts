@@ -17,7 +17,6 @@ import {
 } from './security.ts';
 import {
   bindVideoRecordToEntity,
-  cleanupUnreferencedVideo,
   ensureVideoTables,
   getVideoRecordById,
   toVideoAdminMeta,
@@ -2585,9 +2584,9 @@ export function createPointsProduct(input: {
 
   if (deliveryMode === 'video' || deliveryMode === 'both') {
     const rec = videoId ? getVideoRecordById(db, videoId) : undefined;
-    if (!rec || rec.store_category !== 'points-store') {
+    if (!rec) {
       throw new GetFreeRewardsError(
-        'Please upload a valid MP4 video (max 100 MB) for this Points Shop product.',
+        'Please upload or select a valid MP4 video for this Points Shop product.',
         400,
         'VIDEO_REQUIRED'
       );
@@ -2691,9 +2690,9 @@ export function updatePointsProduct(
 
   if (deliveryMode === 'video' || deliveryMode === 'both') {
     const rec = nextVideoId ? getVideoRecordById(db, nextVideoId) : undefined;
-    if (!rec || rec.store_category !== 'points-store') {
+    if (!rec) {
       throw new GetFreeRewardsError(
-        'Please upload a valid MP4 video (max 100 MB) for this Points Shop product.',
+        'Please upload or select a valid MP4 video for this Points Shop product.',
         400,
         'VIDEO_REQUIRED'
       );
@@ -2755,10 +2754,6 @@ export function updatePointsProduct(
     });
   }
 
-  if (existing.video_id && existing.video_id !== nextVideoId) {
-    cleanupUnreferencedVideo(db, existing.video_id);
-  }
-
   return getPointsProductById(id)!;
 }
 
@@ -2802,9 +2797,6 @@ export function deletePointsProduct(id: number): GetFreePointsProductRow | null 
   }
 
   db.prepare('DELETE FROM get_free_points_products WHERE id = ?').run(id);
-  if (existing.video_id) {
-    cleanupUnreferencedVideo(db, existing.video_id);
-  }
   return existing;
 }
 
@@ -3069,7 +3061,7 @@ export function verifyPointsPurchaseDownloadCode(params: {
   if ((deliveryMode === 'video' || deliveryMode === 'both') && product?.video_id) {
     const videoRec = getVideoRecordById(db, product.video_id);
     const meta = toVideoPublicMeta(videoRec);
-    if (videoRec && videoRec.store_category === 'points-store' && meta) {
+    if (videoRec && meta) {
       const pt = signServerPayload(
         {
           purpose: 'points_video_access',

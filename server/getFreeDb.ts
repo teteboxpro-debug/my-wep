@@ -5,7 +5,6 @@ import { ensureGetFreeRewardsTables } from './getFreeRewardsDb.ts';
 import { hashToken, validateSafeUrl } from './security.ts';
 import {
   bindVideoRecordToEntity,
-  cleanupUnreferencedVideo,
   ensureVideoTables,
   getVideoRecordById,
   toVideoAdminMeta,
@@ -214,6 +213,20 @@ export function ensureGetFreeTables(db: Database.Database): void {
   ensureColumn(db, 'get_free_sample_sessions', 'scope', "TEXT NOT NULL DEFAULT 'SAMPLE_15S'");
   ensureColumn(db, 'get_free_sample_sessions', 'product_id', 'INTEGER');
   ensureColumn(db, 'get_free_sample_sessions', 'entry_token_hash', 'TEXT');
+  ensureVideoTables(db);
+  ensureColumn(
+    db,
+    'get_free_video_codes',
+    'video_id',
+    'INTEGER REFERENCES videos(id) ON DELETE SET NULL'
+  );
+  ensureColumn(db, 'get_free_video_codes', 'delivery_mode', "TEXT NOT NULL DEFAULT 'link'");
+  ensureColumn(
+    db,
+    'get_free_video_codes',
+    'preferred_delivery',
+    "TEXT NOT NULL DEFAULT 'video'"
+  );
 
   // Seed default row id = 1 once without overwriting any saved admin configuration.
   // Reads existing telegram_link / support_link purely as initial default fallbacks if available.
@@ -1010,10 +1023,6 @@ export function updateGetFreeVideoCode(
     });
   }
 
-  if (existing.video_id && existing.video_id !== nextVideoId) {
-    cleanupUnreferencedVideo(db, existing.video_id);
-  }
-
   return findGetFreeVideoCodeById(id);
 }
 
@@ -1038,9 +1047,6 @@ export function deleteGetFreeVideoCode(id: number): boolean {
   const existing = findGetFreeVideoCodeById(id);
   if (!existing) return false;
   const info = db.prepare(`DELETE FROM get_free_video_codes WHERE id = ?`).run(id);
-  if (info.changes > 0 && existing.video_id) {
-    cleanupUnreferencedVideo(db, existing.video_id);
-  }
   return info.changes > 0;
 }
 

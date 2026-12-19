@@ -66,6 +66,7 @@ import { AdminMessagesPanel } from './AdminMessagesPanel';
 import { AdminPackageCodesPanel } from './AdminPackageCodesPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
+import { AdminVideoLibraryPanel } from './AdminVideoLibraryPanel';
 import { VideoDeliveryField } from './VideoDeliveryField';
 
 interface AdminDashboardProps {
@@ -86,6 +87,7 @@ type AdminSection =
   | 'login-attempts'
   | 'categories'
   | 'files'
+  | 'video-library'
   | 'samples'
   | 'topup-packages'
   | 'topup-requests'
@@ -1302,6 +1304,16 @@ export function AdminDashboard({
     },
     { id: 'categories', label: t.categoriesManagement, icon: FolderKanban },
     { id: 'files', label: t.filesManagement, icon: Film },
+    {
+      id: 'video-library',
+      label:
+        lang === 'ar'
+          ? 'مكتبة الفيديو (VIDEO LIBRARY)'
+          : lang === 'ru'
+          ? 'ВИДЕОТЕКА (VIDEO LIBRARY)'
+          : 'VIDEO LIBRARY',
+      icon: Film,
+    },
     { id: 'samples', label: t.sampleUpload, icon: ImagePlus },
     {
       id: 'topup-packages',
@@ -3708,6 +3720,9 @@ export function AdminDashboard({
 
           {/* ================= FREE STORE POINTS MANAGEMENT ================= */}
           {section === 'free-points-management' && <AdminFreePointsPanel lang={lang} />}
+
+          {/* ================= SHARED VIDEO LIBRARY ================= */}
+          {section === 'video-library' && <AdminVideoLibraryPanel lang={lang} />}
 
           {/* ================= DEVICE & REFERRAL FRAUD PROTECTION ================= */}
           {section === 'fraud-protection' && <AdminFraudProtectionPanel lang={lang} />}

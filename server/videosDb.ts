@@ -40,6 +40,15 @@ export const STORE_VIDEO_DIRS: Record<VideoStoreCategory, string> = {
   'points-store': path.resolve(VIDEO_STORAGE_ROOT, 'points-store'),
 };
 
+export type VideoUploadSource = 'PHONE' | 'MEGA' | 'VPS';
+
+export interface VideoUsageRef {
+  entityType: VideoEntityType;
+  storeLabel: 'VIP STORE' | 'FREE STORE' | 'FREE VIDEOS';
+  id: number;
+  name: string;
+}
+
 export interface VideoRecord {
   id: number;
   store_category: VideoStoreCategory;
@@ -54,6 +63,7 @@ export interface VideoRecord {
   download_enabled: number;
   preferred_delivery: PreferredDelivery;
   delivery_mode: DeliveryMode;
+  upload_source?: VideoUploadSource;
   uploaded_at: string;
   updated_at: string;
 }
@@ -77,7 +87,17 @@ export interface VideoAdminMeta {
   download_enabled: number;
   preferred_delivery: PreferredDelivery;
   delivery_mode: DeliveryMode;
+  upload_source: VideoUploadSource;
   uploaded_at: string;
+}
+
+export interface VideoLibraryItem extends VideoAdminMeta {
+  storage_rel_path: string;
+  available: boolean;
+  usage_count: number;
+  linked_products: VideoUsageRef[];
+  can_delete: boolean;
+  updated_at: string;
 }
 
 const initializedDbs = new WeakSet<Database.Database>();
@@ -197,6 +217,8 @@ export function ensureVideoTables(db: Database.Database): void {
     );
   }
 
+  ensureColumn(db, 'videos', 'upload_source', "TEXT NOT NULL DEFAULT 'PHONE'");
+
   initializedDbs.add(db);
 }
 
@@ -217,6 +239,15 @@ export function normalizeBoolInt(raw: unknown, fallback = 1): number {
   if (raw === undefined || raw === null) return fallback;
   if (raw === false || raw === 0 || raw === '0' || raw === 'false') return 0;
   return 1;
+}
+
+export function normalizeUploadSource(
+  raw: unknown,
+  fallback: VideoUploadSource = 'PHONE'
+): VideoUploadSource {
+  const val = String(raw || '').trim().toUpperCase();
+  if (val === 'PHONE' || val === 'MEGA' || val === 'VPS') return val;
+  return fallback;
 }
 
 export function sanitizeDisplayVideoName(rawName: string | undefined | null): string {
@@ -372,6 +403,7 @@ export function saveUploadedVideoFromMulter(
     downloadEnabled?: number;
     preferredDelivery?: PreferredDelivery;
     deliveryMode?: DeliveryMode;
+    uploadSource?: VideoUploadSource;
   }
 ): VideoRecord {
   ensureVideoTables(db);
@@ -422,8 +454,8 @@ export function saveUploadedVideoFromMulter(
            store_category, associated_entity_type, associated_entity_id,
            original_display_name, storage_filename, storage_rel_path,
            file_size_bytes, mime_type, playback_enabled, download_enabled,
-           preferred_delivery, delivery_mode
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?)`
+           preferred_delivery, delivery_mode, upload_source
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?, ?)`
       )
       .run(
         params.storeCategory,
@@ -436,7 +468,8 @@ export function saveUploadedVideoFromMulter(
         params.playbackEnabled ?? 1,
         params.downloadEnabled ?? 1,
         params.preferredDelivery || 'video',
-        params.deliveryMode || 'video'
+        params.deliveryMode || 'video',
+        normalizeUploadSource(params.uploadSource, 'PHONE')
       );
 
     return getVideoRecordById(db, Number(info.lastInsertRowid))!;
@@ -470,6 +503,7 @@ export function toVideoAdminMeta(record: VideoRecord | undefined): VideoAdminMet
     download_enabled: record.download_enabled === 1 ? 1 : 0,
     preferred_delivery: record.preferred_delivery,
     delivery_mode: record.delivery_mode,
+    upload_source: normalizeUploadSource(record.upload_source, 'PHONE'),
     uploaded_at: record.uploaded_at,
   };
 }
@@ -504,24 +538,35 @@ export function bindVideoRecordToEntity(
   db: Database.Database,
   params: {
     videoId: number;
-    expectedStoreCategory: VideoStoreCategory;
+    expectedStoreCategory?: VideoStoreCategory;
     entityType: VideoEntityType;
     entityId: number;
-    playbackEnabled: number;
-    downloadEnabled: number;
-    preferredDelivery: PreferredDelivery;
-    deliveryMode: DeliveryMode;
+    playbackEnabled?: number;
+    downloadEnabled?: number;
+    preferredDelivery?: PreferredDelivery;
+    deliveryMode?: DeliveryMode;
   }
 ): VideoRecord {
   ensureVideoTables(db);
   const record = getVideoRecordById(db, params.videoId);
-  if (!record || record.store_category !== params.expectedStoreCategory) {
-    throw new Error('Selected video does not belong to this store.');
+  if (!record) {
+    throw new Error('Selected video could not be found in the Video Library.');
   }
   const absPath = resolveSafeVideoPath(record);
   if (!absPath || !fs.existsSync(absPath)) {
     throw new Error('Uploaded video file could not be found on disk.');
   }
+
+  // Shared Video Library: never overwrite store_category so the physical file path stays stable.
+  // Populate legacy associated_entity fields only if not already assigned.
+  const nextEntityType = record.associated_entity_type || params.entityType;
+  const nextEntityId = record.associated_entity_id ?? params.entityId;
+  const nextPlayback =
+    params.playbackEnabled !== undefined ? (params.playbackEnabled ? 1 : 0) : record.playback_enabled;
+  const nextDownload =
+    params.downloadEnabled !== undefined ? (params.downloadEnabled ? 1 : 0) : record.download_enabled;
+  const nextPreferred = params.preferredDelivery || record.preferred_delivery;
+  const nextMode = params.deliveryMode || record.delivery_mode;
 
   db.prepare(
     `UPDATE videos
@@ -534,34 +579,124 @@ export function bindVideoRecordToEntity(
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ?`
   ).run(
-    params.entityType,
-    params.entityId,
-    params.playbackEnabled ? 1 : 0,
-    params.downloadEnabled ? 1 : 0,
-    params.preferredDelivery,
-    params.deliveryMode,
+    nextEntityType,
+    nextEntityId,
+    nextPlayback,
+    nextDownload,
+    nextPreferred,
+    nextMode,
     record.id
   );
 
   return getVideoRecordById(db, record.id)!;
 }
 
-export function isVideoReferencedAnywhere(db: Database.Database, videoId: number): boolean {
+export function getVideoUsageReferences(db: Database.Database, videoId: number): VideoUsageRef[] {
   ensureVideoTables(db);
-  const inVip = tableExists(db, 'files')
-    ? db.prepare('SELECT id FROM files WHERE video_id = ? LIMIT 1').get(videoId)
-    : undefined;
-  if (inVip) return true;
+  if (!Number.isInteger(videoId) || videoId <= 0) return [];
+  const refs: VideoUsageRef[] = [];
 
-  const inFreeCodes = tableExists(db, 'get_free_video_codes')
-    ? db.prepare('SELECT id FROM get_free_video_codes WHERE video_id = ? LIMIT 1').get(videoId)
-    : undefined;
-  if (inFreeCodes) return true;
+  if (tableExists(db, 'files')) {
+    const vipRows = db
+      .prepare('SELECT id, name FROM files WHERE video_id = ? ORDER BY id ASC')
+      .all(videoId) as { id: number; name: string }[];
+    for (const row of vipRows) {
+      refs.push({
+        entityType: 'vip_file',
+        storeLabel: 'VIP STORE',
+        id: row.id,
+        name: row.name,
+      });
+    }
+  }
 
-  const inPointsProducts = tableExists(db, 'get_free_points_products')
-    ? db.prepare('SELECT id FROM get_free_points_products WHERE video_id = ? LIMIT 1').get(videoId)
-    : undefined;
-  return Boolean(inPointsProducts);
+  if (tableExists(db, 'get_free_points_products')) {
+    const ptsRows = db
+      .prepare('SELECT id, name FROM get_free_points_products WHERE video_id = ? ORDER BY id ASC')
+      .all(videoId) as { id: number; name: string }[];
+    for (const row of ptsRows) {
+      refs.push({
+        entityType: 'points_product',
+        storeLabel: 'FREE STORE',
+        id: row.id,
+        name: row.name,
+      });
+    }
+  }
+
+  if (tableExists(db, 'get_free_video_codes')) {
+    const codeRows = db
+      .prepare('SELECT id, code FROM get_free_video_codes WHERE video_id = ? ORDER BY id ASC')
+      .all(videoId) as { id: number; code: string }[];
+    for (const row of codeRows) {
+      refs.push({
+        entityType: 'free_video_code',
+        storeLabel: 'FREE VIDEOS',
+        id: row.id,
+        name: `Code ${row.code}`,
+      });
+    }
+  }
+
+  return refs;
+}
+
+export function isVideoReferencedAnywhere(db: Database.Database, videoId: number): boolean {
+  return getVideoUsageReferences(db, videoId).length > 0;
+}
+
+export function listVideoLibrary(
+  db: Database.Database,
+  options?: { search?: string; source?: string }
+): VideoLibraryItem[] {
+  ensureVideoTables(db);
+  const search = String(options?.search || '').trim().toLowerCase();
+  const sourceFilter = String(options?.source || '').trim().toUpperCase();
+
+  const rows = db
+    .prepare('SELECT * FROM videos ORDER BY id DESC')
+    .all() as VideoRecord[];
+
+  const items: VideoLibraryItem[] = [];
+  for (const row of rows) {
+    const source = normalizeUploadSource(row.upload_source, 'PHONE');
+    if (sourceFilter && sourceFilter !== 'ALL' && source !== sourceFilter) {
+      continue;
+    }
+    const refs = getVideoUsageReferences(db, row.id);
+    if (search) {
+      const matchFilename = (row.original_display_name || '').toLowerCase().includes(search);
+      const matchId = String(row.id) === search;
+      const matchProduct = refs.some(
+        (r) =>
+          r.name.toLowerCase().includes(search) ||
+          r.storeLabel.toLowerCase().includes(search)
+      );
+      if (!matchFilename && !matchId && !matchProduct) {
+        continue;
+      }
+    }
+    const absPath = resolveSafeVideoPath(row);
+    let available = false;
+    if (absPath) {
+      try {
+        available = fs.existsSync(absPath) && fs.statSync(absPath).isFile();
+      } catch {
+        available = false;
+      }
+    }
+    items.push({
+      ...toVideoAdminMeta(row)!,
+      storage_rel_path: row.storage_rel_path,
+      available,
+      usage_count: refs.length,
+      linked_products: refs,
+      can_delete: refs.length === 0,
+      updated_at: row.updated_at,
+    });
+  }
+
+  return items;
 }
 
 export function cleanupUnreferencedVideo(db: Database.Database, videoId: number | null | undefined): void {
@@ -577,6 +712,30 @@ export function cleanupUnreferencedVideo(db: Database.Database, videoId: number 
   if (absPath) {
     safeUnlink(absPath);
   }
+}
+
+export function deleteVideoFromLibrary(
+  db: Database.Database,
+  videoId: number
+):
+  | { deleted: true; record: VideoRecord }
+  | { deleted: false; reason: 'NOT_FOUND' }
+  | { deleted: false; reason: 'IN_USE'; linkedProducts: VideoUsageRef[] } {
+  ensureVideoTables(db);
+  const record = getVideoRecordById(db, videoId);
+  if (!record) {
+    return { deleted: false, reason: 'NOT_FOUND' };
+  }
+  const refs = getVideoUsageReferences(db, videoId);
+  if (refs.length > 0) {
+    return { deleted: false, reason: 'IN_USE', linkedProducts: refs };
+  }
+  const absPath = resolveSafeVideoPath(record);
+  db.prepare('DELETE FROM videos WHERE id = ?').run(videoId);
+  if (absPath) {
+    safeUnlink(absPath);
+  }
+  return { deleted: true, record };
 }
 
 function buildContentDisposition(displayName: string, asAttachment: boolean): string {
