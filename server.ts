@@ -32,6 +32,9 @@ import {
 } from './server/routes/support.ts';
 import { ensureSupportTables } from './server/supportDb.ts';
 import { ensureVideoTables } from './server/videosDb.ts';
+import { ensureEmailTables } from './server/emailDb.ts';
+import { emailQueueManager } from './server/emailQueue.ts';
+import { emailAdminRouter, emailPublicRouter } from './server/routes/email.ts';
 import {
   blockSensitivePathsMiddleware,
   corsMiddleware,
@@ -53,6 +56,8 @@ async function startServer() {
   ensureBotPurchaseTables(db);
   ensureSupportTables(db);
   ensureVideoTables(db);
+  ensureEmailTables(db);
+  emailQueueManager.start(db);
   // Start embedded single-instance Delivery Bot if configured & not disabled for separate VPS process
   if (process.env.DISABLE_EMBEDDED_DELIVERY_BOT !== 'true') {
     void deliveryBotManager.startIfConfigured();
@@ -175,9 +180,11 @@ async function startServer() {
   app.use('/api/admin/get-free/rewards', getFreeRewardsAdminRouter);
   app.use('/api/admin/get-free', getFreeAdminRouter);
   app.use('/api/admin/support', supportAdminRouter);
+  app.use('/api/admin/email', emailAdminRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/bot-purchase', botPurchaseWebhookRouter);
   app.use('/api/future-app', futureAppPublicRouter);
+  app.use('/api/email', emailPublicRouter);
   app.use('/api/get-free', getFreePublicRouter);
   app.use('/api/get-free', getFreeRewardsRouter);
 
@@ -243,6 +250,7 @@ async function startServer() {
   httpServer.headersTimeout = 60_000;
 
   const shutdown = () => {
+    emailQueueManager.stop();
     void deliveryBotManager.stop();
     void botPurchaseManager.stop();
     httpServer.close(() => {

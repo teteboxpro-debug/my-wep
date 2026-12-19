@@ -18,6 +18,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Mail,
   Menu,
   MessageSquare,
   Package,
@@ -67,6 +68,7 @@ import { AdminPackageCodesPanel } from './AdminPackageCodesPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { StarPrice } from './StarPrice';
 import { AdminVideoLibraryPanel } from './AdminVideoLibraryPanel';
+import { AdminEmailPanel } from './AdminEmailPanel';
 import { VideoDeliveryField } from './VideoDeliveryField';
 
 interface AdminDashboardProps {
@@ -88,6 +90,7 @@ type AdminSection =
   | 'categories'
   | 'files'
   | 'video-library'
+  | 'email-management'
   | 'samples'
   | 'topup-packages'
   | 'topup-requests'
@@ -1313,6 +1316,11 @@ export function AdminDashboard({
           ? 'ВИДЕОТЕКА (VIDEO LIBRARY)'
           : 'VIDEO LIBRARY',
       icon: Film,
+    },
+    {
+      id: 'email-management',
+      label: tr('EMAIL & ANNOUNCEMENTS', 'البريد والإعلانات'),
+      icon: Mail,
     },
     { id: 'samples', label: t.sampleUpload, icon: ImagePlus },
     {
@@ -3723,6 +3731,9 @@ export function AdminDashboard({
 
           {/* ================= SHARED VIDEO LIBRARY ================= */}
           {section === 'video-library' && <AdminVideoLibraryPanel lang={lang} />}
+
+          {/* ================= EMAIL SETTINGS & ANNOUNCEMENTS ================= */}
+          {section === 'email-management' && <AdminEmailPanel lang={lang} />}
 
           {/* ================= DEVICE & REFERRAL FRAUD PROTECTION ================= */}
           {section === 'fraud-protection' && <AdminFraudProtectionPanel lang={lang} />}
