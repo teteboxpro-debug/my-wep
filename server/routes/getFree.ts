@@ -47,6 +47,8 @@ import {
   normalizePreferredDelivery,
   normalizeUploadSource,
   saveUploadedVideoFromMulter,
+  STORE_VIDEO_MAX_BYTES,
+  STORE_VIDEO_MAX_MB,
   streamVideoWithRange,
   toVideoAdminMeta,
   toVideoPublicMeta,
@@ -1379,6 +1381,14 @@ getFreeAdminRouter.post('/video-codes', (req, res) => {
       });
       return;
     }
+    if (rec.file_size_bytes > STORE_VIDEO_MAX_BYTES['free-store']) {
+      res.status(400).json({
+        ok: false,
+        code: 'VIDEO_TOO_LARGE',
+        error: `Selected video exceeds the ${STORE_VIDEO_MAX_MB['free-store']} MB limit for FREE VIDEOS.`,
+      });
+      return;
+    }
   }
 
   const existing = findGetFreeVideoCodeByCode(code);
@@ -1459,6 +1469,14 @@ getFreeAdminRouter.put('/video-codes/:id', (req, res) => {
     if (!rec) {
       res.status(400).json({
         error: 'Please upload or select a valid MP4 video from the Video Library.',
+      });
+      return;
+    }
+    if (rec.file_size_bytes > STORE_VIDEO_MAX_BYTES['free-store']) {
+      res.status(400).json({
+        ok: false,
+        code: 'VIDEO_TOO_LARGE',
+        error: `Selected video exceeds the ${STORE_VIDEO_MAX_MB['free-store']} MB limit for FREE VIDEOS.`,
       });
       return;
     }

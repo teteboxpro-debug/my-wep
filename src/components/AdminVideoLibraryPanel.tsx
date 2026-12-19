@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CloudDownload,
   Eye,
   Film,
   HardDrive,
   Link2,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   Smartphone,
@@ -18,6 +20,7 @@ import {
 import { ApiError, apiRequest } from '../api';
 import type {
   Language,
+  MegaImportJob,
   VideoLibraryItem,
   VideoLibrarySummary,
   VideoUploadSource,
@@ -34,6 +37,21 @@ function formatMb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 KB/s';
+  if (bytesPerSec >= 1024 * 1024) {
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  }
+  return `${Math.round(bytesPerSec / 1024)} KB/s`;
+}
+
+const ACTIVE_MEGA_STATUSES = new Set([
+  'QUEUED',
+  'RESOLVING',
+  'DOWNLOADING',
+  'VALIDATING',
+]);
 
 function formatDate(raw: string): string {
   if (!raw) return '—';
@@ -82,6 +100,16 @@ export function AdminVideoLibraryPanel({ lang }: AdminVideoLibraryPanelProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
 
+  // MEGA direct server-side import state
+  const [showMegaPanel, setShowMegaPanel] = useState(false);
+  const [megaUrl, setMegaUrl] = useState('');
+  const [megaStarting, setMegaStarting] = useState(false);
+  const [megaCancelling, setMegaCancelling] = useState(false);
+  const [megaJob, setMegaJob] = useState<MegaImportJob | null>(null);
+  const [megaError, setMegaError] = useState('');
+
+  const isMegaActive = Boolean(megaJob && ACTIVE_MEGA_STATUSES.has(megaJob.status));
+
   const [previewVideo, setPreviewVideo] = useState<VideoLibraryItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VideoLibraryItem | null>(null);
   const [blockedRefs, setBlockedRefs] = useState<VideoUsageRef[] | null>(null);
@@ -118,6 +146,124 @@ export function AdminVideoLibraryPanel({ lang }: AdminVideoLibraryPanelProps) {
     }, 150);
     return () => window.clearTimeout(timer);
   }, [loadLibrary]);
+
+  useEffect(() => {
+    if (!megaJob || !ACTIVE_MEGA_STATUSES.has(megaJob.status)) return;
+    let cancelled = false;
+    const jobRef = megaJob.jobUid || String(megaJob.id);
+    const poll = async () => {
+      try {
+        const res = await apiRequest<{ ok: boolean; job: MegaImportJob }>(
+          `/api/admin/videos/mega-import/${encodeURIComponent(jobRef)}`
+        );
+        if (cancelled || !res.job) return;
+        setMegaJob(res.job);
+        if (res.job.status === 'COMPLETED') {
+          setMegaError('');
+          setMegaUrl('');
+          setToast(
+            tr(
+              `MEGA import complete: "${res.job.fileName}" added to Video Library.`,
+              `اكتمل الاستيراد من MEGA: تمت إضافة "${res.job.fileName}" إلى المكتبة.`
+            )
+          );
+          void loadLibrary();
+        } else if (res.job.status === 'FAILED') {
+          setMegaError(
+            res.job.errorMessage || tr('MEGA import failed.', 'فشل استيراد MEGA.')
+          );
+        }
+      } catch {
+        // retry on next tick
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [megaJob?.id, megaJob?.jobUid, megaJob?.status, loadLibrary, tr]);
+
+  const handleStartMegaImport = async (isRetry = false) => {
+    const trimmed = megaUrl.trim();
+    if (!trimmed) {
+      setMegaError(
+        tr('Paste a public MEGA MP4 file link first.', 'الصق رابط ملف MP4 عام من MEGA أولاً.')
+      );
+      return;
+    }
+    setMegaError('');
+    setToast('');
+    setMegaStarting(true);
+    try {
+      const endpoint =
+        isRetry && megaJob
+          ? `/api/admin/videos/mega-import/${encodeURIComponent(megaJob.jobUid)}/retry`
+          : '/api/admin/videos/mega-import';
+      const body = isRetry
+        ? { url: trimmed }
+        : { url: trimmed, storeCategory: 'vip-store' };
+      const res = await apiRequest<{ ok: boolean; job: MegaImportJob }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      setMegaJob(res.job);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const code = String(err.data?.code || '');
+        if (code === 'IMPORT_IN_PROGRESS' && err.data?.job) {
+          setMegaJob(err.data.job as MegaImportJob);
+          setMegaError('');
+          return;
+        }
+      }
+      setMegaError(
+        err instanceof Error ? err.message : tr('Failed to start MEGA import.', 'تعذر بدء استيراد MEGA.')
+      );
+    } finally {
+      setMegaStarting(false);
+    }
+  };
+
+  const handleCancelMegaImport = async () => {
+    if (!megaJob) return;
+    setMegaCancelling(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; job: MegaImportJob }>(
+        `/api/admin/videos/mega-import/${encodeURIComponent(megaJob.jobUid)}/cancel`,
+        { method: 'POST' }
+      );
+      setMegaJob(res.job);
+    } catch (err) {
+      setMegaError(
+        err instanceof Error ? err.message : tr('Failed to cancel import.', 'تعذر إلغاء التنزيل.')
+      );
+    } finally {
+      setMegaCancelling(false);
+    }
+  };
+
+  const megaStatusLabel = (status: MegaImportJob['status']) => {
+    switch (status) {
+      case 'QUEUED':
+        return tr('Queued on server...', 'في قائمة الانتظار...');
+      case 'RESOLVING':
+        return tr('Resolving MEGA file...', 'جاري التحقق من ملف MEGA...');
+      case 'DOWNLOADING':
+        return tr('Downloading to server...', 'جاري التنزيل إلى الخادم...');
+      case 'VALIDATING':
+        return tr('Validating MP4 integrity...', 'جاري فحص سلامة MP4...');
+      case 'COMPLETED':
+        return tr('SUCCESS', 'تم بنجاح');
+      case 'CANCELLED':
+        return tr('Cancelled', 'تم الإلغاء');
+      case 'FAILED':
+      default:
+        return tr('Failed', 'فشل');
+    }
+  };
 
   const handleUploadNew = (file: File | undefined) => {
     if (!file) return;
@@ -254,7 +400,7 @@ export function AdminVideoLibraryPanel({ lang }: AdminVideoLibraryPanelProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => void loadLibrary()}
@@ -263,6 +409,27 @@ export function AdminVideoLibraryPanel({ lang }: AdminVideoLibraryPanelProps) {
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             {tr('Refresh', 'تحديث')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMegaPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-bold transition-colors ${
+              showMegaPanel || isMegaActive
+                ? 'bg-rose-600 border-rose-600 text-white hover:bg-rose-700'
+                : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+            }`}
+          >
+            {isMegaActive ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <CloudDownload className="w-4 h-4" />
+            )}
+            <span>
+              {isMegaActive && megaJob
+                ? `${megaJob.progressPercent}%`
+                : tr('Import from MEGA', 'استيراد من MEGA')}
+            </span>
           </button>
 
           <label
@@ -291,6 +458,143 @@ export function AdminVideoLibraryPanel({ lang }: AdminVideoLibraryPanelProps) {
           </label>
         </div>
       </div>
+
+      {/* Inline MEGA Direct Import Panel */}
+      {showMegaPanel && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-rose-900">
+                {tr('MEGA Direct Server-Side Import', 'استيراد الفيديو مباشرة من MEGA إلى الخادم')}
+              </h3>
+              <p className="text-xs text-rose-800/80">
+                {tr(
+                  'Downloads the real MP4 video directly to VPS storage (max 500 MB for Library / VIP Store). The MEGA link is never saved.',
+                  'يقوم بتنزيل ملف MP4 الفعلي مباشرة على الخادم (حد أقصى 500 ميجابايت للمكتبة ومتجر VIP). لا يتم حفظ رابط MEGA.'
+                )}
+              </p>
+            </div>
+            {!isMegaActive && (
+              <button
+                type="button"
+                onClick={() => setShowMegaPanel(false)}
+                className="p-1 rounded-lg text-rose-700 hover:bg-rose-100"
+                aria-label={tr('Close', 'إغلاق')}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="url"
+              value={megaUrl}
+              disabled={isMegaActive || megaStarting}
+              onChange={(e) => {
+                setMegaUrl(e.target.value);
+                setMegaError('');
+              }}
+              placeholder="https://mega.nz/file/...#..."
+              className="flex-1 px-3 py-2.5 rounded-lg border border-rose-200 bg-white text-xs text-[#3D2E0A] focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-60"
+            />
+            {isMegaActive ? (
+              <button
+                type="button"
+                disabled={megaCancelling}
+                onClick={() => void handleCancelMegaImport()}
+                className="px-4 py-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0"
+              >
+                <X className="w-4 h-4" />
+                {tr('Cancel', 'إلغاء')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={megaStarting || !megaUrl.trim()}
+                onClick={() => void handleStartMegaImport(false)}
+                className="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0"
+              >
+                {megaStarting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CloudDownload className="w-4 h-4" />
+                )}
+                {tr('IMPORT VIDEO', 'استيراد الفيديو')}
+              </button>
+            )}
+          </div>
+
+          {megaJob && (
+            <div className="rounded-xl border border-[#DFD2B2] bg-white p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#3D2E0A] inline-flex items-center gap-1.5">
+                  {ACTIVE_MEGA_STATUSES.has(megaJob.status) && (
+                    <Loader2 className="w-4 h-4 text-rose-600 animate-spin" />
+                  )}
+                  {megaJob.status === 'COMPLETED' && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  )}
+                  {(megaJob.status === 'FAILED' || megaJob.status === 'CANCELLED') && (
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  )}
+                  <span>{megaStatusLabel(megaJob.status)}</span>
+                </span>
+                <span className="font-bold text-[#7A5B11]">{megaJob.progressPercent}%</span>
+              </div>
+
+              {megaJob.fileName && (
+                <p className="text-[11px] text-[#7A5B11] truncate" title={megaJob.fileName}>
+                  {megaJob.fileName}
+                </p>
+              )}
+
+              <div className="w-full h-2.5 rounded-full bg-[#EFE7D4] overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-200 ${
+                    megaJob.status === 'COMPLETED'
+                      ? 'bg-emerald-600'
+                      : megaJob.status === 'FAILED' || megaJob.status === 'CANCELLED'
+                      ? 'bg-rose-500'
+                      : 'bg-rose-600'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, megaJob.progressPercent))}%` }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A5B11]">
+                <span>
+                  {formatMb(megaJob.downloadedBytes)} /{' '}
+                  {megaJob.totalBytes > 0 ? formatMb(megaJob.totalBytes) : '—'}
+                </span>
+                <span>
+                  {megaJob.status === 'DOWNLOADING' ? formatSpeed(megaJob.speedBytesPerSec) : ''}
+                </span>
+              </div>
+
+              {(megaJob.status === 'FAILED' || megaJob.status === 'CANCELLED') && megaUrl.trim() && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={megaStarting}
+                    onClick={() => void handleStartMegaImport(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DFD2B2] bg-[#FCFBF7] hover:bg-[#FAF7F0] text-xs font-semibold text-[#7A5B11]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {tr('Retry Import', 'إعادة المحاولة')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {megaError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-100/70 px-3 py-2 text-xs text-rose-800 font-medium">
+              {megaError}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Upload Progress */}
       {uploading && (

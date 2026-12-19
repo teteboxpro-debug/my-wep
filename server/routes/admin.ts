@@ -60,6 +60,15 @@ import {
   type PreferredDelivery,
 } from '../videosDb.ts';
 import {
+  cancelMegaImportJob,
+  ensureMegaImportTables,
+  getMegaImportJobById,
+  listMegaImportJobs,
+  MegaImportError,
+  retryMegaImportJob,
+  startMegaImportJob,
+} from '../megaImport.ts';
+import {
   createAdmin2faLoginChallenge,
   createAdmin2faSetupToken,
   disableAdminTwoFactor,
@@ -90,6 +99,12 @@ const adminLoginLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 15,
   keyPrefix: 'admin_login',
+});
+
+const megaImportStartLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 15,
+  keyPrefix: 'admin_mega_import',
 });
 
 const upload = multer({
@@ -1881,6 +1896,97 @@ const handleListVideoLibrary = (
 
 router.get('/videos/library', handleListVideoLibrary);
 router.get('/videos', handleListVideoLibrary);
+
+// ================= MEGA DIRECT SERVER-SIDE IMPORT =================
+
+router.post('/videos/mega-import', megaImportStartLimiter, (req, res) => {
+  try {
+    const db = getDb();
+    ensureMegaImportTables(db);
+    const job = startMegaImportJob(db, {
+      rawUrl: req.body?.url,
+      storeCategory: req.body?.storeCategory,
+      adminId: req.admin?.id ?? null,
+      adminUsername: req.admin?.username || 'admin',
+    });
+    res.status(202).json({ ok: true, job });
+  } catch (err) {
+    if (err instanceof MegaImportError) {
+      res.status(err.status).json({
+        ok: false,
+        code: err.code,
+        error: err.message,
+        ...(err.existingVideo ? { video: err.existingVideo } : {}),
+        ...(err.activeJob ? { job: err.activeJob } : {}),
+      });
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      code: 'MEGA_IMPORT_ERROR',
+      error: 'Unable to start MEGA video import.',
+    });
+  }
+});
+
+router.get('/videos/mega-import', (req, res) => {
+  const db = getDb();
+  ensureMegaImportTables(db);
+  const limit = Number(req.query.limit) || 20;
+  const jobs = listMegaImportJobs(db, limit);
+  res.json({ ok: true, jobs });
+});
+
+router.get('/videos/mega-import/:jobId', (req, res) => {
+  const db = getDb();
+  ensureMegaImportTables(db);
+  const job = getMegaImportJobById(db, req.params.jobId);
+  if (!job) {
+    res.status(404).json({ ok: false, error: 'Import job not found.' });
+    return;
+  }
+  res.json({ ok: true, job });
+});
+
+router.post('/videos/mega-import/:jobId/cancel', (req, res) => {
+  const db = getDb();
+  ensureMegaImportTables(db);
+  const job = cancelMegaImportJob(db, req.params.jobId);
+  if (!job) {
+    res.status(404).json({ ok: false, error: 'Import job not found.' });
+    return;
+  }
+  res.json({ ok: true, job });
+});
+
+router.post('/videos/mega-import/:jobId/retry', megaImportStartLimiter, (req, res) => {
+  try {
+    const db = getDb();
+    ensureMegaImportTables(db);
+    const job = retryMegaImportJob(db, req.params.jobId, {
+      rawUrl: req.body?.url,
+      adminId: req.admin?.id ?? null,
+      adminUsername: req.admin?.username || 'admin',
+    });
+    res.status(202).json({ ok: true, job });
+  } catch (err) {
+    if (err instanceof MegaImportError) {
+      res.status(err.status).json({
+        ok: false,
+        code: err.code,
+        error: err.message,
+        ...(err.existingVideo ? { video: err.existingVideo } : {}),
+        ...(err.activeJob ? { job: err.activeJob } : {}),
+      });
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      code: 'MEGA_IMPORT_ERROR',
+      error: 'Unable to retry MEGA video import.',
+    });
+  }
+});
 
 router.get('/videos/:id/stream', (req, res) => {
   const id = Number(req.params.id);

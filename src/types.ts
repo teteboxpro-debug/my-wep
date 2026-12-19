@@ -58,6 +58,38 @@ export interface VideoLibrarySummary {
   totalStorageBytes: number;
 }
 
+export type MegaImportJobStatus =
+  | 'QUEUED'
+  | 'RESOLVING'
+  | 'DOWNLOADING'
+  | 'VALIDATING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface MegaImportJob {
+  id: number;
+  jobUid: string;
+  storeCategory: VideoStoreCategory;
+  fileName: string;
+  status: MegaImportJobStatus;
+  downloadedBytes: number;
+  totalBytes: number;
+  progressPercent: number;
+  speedBytesPerSec: number;
+  maxBytes: number;
+  maxMb: number;
+  videoId: number | null;
+  video: VideoAdminMeta | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdByUsername: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface User {
   id: number;
   user_code: string;

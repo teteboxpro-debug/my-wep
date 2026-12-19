@@ -19,6 +19,8 @@ import {
   bindVideoRecordToEntity,
   ensureVideoTables,
   getVideoRecordById,
+  STORE_VIDEO_MAX_BYTES,
+  STORE_VIDEO_MAX_MB,
   toVideoAdminMeta,
   toVideoPublicMeta,
   type DeliveryMode,
@@ -2591,6 +2593,13 @@ export function createPointsProduct(input: {
         'VIDEO_REQUIRED'
       );
     }
+    if (rec.file_size_bytes > STORE_VIDEO_MAX_BYTES['points-store']) {
+      throw new GetFreeRewardsError(
+        `Selected video exceeds the ${STORE_VIDEO_MAX_MB['points-store']} MB limit for FREE STORE POINTS SHOP.`,
+        400,
+        'VIDEO_TOO_LARGE'
+      );
+    }
   }
 
   const cleanDownloadCode = String(input.download_code ?? '')
@@ -2695,6 +2704,13 @@ export function updatePointsProduct(
         'Please upload or select a valid MP4 video for this Points Shop product.',
         400,
         'VIDEO_REQUIRED'
+      );
+    }
+    if (rec.file_size_bytes > STORE_VIDEO_MAX_BYTES['points-store']) {
+      throw new GetFreeRewardsError(
+        `Selected video exceeds the ${STORE_VIDEO_MAX_MB['points-store']} MB limit for FREE STORE POINTS SHOP.`,
+        400,
+        'VIDEO_TOO_LARGE'
       );
     }
   }

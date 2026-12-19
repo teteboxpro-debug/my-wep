@@ -18,6 +18,7 @@ import type { Language, VideoLibraryItem, VideoUploadSource } from '../types';
 interface SharedVideoLibraryModalProps {
   open: boolean;
   selectedVideoId?: number | null;
+  maxSizeMb?: number;
   onSelect: (video: VideoLibraryItem) => void;
   onClose: () => void;
   lang: Language;
@@ -57,6 +58,7 @@ function storeBadgeClass(storeLabel: 'VIP STORE' | 'FREE STORE' | 'FREE VIDEOS')
 export function SharedVideoLibraryModal({
   open,
   selectedVideoId,
+  maxSizeMb,
   onSelect,
   onClose,
   lang,
@@ -114,7 +116,11 @@ export function SharedVideoLibraryModal({
 
   if (!open) return null;
 
+  const maxBytes = maxSizeMb && maxSizeMb > 0 ? maxSizeMb * 1024 * 1024 : null;
   const pickedVideo = videos.find((v) => v.id === pickedId) || null;
+  const pickedExceedsLimit = Boolean(
+    pickedVideo && maxBytes !== null && pickedVideo.file_size_bytes > maxBytes
+  );
 
   return (
     <div
@@ -222,15 +228,17 @@ export function SharedVideoLibraryModal({
               const isSelected = pickedId === v.id;
               const isPreviewing = previewId === v.id;
               const source = v.upload_source || 'PHONE';
+              const exceedsLimit = maxBytes !== null && v.file_size_bytes > maxBytes;
+              const selectable = v.available && !exceedsLimit;
               return (
                 <div
                   key={v.id}
                   onClick={() => {
-                    if (v.available) setPickedId(v.id);
+                    if (selectable) setPickedId(v.id);
                   }}
                   className={`rounded-xl border p-3 transition-all ${
-                    !v.available
-                      ? 'bg-slate-50 border-slate-200 opacity-70 cursor-not-allowed'
+                    !selectable
+                      ? 'bg-slate-50 border-slate-200 opacity-75 cursor-not-allowed'
                       : isSelected
                       ? 'bg-amber-50/70 border-[#9E7618] ring-2 ring-[#9E7618]/25 cursor-pointer'
                       : 'bg-white border-[#DFD2B2] hover:border-[#9E7618]/60 cursor-pointer'
@@ -271,6 +279,12 @@ export function SharedVideoLibraryModal({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-rose-50 text-rose-700 text-[10px] font-semibold">
                             <AlertTriangle className="w-2.5 h-2.5" />
                             {tr('Missing on Disk', 'غير موجود على الخادم')}
+                          </span>
+                        )}
+                        {exceedsLimit && maxSizeMb && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-semibold">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            {tr(`Exceeds ${maxSizeMb} MB limit`, `يتجاوز حد ${maxSizeMb} ميجابايت`)}
                           </span>
                         )}
                       </div>
@@ -359,9 +373,9 @@ export function SharedVideoLibraryModal({
             </button>
             <button
               type="button"
-              disabled={!pickedVideo || !pickedVideo.available}
+              disabled={!pickedVideo || !pickedVideo.available || pickedExceedsLimit}
               onClick={() => {
-                if (!pickedVideo || !pickedVideo.available) return;
+                if (!pickedVideo || !pickedVideo.available || pickedExceedsLimit) return;
                 onSelect(pickedVideo);
                 onClose();
               }}
